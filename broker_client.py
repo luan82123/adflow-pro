@@ -215,26 +215,44 @@ def broker_activate(base: str, key: str, installation_id: str, timeout: float = 
     """Đổi key bán sẵn lấy license adflow1 gắn với máy này. Trả token hoặc BrokerError (thông báo tiếng Việt)."""
     url = base.rstrip("/") + "/license/activate"
     data = json.dumps({"key": normalize_short_key(key), "installation_id": installation_id}).encode("utf-8")
+    try:
+        from version import APP_VERSION
+    except Exception:  # pragma: no cover
+        APP_VERSION = "dev"
     req = urllib.request.Request(
-        url, data=data, headers={"Content-Type": "application/json", "Accept": "application/json"}, method="POST"
+        url,
+        data=data,
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            # Cloudflare có thể chặn UA mặc định "Python-urllib" (lỗi 1010). Gửi UA của app.
+            "User-Agent": f"AdFlowPro/{APP_VERSION}",
+        },
+        method="POST",
     )
+    status = 0
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read()
+            status = resp.status
     except urllib.error.HTTPError as exc:
         raw = exc.read()
+        status = exc.code
     except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
         raise BrokerError("Không kết nối được máy chủ kích hoạt AdFlow. Kiểm tra mạng rồi thử lại.") from exc
     try:
         payload = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise BrokerError("Máy chủ kích hoạt trả về dữ liệu không đọc được.") from exc
+        raise BrokerError(f"Máy chủ kích hoạt trả về dữ liệu không đọc được (HTTP {status}).") from exc
     if not isinstance(payload, dict):
-        raise BrokerError("Máy chủ kích hoạt trả về dữ liệu không đọc được.")
+        raise BrokerError(f"Máy chủ kích hoạt trả về dữ liệu không đọc được (HTTP {status}).")
     if payload.get("ok") and str(payload.get("license") or "").startswith("adflow1."):
         return str(payload["license"])
-    code = str(payload.get("error") or "")
-    raise BrokerError(ACTIVATE_ERRORS.get(code, "Kích hoạt chưa thành công. Thử lại sau."), code or "activate")
+    code = str(payload.get("error") or payload.get("error_code") or payload.get("title") or "")
+    if code in ACTIVATE_ERRORS:
+        raise BrokerError(ACTIVATE_ERRORS[code], code)
+    detail = re.sub(r"[^\w .:-]", "", code)[:60] or "không rõ"
+    raise BrokerError(f"Kích hoạt chưa thành công (HTTP {status}, {detail}). Gửi dòng này cho người bán.", code or "activate")
 
 
 def broker_revoke(base: str, body: dict, timeout: float = START_TIMEOUT) -> dict[str, Any]:
