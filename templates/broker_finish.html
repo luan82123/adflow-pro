@@ -12,7 +12,12 @@
 {% block content %}
 <div class="af-onb max-w-2xl mx-auto mt-4">
   <div class="af-card af-onb-card" id="broker-finish" data-state="{{ C.state }}">
-    {% if C.state == 'success' %}
+    {% if external_browser is defined and external_browser %}
+      {% if C.state == 'success' %}{{ onb.connect_success(C) }}{% else %}{{ onb.connect_error(C, in_onb) }}{% endif %}
+      <div class="af-onb-foot">
+        <p class="text-sm text-gray-700 flex-1" id="broker-back"><b>Quay lại cửa sổ AdFlow Pro</b> để làm tiếp. Bạn có thể đóng tab trình duyệt này.</p>
+      </div>
+    {% elif C.state == 'success' %}
       {{ onb.connect_success(C) }}
       <div class="af-onb-foot">
         <p class="text-sm text-gray-500 flex-1">Bạn có thể đóng tab này và quay lại tab AdFlow đang mở.</p>
@@ -28,4 +33,4 @@
   </div>
 </div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='js/af-onboarding.js') }}" defer></script>{% endblock %}
+{% block scripts %}{% if not (external_browser is defined and external_browser) %}<script src="{{ url_for('static', filename='js/af-onboarding.js') }}" defer></script>{% endif %}{% endblock %}

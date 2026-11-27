@@ -2,6 +2,26 @@
 {% import "_macros.html" as ui with context %}
 {% block title %}Tài khoản quảng cáo{% endblock %}
 {% block content %}
+{% if catalog_sync and catalog_sync.state == 'running' %}
+<div class="af-callout af-callout-info mb-4 flex items-center gap-2" role="status" id="catalog-sync" data-url="{{ url_for('catalog_sync_api') }}">
+  <span class="af-spinner" aria-hidden="true"></span>
+  <span><b>Đang đồng bộ Business Center và tài khoản quảng cáo từ TikTok…</b> Trang tự tải lại khi xong (thường 1–2 phút).</span>
+</div>
+<script>
+(function () {
+  var box = document.getElementById('catalog-sync'); if (!box) return;
+  var url = box.getAttribute('data-url'), started = Date.now();
+  var timer = setInterval(function () {
+    if (Date.now() - started > 10 * 60 * 1000) { clearInterval(timer); return; }
+    fetch(url, { headers: { 'Accept': 'application/json' }, cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (d) {
+      if (d && d.state !== 'running') { clearInterval(timer); location.reload(); }
+    }).catch(function () {});
+  }, 3000);
+})();
+</script>
+{% elif catalog_sync and catalog_sync.state == 'error' %}
+<div class="af-callout af-callout-warn mb-4" role="alert">Đồng bộ sau khi kết nối chưa xong: {{ catalog_sync.error }}. Bấm «Làm mới tất cả» để thử lại.</div>
+{% endif %}
 <div class="flex flex-wrap items-end gap-3 mb-5">
   <div>
     <h1 class="text-xl font-semibold tracking-tight">Tài khoản quảng cáo</h1>

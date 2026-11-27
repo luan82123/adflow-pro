@@ -413,7 +413,9 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         app_update = None
         if latest and latest != current_version and not current_version.endswith("+dev"):
             app_update = {"version": latest, "url": store.get_setting("update_url") or "", "notes": store.get_setting("update_notes") or ""}
+        sync_state = app.extensions["adflow"].get("catalog_sync_state")
         return {
+            "catalog_sync": (sync_state() if sync_state and request.endpoint == "index" else {}),
             "app_update": app_update,
             "image_accept": imagefit.IMAGE_ACCEPT,
             "adflow_account": adflow_account,
@@ -3232,6 +3234,9 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             "broker_finish.html",
             connect=connect,
             onboarding_active=active,
+            # Trang này thường mở trong trình duyệt ngoài (bản desktop): ở đó chưa đăng nhập app.
+            # Không đưa nút vào app, chỉ bảo quay lại cửa sổ AdFlow (lỗi thật 28/11: khách đăng nhập app trong Chrome).
+            external_browser=g.get("user") is None,
         )
         response = app.make_response(page)
         response.status_code = status
@@ -3278,6 +3283,13 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             return _broker_error("tiktok_error")
         store.save_token(saved, list(data.get("advertiser_ids") or []), data.get("scope"))
         store.audit("oauth", "broker", _actor(), request.remote_addr or "")
+        if config.mode == "live" or env("ADFLOW_BG_SYNC", "") == "1":
+            # Lỗi thật 28/11: đồng bộ BC + 115 TKQC + pixel/danh tính mất ~40 giây ngay trong request này,
+            # trình duyệt đứng trắng và khách bấm kết nối lại nhiều lần. Giờ đồng bộ chạy nền.
+            _start_catalog_sync(saved)
+            granted = len(data.get("advertiser_ids") or [])
+            flash("Đã kết nối TikTok. AdFlow đang đồng bộ tài khoản quảng cáo ở chế độ nền.")
+            return _broker_screen({"state": "success", "accounts": [], "account_count": granted, "syncing": True, "retry_after": 300})
         try:
             warnings = sync_from_tiktok() or []
         except Exception as exc:
@@ -3293,6 +3305,50 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         ]
         flash("Đã kết nối TikTok.")
         return _broker_screen({"state": "success", "accounts": accounts, "account_count": len(accounts), "retry_after": 300})
+
+    def catalog_sync_state() -> dict:
+        try:
+            data = json.loads(store.get_setting("catalog_sync") or "{}")
+        except ValueError:
+            data = {}
+        if data.get("state") == "running" and time.time() - float(data.get("at") or 0) > 1800:
+            data = {"state": "error", "error": "Đồng bộ nền bị ngắt (app đã tắt?). Bấm Làm mới tất cả."}
+        return data if isinstance(data, dict) else {}
+
+    def _start_catalog_sync(token: str) -> None:
+        store.set_setting("catalog_sync", json.dumps({"state": "running", "at": time.time()}))
+        actor = _actor()
+        addr = request.remote_addr or ""
+
+        def work() -> None:
+            started = time.time()
+            with app.test_request_context(environ_base={"REMOTE_ADDR": addr}):
+                g.user = None
+                try:
+                    warnings = sync_from_tiktok() or []
+                    result = {
+                        "state": "done",
+                        "at": time.time(),
+                        "seconds": round(time.time() - started, 1),
+                        "count": len(store.list_accounts()),
+                        "warning": _redact_secrets(" ".join(warnings), token)[:500],
+                    }
+                except Exception as exc:  # luồng nền không được làm sập app
+                    detail = _safe_detail(exc, token)
+                    _log.error("oauth sync failed: %s", detail)
+                    result = {"state": "error", "at": time.time(), "error": detail or "lỗi không xác định"}
+            store.set_setting("catalog_sync", json.dumps(result, ensure_ascii=False))
+            _log.info("đồng bộ sau kết nối: %s sau %.1fs (%s)", result["state"], time.time() - started, actor)
+
+        threading.Thread(target=work, name="adflow-catalog-sync", daemon=True).start()
+
+    app.extensions["adflow"]["catalog_sync_state"] = catalog_sync_state
+
+    @app.get("/api/catalog-sync")
+    def catalog_sync_api():
+        response = jsonify({"ok": True, **{k: v for k, v in catalog_sync_state().items() if k in ("state", "count", "error", "warning")}})
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.get("/auth")
     @app.get("/login/tiktok")

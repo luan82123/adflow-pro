@@ -39,6 +39,7 @@ SCAN_SKIP = {"tests", "money_gateway.py", "tiktok_api.py", "mock_tiktok.py", "__
 
 # Route không gửi chi tiêu. Một dòng lý do. Route mới không có trong đây và không bị cổng chặn thì test đỏ.
 ROUTE_ALLOW = {
+    "catalog_sync_api": "đọc trạng thái đồng bộ nền, không đụng tiền",
     "support_report": "gửi nhật ký báo lỗi cho người bán, không đụng tiền",
     "login": "đăng nhập nội bộ",
     "logout": "xoá phiên",

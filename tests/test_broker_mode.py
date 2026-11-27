@@ -356,3 +356,47 @@ def test_settings_hides_app_credentials_in_broker_mode_and_confirms_the_switch(a
     assert "Đã đổi cách kết nối" in done.get_data(as_text=True)
     assert any(row["action"] == "oauth_mode" and row["detail"] == "byo" for row in store.recent_audit())
     assert signing.public_key()
+
+
+def test_broker_finish_syncs_in_background_and_returns_at_once(app, client, monkeypatch):
+    """Lỗi thật 28/11: /broker/finish mất 39,8s vì đồng bộ 115 TKQC ngay trong request."""
+    import bulk  # noqa: F401  (nạp sẵn module, tránh lần đầu import làm chậm phép đo)
+
+    store, _iid, behavior, _signing = _ready(monkeypatch, client, app)
+    monkeypatch.setenv("ADFLOW_BG_SYNC", "1")
+    store.replace_accounts([])
+    client.get("/auth", follow_redirects=False)
+    token_r, signature, nonce = behavior["sealed"]
+    started = time.time()
+    done = client.get(f"/broker/finish?r={token_r}&sig={signature}&n={nonce}", follow_redirects=True)
+    page = done.get_data(as_text=True)
+    assert done.status_code == 200
+    assert "đồng bộ" in page and "chế độ nền" in page
+    state = {}
+    while time.time() - started < 20:
+        state = client.get("/api/catalog-sync").get_json()
+        if state["state"] != "running":
+            break
+        time.sleep(0.1)
+    assert state["state"] == "done", state
+    assert store.list_accounts()
+    assert "catalog-sync" not in client.get("/accounts").get_data(as_text=True)
+
+
+def test_broker_finish_in_external_browser_sends_the_user_back_to_the_app_window(app):
+    from flask import render_template
+
+    with app.test_request_context("/broker/finish"):
+        from flask import g
+
+        g.user = None
+        g.license = app.extensions["adflow"]["license_state"]() if "license_state" in app.extensions["adflow"] else None
+        html = render_template(
+            "broker_finish.html",
+            connect={"state": "success", "accounts": [], "account_count": 3, "syncing": True},
+            onboarding_active=True,
+            external_browser=True,
+        )
+    assert "Quay lại cửa sổ AdFlow Pro" in html
+    assert "Tiếp tục thiết lập" not in html
+    assert "af-onboarding.js" not in html

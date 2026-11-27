@@ -109,7 +109,7 @@
   </div>
   <div class="min-w-0 flex-1">
     <h2 class="af-onb-state-title" tabindex="-1" id="onb-success-title">Đã kết nối TikTok</h2>
-    <p class="text-sm text-gray-600 mt-1">{% if n %}AdFlow thấy <b>{{ n }}</b> tài khoản quảng cáo bạn đã cấp quyền.{% else %}Kết nối thành công nhưng chưa thấy tài khoản quảng cáo nào. Hãy kiểm tra bạn đã chọn tài khoản trên trang TikTok.{% endif %}</p>
+    <p class="text-sm text-gray-600 mt-1">{% if conn.syncing %}Bạn đã cấp quyền <b>{{ n }}</b> tài khoản quảng cáo. AdFlow đang đồng bộ chúng ở chế độ nền (có thể mất 1–2 phút), bạn cứ làm tiếp.{% elif n %}AdFlow thấy <b>{{ n }}</b> tài khoản quảng cáo bạn đã cấp quyền.{% else %}Kết nối thành công nhưng chưa thấy tài khoản quảng cáo nào. Hãy kiểm tra bạn đã chọn tài khoản trên trang TikTok.{% endif %}</p>
     {% if accs %}
     <ul class="af-onb-acc-list mt-3" aria-label="Tài khoản quảng cáo đã kết nối">
       {% for a in accs[:6] %}<li><span class="af-onb-acc-dot" aria-hidden="true"></span><span class="truncate">{{ a.name or 'Tài khoản chưa đặt tên' }}</span><span class="text-xs text-gray-400 tabular-nums ml-auto" title="ID tài khoản quảng cáo">{{ a.advertiser_id }}</span></li>{% endfor %}
