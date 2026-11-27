@@ -1,4 +1,5 @@
 import { b64Decode, b64uDecode, source } from "./codec";
+import { activate } from "./activate";
 import { VERSION, type Env } from "./env";
 import { verifyLicense } from "./license";
 import { allow } from "./ratelimit";
@@ -247,6 +248,24 @@ async function revoke(request: Request, env: Env): Promise<Response> {
   return json({ ok: result.ok, code, request_id: result.ok ? result.request_id : result.request_id });
 }
 
+async function activateRoute(request: Request, env: Env): Promise<Response> {
+  const parsed = await readJson(request);
+  if (parsed === "too-big" || parsed === "bad" || !parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return json({ ok: false, error: "bad_request" }, 400);
+  }
+  const body = parsed as Record<string, unknown>;
+  if (typeof body.key !== "string" || typeof body.installation_id !== "string" || body.key.length > 64) {
+    return json({ ok: false, error: "bad_request" }, 400);
+  }
+  // Chặn dò key: 10 lần / phút / IP.
+  if (!(await allow(gate(env, env.RL_ACTIVATE), "activate", clientIp(request), 10, 60))) {
+    return json({ ok: false, error: "rate_limited" }, 429);
+  }
+  const result = await activate(env, body.key, body.installation_id);
+  if (!result.ok) return json({ ok: false, error: result.error }, result.status);
+  return json({ ok: true, license: result.license, tier: result.tier, exp: result.exp, customer: result.customer });
+}
+
 function route(pathname: string): string {
   if (pathname.length > 1 && pathname.endsWith("/")) return pathname.slice(0, -1);
   return pathname;
@@ -271,6 +290,10 @@ export default {
       if (path === "/token/revoke") {
         if (request.method !== "POST") return methodNotAllowed("POST");
         return await revoke(request, env);
+      }
+      if (path === "/license/activate") {
+        if (request.method !== "POST") return methodNotAllowed("POST");
+        return await activateRoute(request, env);
       }
       return json({ ok: false, error: "not_found" }, 404);
     } catch {

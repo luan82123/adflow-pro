@@ -2,6 +2,16 @@ export interface RateLimitBinding {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 }
 
+/** Phần D1 mà broker dùng (đủ để test bằng D1 thật của miniflare). */
+export interface D1Like {
+  prepare(sql: string): {
+    bind(...values: unknown[]): {
+      first(): Promise<unknown>;
+      run(): Promise<unknown>;
+    };
+  };
+}
+
 export interface Env {
   TIKTOK_APP_ID: string;
   TIKTOK_AUTH_BASE: string;
@@ -14,6 +24,11 @@ export interface Env {
   TIKTOK_APP_SECRET: string;
   STATE_HMAC_KEY: string;
   BROKER_SIGNING_KEY: string;
+  /** Khoá riêng sản xuất (PEM PKCS#8 hoặc base64 DER) ký license khi kích hoạt key. Secret. */
+  LICENSE_SIGNING_KEY?: string;
+  /** D1: bảng license_keys (schema.sql). */
+  LICENSE_DB?: D1Like;
+  RL_ACTIVATE?: RateLimitBinding;
   RL_START?: RateLimitBinding;
   RL_CALLBACK?: RateLimitBinding;
   RL_REVOKE?: RateLimitBinding;

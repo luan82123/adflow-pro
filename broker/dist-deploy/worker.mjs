@@ -49,9 +49,6 @@ function redact(message, secrets) {
   return text.replace(/\s+/g, " ").trim().slice(0, 300);
 }
 
-// src/env.ts
-var VERSION = "1";
-
 // src/license.ts
 var TIER_FEATURES = {
   basic: ["oauth", "accounts", "bulk", "wizard"],
@@ -128,6 +125,82 @@ async function verifyLicense(token, pem, iid, revokedRaw, now = Math.floor(Date.
   if (revoked.has(hash)) return { ok: false, reason: "revoked" };
   return { ok: true, payload, hash };
 }
+async function signLicense(payload, pkcs8) {
+  const key = await crypto.subtle.importKey("pkcs8", source(pkcs8), { name: "Ed25519" }, false, ["sign"]);
+  const body = utf8(canonical(payload));
+  const signature = new Uint8Array(await crypto.subtle.sign("Ed25519", key, source(body)));
+  return `adflow1.${b64uEncode(body)}.${b64uEncode(signature)}`;
+}
+
+// src/activate.ts
+var KEY_RE = /^ADFLOW(-[A-HJ-NP-Z2-9]{4}){3}$/;
+var IID_RE = /^[0-9a-f]{32}$/;
+var TIER_ACCOUNT_CAP = { basic: 5, pro: 0, agency: 0, ai: 0 };
+function normalizeKey(raw) {
+  return String(raw || "").toUpperCase().replace(/[‐-―]/g, "-").replace(/[\s_]+/g, "");
+}
+var readyFor = "";
+async function licenseKey(env) {
+  const raw = (env.LICENSE_SIGNING_KEY || "").trim();
+  if (!raw) return null;
+  let der;
+  try {
+    der = raw.includes("BEGIN") ? pemToDer(raw) : b64Decode(raw);
+  } catch {
+    return null;
+  }
+  if (readyFor === raw) return der;
+  try {
+    await crypto.subtle.importKey("pkcs8", source(der), { name: "Ed25519" }, false, ["sign"]);
+    readyFor = raw;
+    return der;
+  } catch {
+    return null;
+  }
+}
+async function readRow(db, key) {
+  return await db.prepare("SELECT * FROM license_keys WHERE key = ?").bind(key).first();
+}
+async function activate(env, rawKey, iid, now = Math.floor(Date.now() / 1e3)) {
+  const key = normalizeKey(rawKey);
+  if (!KEY_RE.test(key)) return { ok: false, error: "key_format", status: 400 };
+  if (!IID_RE.test(iid)) return { ok: false, error: "bad_request", status: 400 };
+  const db = env.LICENSE_DB;
+  const der = await licenseKey(env);
+  if (!db || !der) return { ok: false, error: "not_configured", status: 503 };
+  let row = await readRow(db, key);
+  if (!row) return { ok: false, error: "key_unknown", status: 404 };
+  if (row.revoked) return { ok: false, error: "key_revoked", status: 403 };
+  if (!row.installation_id) {
+    const days = Math.max(1, Number(row.days) || 30);
+    await db.prepare("UPDATE license_keys SET installation_id = ?, activated_at = ?, exp = ? WHERE key = ? AND installation_id IS NULL").bind(iid, now, now + days * 86400, key).run();
+    row = await readRow(db, key);
+    if (!row) return { ok: false, error: "key_unknown", status: 404 };
+  }
+  if (row.installation_id !== iid) return { ok: false, error: "key_used", status: 409 };
+  const exp = Number(row.exp) || 0;
+  if (exp && exp < now) return { ok: false, error: "key_expired", status: 403 };
+  const tier = TIER_FEATURES[row.tier] ? row.tier : "basic";
+  const cap = row.max_accounts === null || row.max_accounts === void 0 ? TIER_ACCOUNT_CAP[tier] : Number(row.max_accounts);
+  const customer = String(row.customer || key);
+  const license = await signLicense(
+    {
+      v: 1,
+      customer,
+      tier,
+      features: TIER_FEATURES[tier],
+      max_ad_accounts: cap,
+      exp,
+      installation_id: iid,
+      note: `key:${key}`
+    },
+    der
+  );
+  return { ok: true, license, tier, exp, customer };
+}
+
+// src/env.ts
+var VERSION = "1";
 
 // src/ratelimit.ts
 var hits = /* @__PURE__ */ new Map();
@@ -531,6 +604,22 @@ async function revoke2(request, env) {
   const code = result.ok ? 0 : /^-?\d+$/.test(result.code) ? Number(result.code) : result.code;
   return json({ ok: result.ok, code, request_id: result.ok ? result.request_id : result.request_id });
 }
+async function activateRoute(request, env) {
+  const parsed = await readJson(request);
+  if (parsed === "too-big" || parsed === "bad" || !parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return json({ ok: false, error: "bad_request" }, 400);
+  }
+  const body = parsed;
+  if (typeof body.key !== "string" || typeof body.installation_id !== "string" || body.key.length > 64) {
+    return json({ ok: false, error: "bad_request" }, 400);
+  }
+  if (!await allow(gate(env, env.RL_ACTIVATE), "activate", clientIp(request), 10, 60)) {
+    return json({ ok: false, error: "rate_limited" }, 429);
+  }
+  const result = await activate(env, body.key, body.installation_id);
+  if (!result.ok) return json({ ok: false, error: result.error }, result.status);
+  return json({ ok: true, license: result.license, tier: result.tier, exp: result.exp, customer: result.customer });
+}
 function route(pathname) {
   if (pathname.length > 1 && pathname.endsWith("/")) return pathname.slice(0, -1);
   return pathname;
@@ -554,6 +643,10 @@ var index_default = {
       if (path === "/token/revoke") {
         if (request.method !== "POST") return methodNotAllowed("POST");
         return await revoke2(request, env);
+      }
+      if (path === "/license/activate") {
+        if (request.method !== "POST") return methodNotAllowed("POST");
+        return await activateRoute(request, env);
       }
       return json({ ok: false, error: "not_found" }, 404);
     } catch {

@@ -50,11 +50,11 @@
     <form method="post" action="{{ url_for('license_activate') if can_activate else '#' }}" class="flex gap-2">
 <input type="hidden" name="csrf" value="{{ csrf }}">
       <label class="af-sr-only" for="license-key">License key</label>
-      <input id="license-key" class="af-input font-mono text-xs" name="license_key" placeholder="Dán license bắt đầu bằng adflow1." autocomplete="off" spellcheck="false" autocapitalize="off" required aria-describedby="license-key-hint{% if license_error is defined and license_error %} license-key-err{% endif %}"{% if license_error is defined and license_error %} aria-invalid="true"{% endif %}>
+      <input id="license-key" class="af-input font-mono text-xs" name="license_key" placeholder="Nhập key ADFLOW-AB12-CD34-EF56 hoặc dán license adflow1." autocomplete="off" spellcheck="false" autocapitalize="off" required aria-describedby="license-key-hint{% if license_error is defined and license_error %} license-key-err{% endif %}"{% if license_error is defined and license_error %} aria-invalid="true"{% endif %}>
       <button class="af-btn af-btn-primary whitespace-nowrap" {% if not can_activate %}disabled{% endif %}>Kích hoạt</button>
     </form>
     {% if license_error is defined and license_error %}<p class="af-error" id="license-key-err" role="alert">{{ license_error }}</p>{% endif %}
-    <p class="af-hint mt-2" id="license-key-hint">Dán nguyên chuỗi, giữ đúng chữ hoa/chữ thường. Key gắn với máy này{% if lic.machine_id %} (<code>{{ lic.machine_id }}</code>){% endif %}. Liên hệ người bán để đổi máy.</p>
+    <p class="af-hint mt-2" id="license-key-hint">Nhập key ADFLOW-AB12-CD34-EF56 (cần mạng) hoặc dán license adflow1. Key gắn với máy này{% if lic.machine_id %} (<code>{{ lic.machine_id }}</code>){% endif %}. Liên hệ người bán để đổi máy.</p>
 {{ onb.support_line('license-support', 'af-hint') }}
     {% if not can_activate %}<p class="af-hint text-amber-600">Chưa có endpoint <code>license_activate</code> — nút kích hoạt đang tắt.</p>{% endif %}
   </div>

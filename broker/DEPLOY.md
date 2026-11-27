@@ -7,7 +7,7 @@ The operator uploads this Worker with the Cloudflare REST API. Do not run `wrang
 - Public URL: `https://adflow-broker.adflowpro.workers.dev`
 - TikTok redirect URI: `https://adflow-broker.adflowpro.workers.dev/oauth/callback`
 
-There is no KV namespace. Do not create one.
+There is no KV namespace. Do not create one. License keys live in D1 `adflow-licenses` (id `062a2add-adab-4808-a13d-564e0643a60a`, binding `LICENSE_DB`, table from `schema.sql`).
 
 Build the bundle on a machine that has this repo, then upload the two files below. The bundle contains no secrets.
 
@@ -57,6 +57,7 @@ Secrets are not in `metadata.json` and not in `wrangler.toml`. Set them with the
 | `TIKTOK_APP_SECRET` | Secret of the TikTok developer app. |
 | `STATE_HMAC_KEY` | HMAC-SHA256 key for the OAuth state. Standard base64. Generate it locally; do not invent a short password. |
 | `BROKER_SIGNING_KEY` | Ed25519 PKCS#8 private key, standard base64. Signs the sealed token. The matching public key goes in the exe, not in this Worker. |
+| `LICENSE_SIGNING_KEY` | Production license private key (`private.pem`, PEM PKCS#8, or its base64 DER). Signs the `adflow1` license returned by `POST /license/activate`. Its public half is `keys/prod_public.pem`. Without it `/license/activate` answers 503 `not_configured`. |
 
 Generate the two local keys without printing them:
 
@@ -188,3 +189,15 @@ curl -sS -X POST \
 ```
 
 If that version is gone, upload the previous `worker.mjs` again with the same `metadata.json` (`keep_bindings` keeps `secret_text`). Then repeat the smoke test.
+
+
+## License key activation (`POST /license/activate`)
+
+Body `{"key": "ADFLOW-XXXX-XXXX-XXXX", "installation_id": "<32 hex>"}`. First call binds the key to that machine (atomic `UPDATE … WHERE installation_id IS NULL`) and starts the `days` countdown; later calls from the same machine re-issue the same license; another machine gets 409 `key_used`. Rate limit `RL_ACTIVATE` 10/60s per IP.
+
+Operator SQL (D1 console):
+
+- New keys: `INSERT INTO license_keys (key, tier, days, customer) VALUES ('ADFLOW-…','pro',30,'Tên khách');`
+- Move a key to a new machine: `UPDATE license_keys SET installation_id=NULL, activated_at=NULL, exp=NULL WHERE key='ADFLOW-…';`
+- Extend: `UPDATE license_keys SET exp = exp + 30*86400 WHERE key='ADFLOW-…';` (customer re-enters the key to get the new expiry)
+- Revoke: `UPDATE license_keys SET revoked=1 WHERE key='ADFLOW-…';` (blocks re-activation; an already-issued offline license still runs until its `exp`)

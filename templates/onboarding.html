@@ -152,11 +152,11 @@
         <input type="hidden" name="next" value="onboarding">
         <label class="af-label" for="onb-license-key">License key</label>
         <textarea id="onb-license-key" class="af-textarea font-mono text-xs" name="license_key" rows="3" spellcheck="false" autocapitalize="off" required
-          placeholder="Dán license bắt đầu bằng adflow1." aria-describedby="onb-license-hint{% if license_error is defined and license_error %} onb-license-err{% endif %}"
+          placeholder="Nhập key ADFLOW-AB12-CD34-EF56 hoặc dán license adflow1." aria-describedby="onb-license-hint{% if license_error is defined and license_error %} onb-license-err{% endif %}"
           {% if license_error is defined and license_error %}aria-invalid="true"{% endif %}></textarea>
         {% if license_error is defined and license_error %}<p class="af-error" id="onb-license-err" role="alert">{{ license_error }}</p>{% endif %}
-        <p class="af-hint" id="onb-license-hint">Dán nguyên chuỗi người bán gửi, giữ đúng chữ hoa/chữ thường.</p>
-        <p class="af-error hidden" id="onb-license-empty" role="alert">Hãy dán license trước khi kích hoạt.</p>
+        <p class="af-hint" id="onb-license-hint">Nhập key người bán gửi (ADFLOW-AB12-CD34-EF56), cần có mạng để kích hoạt. Key gắn với máy này sau lần kích hoạt đầu.</p>
+        <p class="af-error hidden" id="onb-license-empty" role="alert">Hãy nhập key trước khi kích hoạt.</p>
         <button class="af-btn af-btn-primary mt-3" type="submit">Kích hoạt license</button>
       </form>
       {% set iid = L.installation_id if L.installation_id else '' %}

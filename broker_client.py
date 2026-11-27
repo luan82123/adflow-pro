@@ -189,6 +189,54 @@ def broker_start(base: str, body: dict, timeout: float = START_TIMEOUT) -> str:
     return url
 
 
+ACTIVATE_ERRORS = {
+    "key_format": "Key không đúng dạng. Key có dạng ADFLOW-XXXX-XXXX-XXXX.",
+    "key_unknown": "Key không tồn tại. Kiểm tra lại từng ký tự.",
+    "key_used": "Key này đã kích hoạt trên máy khác. Liên hệ người bán để chuyển máy.",
+    "key_revoked": "Key đã bị thu hồi. Liên hệ người bán.",
+    "key_expired": "Key đã hết hạn. Liên hệ người bán để gia hạn.",
+    "not_configured": "Máy chủ kích hoạt chưa sẵn sàng. Liên hệ người bán.",
+    "rate_limited": "Nhập sai quá nhiều lần. Thử lại sau một phút.",
+}
+
+SHORT_KEY = re.compile(r"^ADFLOW(-[A-HJ-NP-Z2-9]{4}){3}$")
+
+
+def normalize_short_key(text: str) -> str:
+    raw = re.sub(r"[\u2010-\u2015]", "-", str(text or "").upper())
+    return re.sub(r"[\s_]+", "", raw)
+
+
+def is_short_key(text: str) -> bool:
+    return bool(SHORT_KEY.match(normalize_short_key(text)))
+
+
+def broker_activate(base: str, key: str, installation_id: str, timeout: float = START_TIMEOUT) -> str:
+    """Đổi key bán sẵn lấy license adflow1 gắn với máy này. Trả token hoặc BrokerError (thông báo tiếng Việt)."""
+    url = base.rstrip("/") + "/license/activate"
+    data = json.dumps({"key": normalize_short_key(key), "installation_id": installation_id}).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=data, headers={"Content-Type": "application/json", "Accept": "application/json"}, method="POST"
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as exc:
+        raw = exc.read()
+    except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
+        raise BrokerError("Không kết nối được máy chủ kích hoạt AdFlow. Kiểm tra mạng rồi thử lại.") from exc
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise BrokerError("Máy chủ kích hoạt trả về dữ liệu không đọc được.") from exc
+    if not isinstance(payload, dict):
+        raise BrokerError("Máy chủ kích hoạt trả về dữ liệu không đọc được.")
+    if payload.get("ok") and str(payload.get("license") or "").startswith("adflow1."):
+        return str(payload["license"])
+    code = str(payload.get("error") or "")
+    raise BrokerError(ACTIVATE_ERRORS.get(code, "Kích hoạt chưa thành công. Thử lại sau."), code or "activate")
+
+
 def broker_revoke(base: str, body: dict, timeout: float = START_TIMEOUT) -> dict[str, Any]:
     payload = _read_json(base.rstrip("/") + "/token/revoke", body, timeout)
     if not payload.get("ok"):

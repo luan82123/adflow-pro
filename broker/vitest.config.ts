@@ -31,6 +31,7 @@ export default defineWorkersConfig({
       workers: {
         wrangler: { configPath: "./wrangler.toml" },
         miniflare: {
+          d1Databases: ["LICENSE_DB"],
           bindings: {
             TIKTOK_APP_ID: "test-app-id",
             TIKTOK_AUTH_BASE: "https://tiktok.test/portal/auth",
@@ -39,6 +40,7 @@ export default defineWorkersConfig({
             RATE_LIMIT_BACKEND: "memory",
             LICENSE_PUBLIC_KEY: pem(new Uint8Array(await subtle.exportKey("spki", license.publicKey)), "PUBLIC KEY"),
             LICENSE_PRIVATE_KEY: b64(new Uint8Array(await subtle.exportKey("pkcs8", license.privateKey))),
+            LICENSE_SIGNING_KEY: pem(new Uint8Array(await subtle.exportKey("pkcs8", license.privateKey)), "PRIVATE KEY"),
             BROKER_SIGNING_KEY: b64(new Uint8Array(await subtle.exportKey("pkcs8", broker.privateKey))),
             STATE_HMAC_KEY: hmac,
             TIKTOK_APP_SECRET: secret,

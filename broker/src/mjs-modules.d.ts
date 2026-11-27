@@ -4,3 +4,8 @@ declare module "*.mjs" {
   };
   export default worker;
 }
+
+declare module "*.sql?raw" {
+  const text: string;
+  export default text;
+}

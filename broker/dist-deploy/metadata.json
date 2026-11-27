@@ -90,6 +90,20 @@
         "limit": 5,
         "period": 60
       }
+    },
+    {
+      "type": "ratelimit",
+      "name": "RL_ACTIVATE",
+      "namespace_id": "1006",
+      "simple": {
+        "limit": 10,
+        "period": 60
+      }
+    },
+    {
+      "type": "d1",
+      "name": "LICENSE_DB",
+      "id": "062a2add-adab-4808-a13d-564e0643a60a"
     }
   ]
 }

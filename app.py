@@ -62,10 +62,12 @@ from appconfig import (
 from broker_client import (
     START_TIMEOUT,
     BrokerError,
+    broker_activate,
     broker_revoke,
     broker_start,
     new_exe_key,
     open_sealed,
+    is_short_key,
     pkcs8_b64,
     signature_ok,
     split_sealed,
@@ -3284,6 +3286,16 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         if not g.user or g.user.get("role") != "admin":
             abort(403)
         token = (request.form.get("license_key") or "").strip()
+        nxt = request.form.get("next") or ""
+        target = url_for("onboarding", step="license") if nxt == "onboarding" else url_for("license_page")
+        if is_short_key(token):
+            # Key bán sẵn ADFLOW-XXXX-XXXX-XXXX: máy chủ gắn key với máy này rồi trả license adflow1 đã ký.
+            try:
+                token = broker_activate(broker_url(), token, store.installation_id())
+            except BrokerError as exc:
+                session["license_error"] = str(exc)
+                flash(str(exc))
+                return redirect(target)
         result = _verify_license(
             token,
             public_key,
@@ -3291,8 +3303,6 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             installation_id=store.installation_id(),
             require_installation_id=config.mode != "mock",
         )
-        nxt = request.form.get("next") or ""
-        target = url_for("onboarding", step="license") if nxt == "onboarding" else url_for("license_page")
         if not result.valid:
             session["license_error"] = result.reason
             flash(result.reason)

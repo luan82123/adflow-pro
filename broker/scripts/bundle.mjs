@@ -43,6 +43,9 @@ const metadata = {
     { type: "ratelimit", name: "RL_REVOKE", namespace_id: "1003", simple: { limit: 5, period: 60 } },
     { type: "ratelimit", name: "RL_IP_START", namespace_id: "1004", simple: { limit: 20, period: 60 } },
     { type: "ratelimit", name: "RL_IP_REVOKE", namespace_id: "1005", simple: { limit: 5, period: 60 } },
+    { type: "ratelimit", name: "RL_ACTIVATE", namespace_id: "1006", simple: { limit: 10, period: 60 } },
+    // D1 adflow-licenses (bảng license_keys, schema.sql). Kích hoạt key bán sẵn.
+    { type: "d1", name: "LICENSE_DB", id: "062a2add-adab-4808-a13d-564e0643a60a" },
   ],
 };
 
