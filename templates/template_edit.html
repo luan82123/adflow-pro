@@ -529,7 +529,8 @@
                 <p class="af-evt-warn" id="px-warn" hidden></p>
                 <div class="af-evt-foot">
                   <button type="button" class="af-btn af-btn-secondary af-btn-sm" id="px-refresh">↻ Làm mới</button>
-                  <span class="af-evt-note" id="px-note" title="Trạng thái suy ra từ số lần bắn 30 ngày qua API; Ads Manager dùng 90 ngày."></span>
+                  <span class="af-evt-note" id="px-note" hidden></span>
+                  <span class="af-evt-help" tabindex="0" title="Đang hoạt động: có lần bắn trong 7 ngày qua. Không có hoạt động gần đây: có trong 30 ngày. Đang chờ hoạt động: chưa có lần bắn nào trong 30 ngày (API TikTok chỉ cho xem 30 ngày, Ads Manager xem 90 ngày).">Trạng thái sự kiện là gì? ⓘ</span>
                 </div>
               </div>
             </div></div>
@@ -1286,8 +1287,10 @@
       return '<li class="' + cls.join(' ') + '" role="option" aria-selected="' + picked + '" aria-disabled="' + (!r.allowed) + '" tabindex="-1"'
         + ' data-kind="' + tab + '" data-id="' + esc(id) + '" data-event="' + esc(r.code || r.optimization_event) + '" title="' + esc(r.reason || r.event_type || '') + '">'
         + '<span class="af-evt-name">' + esc(r.label || r.name) + sub + '</span>' + chip + '</li>';
-    }).join('') || '<li class="af-evt-empty">Không có sự kiện nào.</li>';
-    const w = $('px-warn'); w.hidden = !(data.warnings && data.warnings.length); w.textContent = (data.warnings || []).join(' ');
+    }).join('') || '<li class="af-evt-empty">' + (tab === 'custom' && data.cc_warning ? 'Chưa có dữ liệu chuyển đổi tùy chỉnh.' : 'Không có sự kiện nào.') + '</li>';
+    const msgs = (data.warnings || []).slice();
+    if (tab === 'custom' && data.cc_warning) msgs.push(data.cc_warning);
+    const w = $('px-warn'); w.hidden = !msgs.length; w.textContent = msgs.join(' '); w.title = tab === 'custom' ? (data.cc_detail || '') : '';
     paintTrigger();
   }
   function open(on) { panel.hidden = !on; trigger.setAttribute('aria-expanded', on); if (on) { search.focus(); render(); } }

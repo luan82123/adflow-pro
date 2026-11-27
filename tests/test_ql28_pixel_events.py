@@ -49,7 +49,11 @@ def test_standard_tab_lists_only_optimizable_events_active_first_with_am_names()
         {"code": "ON_WEB_DETAIL", "event_type": "ON_WEB_DETAIL", "name": "x", "optimizable": True, "deprecated": False, "status": "ACTIVE"},
     ], "custom": []}
     rows = pixelevents.annotate(payload, "WEB_CONVERSIONS", "CONVERT")["standard"]
-    assert [r["label"] for r in rows] == ["Xem nội dung", "Thêm vào giỏ hàng"]
+    labels = [r["label"] for r in rows]
+    assert labels[0] == "Xem nội dung" and rows[0]["status"] == "ACTIVE"
+    assert "Thêm vào giỏ hàng" in labels
+    assert not {"PageView", "registerSubmit"} & set(labels)
+    assert len(labels) == len(set(labels))
 
 
 def test_missing_scopes_degrade_gracefully_and_are_not_cached(app, monkeypatch):
@@ -57,7 +61,7 @@ def test_missing_scopes_degrade_gracefully_and_are_not_cached(app, monkeypatch):
     monkeypatch.setenv("ADFLOW_MOCK_PIXEL_STATS_FAIL", "1")
     monkeypatch.setenv("ADFLOW_MOCK_CC_FAIL", "1")
     data = pixelevents.load(store, api, HN, PX)
-    assert len(data["warnings"]) == 2
+    assert len(data["warnings"]) == 1 and data["cc_warning"]
     assert data["standard"] and all(row["status"] == "UNKNOWN" for row in data["standard"])
     assert data["custom"] == []
     assert store.get_pixel_events(HN, PX) is None
@@ -243,3 +247,23 @@ def test_empty_stats_means_unknown_not_waiting():
     data = pixelevents._fresh(HN, PX, _FakeApi([]))
     assert all(row["status"] == "UNKNOWN" for row in data["standard"])
     assert any("không trả số liệu" in w for w in data["warnings"])
+
+
+def test_real_tiktok_nested_stats_shape():
+    """Hình dạng TikTok thật trả (đọc từ Live 27/11): statistics lồng theo pixel."""
+    nested = [{"statistics": [
+        {"pixel_event_type": "ON_WEB_DETAIL", "total_count": 5893, "browser_event_total_count": 5888},
+        {"pixel_event_type": "SHOPPING", "total_count": 662},
+        {"custom_event_type": "login", "total_count": 6027},
+    ]}]
+    data = pixelevents._fresh(HN, PX, _FakeApi(nested))
+    status = {row["code"]: row["status"] for row in data["standard"]}
+    assert status == {"ON_WEB_DETAIL": "ACTIVE", "SHOPPING": "ACTIVE"}
+
+
+def test_unfired_standard_events_are_listed_grey_like_ads_manager():
+    rows = pixelevents.annotate(pixelevents._fresh(HN, PX, _FakeApi([{"statistics": [{"pixel_event_type": "ON_WEB_DETAIL", "total_count": 3}]}])), "WEB_CONVERSIONS", "CONVERT")["standard"]
+    labels = [r["label"] for r in rows]
+    assert labels[0] == "Xem nội dung" and rows[0]["status"] == "ACTIVE"
+    assert "Thêm vào giỏ hàng" in labels and "Đặt hàng" in labels
+    assert all(r["status"] != "ACTIVE" for r in rows[1:])

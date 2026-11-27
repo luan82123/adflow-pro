@@ -43,7 +43,17 @@ def _norm(value) -> str:
 def _stats_rows(api, adv: str, pixel_id: str, days: int) -> list[dict]:
     data = api.pixel_event_stats(adv, [pixel_id], _utc_date(days - 1), _utc_date(0)) or {}
     rows = data.get("statistics") or data.get("list") or data.get("stats") or []
-    return [row for row in rows if isinstance(row, dict)]
+    flat: list[dict] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        # TikTok thật trả lồng theo pixel: {"statistics": [{"statistics": [ {pixel_event_type, total_count…} ]}]}
+        inner = row.get("statistics")
+        if isinstance(inner, list):
+            flat.extend(item for item in inner if isinstance(item, dict))
+        else:
+            flat.append(row)
+    return flat
 
 
 def _counts(rows: list[dict]) -> dict[str, int]:
@@ -115,7 +125,7 @@ def _fresh(adv: str, pixel_id: str, api) -> dict:
             # TikTok không trả dòng nào: không suy «Đang chờ» từ chỗ trống.
             warnings.append("TikTok không trả số liệu bắn sự kiện cho pixel này. Trạng thái hiện «Chưa rõ».")
     except TikTokError as exc:
-        warnings.append("Không đọc được số lần bắn sự kiện (có thể App TikTok thiếu quyền Pixel). Trạng thái hiện «Chưa rõ». " + (redact(str(exc)) or ""))
+        warnings.append("Chưa đọc được số lần bắn sự kiện (App TikTok cần quyền đọc Pixel). Trạng thái hiện «Chưa rõ».")
     standard = []
     for event in pixel.get("events") or []:
         code = str(event.get("optimization_event") or "")
@@ -148,9 +158,12 @@ def _fresh(adv: str, pixel_id: str, api) -> dict:
                 }
             )
     except TikTokError as exc:
-        warnings.append("Không đọc được chuyển đổi tùy chỉnh (có thể App TikTok thiếu quyền Custom Conversion). " + (redact(str(exc)) or ""))
+        cc_warning = "Chưa đọc được chuyển đổi tùy chỉnh: App TikTok cần được cấp quyền Custom Conversion."
+        cc_detail = redact(str(exc)) or ""
+    else:
+        cc_warning = cc_detail = ""
     return {"pixel_id": str(pixel_id), "pixel_name": pixel.get("pixel_name") or pixel.get("name") or "", "standard": standard, "custom": custom, "warnings": warnings,
-            "stats_sample": sample}
+            "stats_sample": sample, "cc_warning": cc_warning, "cc_detail": cc_detail}
 
 
 def load(store, api, adv: str, pixel_id: str, *, refresh: bool = False) -> dict:
@@ -167,7 +180,8 @@ def load(store, api, adv: str, pixel_id: str, *, refresh: bool = False) -> dict:
                 payload["fetched_at"] = hit["fetched_at"]
                 return payload
     payload = _fresh(adv, pixel_id, api)
-    payload["fetched_at"] = store.put_pixel_events(adv, pixel_id, {k: v for k, v in payload.items() if k != "cached"}) if not payload["warnings"] else datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    clean = not payload["warnings"] and not payload.get("cc_warning")
+    payload["fetched_at"] = store.put_pixel_events(adv, pixel_id, {k: v for k, v in payload.items() if k not in ("cached", "stats_sample")}) if clean else datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     payload["cached"] = False
     return payload
 
@@ -220,6 +234,8 @@ def annotate(payload: dict, objective: str, goal: str) -> dict:
             reason = "Không dùng được với mục tiêu này."
         row["allowed"] = not reason
         row["reason"] = reason
+        if not row["allowed"]:
+            continue  # Như Ads Manager: không liệt kê sự kiện không dùng được cho mục tiêu này.
         std.append(row)
     cc = []
     for item in payload.get("custom") or []:
@@ -235,6 +251,15 @@ def annotate(payload: dict, objective: str, goal: str) -> dict:
         row["allowed"] = not reason
         row["reason"] = reason
         cc.append(row)
+    # Như Ads Manager: sự kiện tiêu chuẩn dùng được cho mục tiêu mà pixel chưa từng bắn vẫn hiện (chữ xám, «Đang chờ»).
+    for code in sorted(allowed or ()):
+        if code in seen_codes or code in {"COMPLETE_PAYMENT", "ADD_TO_CART"} and ({"SHOPPING", "ON_WEB_CART"} & seen_codes):
+            continue
+        label = AM_LABELS.get(code) or EVENT_LABELS.get(code, code)
+        if any(row["label"] == label for row in std):
+            continue
+        std.append({"code": code, "event_type": code, "name": label, "label": label, "optimizable": True, "deprecated": False,
+                    "status": WAITING, "status_label": STATUS_LABELS[WAITING], "allowed": True, "reason": "", "not_on_pixel": True})
     std.sort(key=lambda r: (not r["allowed"], _STATUS_ORDER.get(r["status"], 9), r["label"]))
     cc.sort(key=lambda r: (not r["allowed"], _STATUS_ORDER.get(r["status"], 9), r["name"]))
     out["standard"] = std
