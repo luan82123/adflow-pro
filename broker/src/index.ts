@@ -1,5 +1,6 @@
 import { b64Decode, b64uDecode, source } from "./codec";
 import { activate } from "./activate";
+import { handleAccounts } from "./accounts";
 import { VERSION, type Env } from "./env";
 import { verifyLicense } from "./license";
 import { allow } from "./ratelimit";
@@ -295,6 +296,8 @@ export default {
         if (request.method !== "POST") return methodNotAllowed("POST");
         return await activateRoute(request, env);
       }
+      const accountResponse = await handleAccounts(request, env, path);
+      if (accountResponse) return accountResponse;
       return json({ ok: false, error: "not_found" }, 404);
     } catch {
       return json({ ok: false, error: "error" }, 500);

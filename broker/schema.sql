@@ -13,3 +13,38 @@ CREATE TABLE IF NOT EXISTS license_keys (
   note TEXT,
   created_at INTEGER NOT NULL DEFAULT (unixepoch())
 );
+
+-- Tài khoản online: khách tự đăng ký trên web, người bán cấp gói ở /admin, app đăng nhập bằng email + mật khẩu.
+CREATE TABLE IF NOT EXISTS accounts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT NOT NULL UNIQUE,
+  pass_hash TEXT NOT NULL,            -- pbkdf2-sha256$iter$salt$hash
+  name TEXT,
+  phone TEXT,
+  tier TEXT,                          -- NULL = chưa có gói
+  exp INTEGER,                        -- hạn gói (unix), 0 = không hết hạn
+  max_devices INTEGER NOT NULL DEFAULT 1,
+  disabled INTEGER NOT NULL DEFAULT 0,
+  note TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS account_devices (
+  account_id INTEGER NOT NULL,
+  installation_id TEXT NOT NULL,
+  label TEXT,
+  refresh_hash TEXT,                  -- sha256 của refresh token (app giữ token, server chỉ giữ hash)
+  first_seen INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL,
+  PRIMARY KEY (account_id, installation_id)
+);
+CREATE TABLE IF NOT EXISTS web_sessions (
+  token_hash TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,                 -- user | admin
+  account_id INTEGER NOT NULL,
+  exp INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS admins (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT NOT NULL UNIQUE,
+  pass_hash TEXT NOT NULL
+);

@@ -8,6 +8,7 @@ export interface D1Like {
     bind(...values: unknown[]): {
       first(): Promise<unknown>;
       run(): Promise<unknown>;
+      all(): Promise<{ results?: unknown[] }>;
     };
   };
 }
@@ -34,6 +35,11 @@ export interface Env {
   RL_REVOKE?: RateLimitBinding;
   RL_IP_START?: RateLimitBinding;
   RL_IP_REVOKE?: RateLimitBinding;
+  /** Câu hiện cho khách chưa có gói (vd «Zalo 09xx…»). Biến thường, không phải secret. */
+  SELLER_CONTACT?: string;
+  /** Link tải app (tuỳ chọn), hiện ở trang chủ. */
+  DOWNLOAD_WINDOWS?: string;
+  DOWNLOAD_MAC?: string;
   /** Test-only. Production metadata does not set this, so the rate-limit bindings are used. */
   RATE_LIMIT_BACKEND?: string;
   /** Chỉ binding test. wrangler.toml không có biến này. */
