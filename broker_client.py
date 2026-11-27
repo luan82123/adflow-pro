@@ -153,12 +153,21 @@ def split_sealed(text: str) -> tuple[str, str, str] | None:
     return left, sig, nonce
 
 
+def _user_agent() -> str:
+    try:
+        from version import APP_VERSION
+    except Exception:  # pragma: no cover
+        APP_VERSION = "dev"
+    # Cloudflare chặn UA mặc định "Python-urllib" trước khi tới Worker (lỗi 1010). Luôn gửi UA của app.
+    return f"AdFlowPro/{APP_VERSION}"
+
+
 def _read_json(url: str, body: dict, timeout: float) -> dict:
     data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
         url,
         data=data,
-        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        headers={"Content-Type": "application/json", "Accept": "application/json", "User-Agent": _user_agent()},
         method="POST",
     )
     try:
@@ -177,7 +186,13 @@ def _read_json(url: str, body: dict, timeout: float) -> dict:
     if status == 429:
         raise BrokerError("AdFlow đang bận. Thử lại sau một phút.")
     if status >= 400 or not isinstance(payload, dict):
-        raise BrokerError("Máy chủ AdFlow từ chối yêu cầu kết nối.")
+        code = ""
+        if isinstance(payload, dict):
+            code = str(payload.get("error") or payload.get("error_code") or payload.get("title") or "")
+        hint = {"license": " Giấy phép chưa hợp lệ trên máy chủ: kích hoạt lại key ở Gói & bản quyền.",
+                "app_id": " Máy chủ chưa cấu hình app TikTok. Liên hệ người bán."}.get(code, "")
+        detail = re.sub(r"[^\w .:-]", "", code)[:60] or "không rõ"
+        raise BrokerError(f"Máy chủ AdFlow từ chối yêu cầu kết nối (HTTP {status}, {detail}).{hint}")
     return payload
 
 
@@ -225,19 +240,10 @@ def broker_activate(base: str, key: str, installation_id: str, email: str = "", 
     data = json.dumps(
         {"key": normalize_short_key(key), "installation_id": installation_id, "email": normalize_email(email)}
     ).encode("utf-8")
-    try:
-        from version import APP_VERSION
-    except Exception:  # pragma: no cover
-        APP_VERSION = "dev"
     req = urllib.request.Request(
         url,
         data=data,
-        headers={
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-            # Cloudflare có thể chặn UA mặc định "Python-urllib" (lỗi 1010). Gửi UA của app.
-            "User-Agent": f"AdFlowPro/{APP_VERSION}",
-        },
+        headers={"Content-Type": "application/json", "Accept": "application/json", "User-Agent": _user_agent()},
         method="POST",
     )
     status = 0

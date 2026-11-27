@@ -38,6 +38,7 @@ def _server(signing, behavior):
     def activate():
         body = request.get_json()
         behavior["calls"].append(body)
+        behavior["ua"] = request.headers.get("User-Agent", "")
         if behavior.get("error"):
             status = {"key_used": 409, "key_unknown": 404}.get(behavior["error"], 400)
             return jsonify({"ok": False, "error": behavior["error"]}), status
@@ -97,6 +98,8 @@ def test_short_key_activates_and_saves_license_for_this_machine(app, client, fak
     page = resp.get_data(as_text=True)
     assert behavior["calls"] == [{"key": KEY, "installation_id": store.installation_id(), "email": "khach@gmail.com"}]
     assert "Đã kích hoạt gói pro" in page
+    # Cloudflare chặn UA "Python-urllib" trước khi tới Worker: app phải tự xưng AdFlowPro.
+    assert behavior["ua"].startswith("AdFlowPro/")
     saved = store.read_license_token()
     assert saved.startswith("adflow1.")
     import json
