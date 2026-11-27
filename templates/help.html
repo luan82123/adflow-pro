@@ -130,5 +130,17 @@
     <div class="af-help-body mt-3 text-sm">{{ guide_html|safe }}</div>
   </details>
   {% endif %}
+  {% if current_user %}
+  <section class="af-card mt-4" id="support-report" aria-labelledby="support-title">
+    <h2 id="support-title" class="text-lg font-semibold mb-1">Gặp lỗi? Gửi báo lỗi cho người bán</h2>
+    <p class="text-sm text-gray-600 mb-3">AdFlow gửi nhật ký hoạt động gần nhất của máy này (đã xoá mã truy cập TikTok) để người bán tìm nguyên nhân. Không gửi ảnh, video hay mật khẩu.</p>
+    <form method="post" action="{{ url_for('support_report') }}" class="flex flex-wrap gap-2 items-end">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label class="flex-1 min-w-[16rem]"><span class="af-label">Mô tả ngắn (không bắt buộc)</span>
+        <input class="af-input" name="note" maxlength="1000" placeholder="Vd: chọn pixel không thấy sự kiện ở TK 7570..."></label>
+      <button class="af-btn af-btn-primary">Gửi báo lỗi</button>
+    </form>
+  </section>
+  {% endif %}
 </div>
 {% endblock %}

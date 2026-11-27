@@ -180,4 +180,34 @@ describe("app đăng nhập bằng tài khoản", () => {
     const ok = await webPost("/dang-nhap", { email: "khach@example.com", password: temp });
     expect(ok.status).toBe(303);
   });
+
+  it("app gửi báo lỗi; admin xem được; khách vãng lai không xem được", async () => {
+    const sent = await api("/app/report", { installation_id: IID_A, version: "1.0.0-rc+abc1234", email: "Khach@Example.com", note: "Pixel không hiện", log: "dòng log <script>x</script>" });
+    expect(sent.status).toBe(200);
+    const { id } = (await sent.json()) as { id: number };
+    expect(id).toBeGreaterThan(0);
+    expect((await api("/app/report", { installation_id: "xyz", log: "a" })).status).toBe(400);
+    expect(await (await webGet(`/admin/bao-loi?id=${id}`)).text()).not.toContain("Pixel không hiện");
+    const admin = await adminCookie();
+    const list = await (await webGet("/admin/bao-loi", admin)).text();
+    expect(list).toContain("khach@example.com");
+    const one = await (await webGet(`/admin/bao-loi?id=${id}`, admin)).text();
+    expect(one).toContain("Pixel không hiện");
+    expect(one).toContain("&lt;script&gt;");
+    expect(one).not.toContain("<script>x");
+  });
+
+  it("admin đặt bản mới; app đọc /app/latest", async () => {
+    const empty = (await (await SELF.fetch(BASE + "/app/latest")).json()) as { version: string };
+    expect(empty.version).toBe("");
+    const admin = await adminCookie();
+    const bad = await (await webPost("/admin/ban-moi", { version: "1.0.0", url: "http://x.test/a.zip", notes: "" }, admin)).text();
+    expect(bad).toContain("https://");
+    await webPost("/admin/ban-moi", { version: "1.0.0-rc+9e22b6b", url: "https://drive.example.com/a.zip", notes: "Sửa lỗi ảnh" }, admin);
+    const latest = (await (await SELF.fetch(BASE + "/app/latest")).json()) as { version: string; url: string; notes: string };
+    expect(latest).toMatchObject({ version: "1.0.0-rc+9e22b6b", url: "https://drive.example.com/a.zip", notes: "Sửa lỗi ảnh" });
+    const anon = await webPost("/admin/ban-moi", { version: "9.9.9", url: "https://evil.test/x" });
+    expect(await anon.text()).toContain("Quản trị AdFlow");
+    expect(((await (await SELF.fetch(BASE + "/app/latest")).json()) as { version: string }).version).toBe("1.0.0-rc+9e22b6b");
+  });
 });

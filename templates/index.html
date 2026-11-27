@@ -162,7 +162,7 @@
         <th>Múi giờ</th><th class="!text-right">Số dư</th><th>Business Center</th><th>Vai trò</th><th>Kết nối</th>
       </tr>
     </thead>
-    <tbody>
+    <tbody class="af-tbody-lazy">
     {% for a in advertisers %}
       <tr class="cursor-pointer" data-bc="{{ a.bc_id_list|join(' ') }}" data-status="{{ a.status or '' }}" data-cur="{{ a.currency or '' }}"
           data-text="{{ (a.name or '')|lower }} {{ a.advertiser_id }} {{ (a.company or '')|lower }} {{ (a.bc_names or '')|lower }}">

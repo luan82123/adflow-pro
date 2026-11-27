@@ -9,7 +9,7 @@
 </div>
 <form class="af-card !p-4 mb-4" method="post" action="{{ url_for('upload_creative') }}" enctype="multipart/form-data" data-media-upload>
   <input type="hidden" name="csrf" value="{{ csrf }}">
-  <input class="af-input" type="file" name="file" accept=".mp4,.mov,.jpg,.jpeg,.png" aria-label="Tải video hoặc ảnh lên thư viện" onchange="if (this.files.length) this.form.requestSubmit()">
+  <input class="af-input" type="file" name="file" accept=".mp4,.mov,{{ image_accept }}" aria-label="Tải video hoặc ảnh lên thư viện" onchange="if (this.files.length) this.form.requestSubmit()">
 </form>
 {% if not rows %}
 <div class="af-card !p-8 text-center text-sm text-gray-500">Chưa có file nào trong thư viện. Kéo thả video/ảnh vào ô phía trên để bắt đầu.</div>

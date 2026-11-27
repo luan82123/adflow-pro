@@ -6,7 +6,7 @@
   var MAX_BYTES = 500 * 1024 * 1024; // khớp MAX_CONTENT_LENGTH của server (tính cho cả form)
   var KINDS = {
     video: { exts: ['mp4', 'mov'], label: 'MP4, MOV' },
-    image: { exts: ['jpg', 'jpeg', 'png'], label: 'JPG, PNG' }
+    image: { exts: ['jpg', 'jpeg', 'png', 'jfif', 'webp', 'gif', 'bmp', 'heic', 'heif', 'avif'], label: 'JPG, PNG, WebP' }
   };
 
   function mb(n) { return n < 1048576 ? Math.max(1, Math.round(n / 1024)) + ' KB' : (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + ' MB'; }
@@ -14,7 +14,7 @@
   function allowed(input) {
     var acc = (input.getAttribute('accept') || '').toLowerCase(), exts = [], labels = [];
     if (/video|\.mp4|\.mov/.test(acc)) { exts = exts.concat(KINDS.video.exts); labels.push(KINDS.video.label); }
-    if (/image|\.jpe?g|\.png/.test(acc)) { exts = exts.concat(KINDS.image.exts); labels.push(KINDS.image.label); }
+    if (/image|\.jpe?g|\.png|\.webp/.test(acc)) { exts = exts.concat(KINDS.image.exts); labels.push(KINDS.image.label); }
     return { exts: exts, label: labels.join(', ') };
   }
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }

@@ -686,8 +686,8 @@
             </select>
             <div class="af-hint"><a href="{{ url_for('identities_page') }}">Tạo danh tính tùy chỉnh</a> nếu tài khoản chưa có.</div></div>
           <div data-af-show-when="identity_mode=custom"><label class="af-label" for="f-display-name" title="Gửi lên TikTok: display_name">Tên hiển thị</label><input class="af-input" id="f-display-name" name="custom_display_name" value="{{ t.custom_display_name }}"></div>
-          <div data-af-show-when="identity_mode=custom"><label class="af-label" for="f-avatar" title="Gửi lên TikTok: avatar_icon_web_uri">Hình ảnh hồ sơ <span class="font-normal text-gray-400">(tỷ lệ 1:1)</span></label><input type="file" class="af-input !py-1.5" id="f-avatar" name="new_avatar" accept=".jpg,.jpeg,.png">
-            {% if t.custom_avatar_media and media.get(t.custom_avatar_media) %}<div class="af-hint">Đang dùng: {{ media[t.custom_avatar_media].filename }}</div>{% endif %}</div>
+          <div data-af-show-when="identity_mode=custom"><span class="af-label">Hình ảnh hồ sơ</span>
+            <div class="af-hint">Ảnh đại diện lấy theo danh tính tùy chỉnh đã chọn. Đổi ảnh ở trang <a href="{{ url_for('identities_page') }}">Danh tính</a>.</div></div>
           <div data-adv><label class="af-label" for="f-dark-post" title="Gửi lên TikTok: dark_post">Hiển thị trên hồ sơ TikTok <span class="af-adv-tag">Nâng cao</span></label>
             <select class="af-select" id="f-dark-post" name="dark_post">
               <option value="ON" {% if t.dark_post=='ON' %}selected{% endif %}>Chỉ dùng làm quảng cáo</option>
@@ -715,7 +715,7 @@
             <label class="flex items-center gap-2 text-sm p-1.5 rounded border border-gray-200"><input type="checkbox" class="af-check" name="carousel_media" value="{{ img.id }}" {% if img.id|string in chosen_imgs %}checked{% endif %}><span class="truncate">{{ img.filename }}</span></label>
             {% else %}<p class="af-hint">Thư viện chưa có ảnh. Tải ảnh lên ở ô dưới.</p>{% endfor %}
           </div>
-          <input type="file" class="af-input !py-1.5" name="new_carousel_images" multiple accept="image/jpeg,image/png" aria-label="Tải ảnh carousel lên">
+          <input type="file" class="af-input !py-1.5" name="new_carousel_images" multiple accept="{{ image_accept }}" aria-label="Tải ảnh carousel lên">
           <p class="af-hint">Ảnh được tải lên từng tài khoản ngay trước khi tạo quảng cáo (TikTok cần image_id riêng cho mỗi tài khoản).</p>
           <div class="flex flex-wrap items-end gap-2">
             <div class="flex-1 min-w-[10rem]"><label class="af-label" for="music-id" title="Gửi lên TikTok: music_id">Nhạc</label>
@@ -761,7 +761,7 @@
         </div>
         {% endif %}
         <div class="mt-4"><label class="af-label" for="f-cover" title="Gửi lên TikTok: image_ids">Ảnh bìa video <span class="font-normal text-gray-400">(tùy chọn, dùng chung cho mọi video)</span></label>
-          <input type="file" class="af-input !py-1.5" id="f-cover" name="new_cover" accept=".jpg,.jpeg,.png">
+          <input type="file" class="af-input !py-1.5" id="f-cover" name="new_cover" accept="{{ image_accept }}">
           {% if t.cover_media and media.get(t.cover_media) %}<div class="af-hint flex items-center gap-2">Đang dùng: {{ media[t.cover_media].filename }}
             <label class="ml-2 inline-flex items-center gap-1"><input type="checkbox" class="af-check" name="remove_cover" value="1"> gỡ ảnh bìa</label></div>
           {% else %}<div class="af-hint">Để trống: AdFlow lấy ảnh bìa tự động của TikTok cho từng video.</div>{% endif %}</div>

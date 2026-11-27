@@ -350,6 +350,36 @@ def account_refresh(base: str, installation_id: str, refresh: str, timeout: floa
     return _account_result(status, payload)
 
 
+def send_report(base: str, body: dict, timeout: float = START_TIMEOUT) -> int:
+    """Gửi báo lỗi (nhật ký đã xoá token) lên máy chủ AdFlow. Trả số báo lỗi."""
+    status, payload = _post_json(base.rstrip("/") + "/app/report", body, timeout)
+    if status == 429:
+        raise BrokerError("Vừa gửi báo lỗi rồi. Chờ 1 phút rồi gửi lại.", "rate_limited")
+    if not payload.get("ok"):
+        raise BrokerError(f"Máy chủ chưa nhận báo lỗi (HTTP {status}).", str(payload.get("error") or "report"))
+    return int(payload.get("id") or 0)
+
+
+def latest_release(base: str, timeout: float = 10.0) -> dict:
+    """{version, url, notes} người bán đặt ở trang admin «Bản mới». Lỗi mạng → BrokerError."""
+    req = urllib.request.Request(
+        base.rstrip("/") + "/app/latest", headers={"Accept": "application/json", "User-Agent": _user_agent()}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, socket.timeout, OSError, ValueError) as exc:
+        raise BrokerError("Không kiểm tra được bản mới.", "network") from exc
+    if not isinstance(payload, dict):
+        return {}
+    url = str(payload.get("url") or "")
+    return {
+        "version": re.sub(r"[^0-9A-Za-z.+_-]", "", str(payload.get("version") or ""))[:40],
+        "url": url[:500] if url.startswith("https://") else "",
+        "notes": str(payload.get("notes") or "")[:500],
+    }
+
+
 def broker_revoke(base: str, body: dict, timeout: float = START_TIMEOUT) -> dict[str, Any]:
     payload = _read_json(base.rstrip("/") + "/token/revoke", body, timeout)
     if not payload.get("ok"):

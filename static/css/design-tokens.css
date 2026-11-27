@@ -593,3 +593,6 @@ a.af-chip-unknown { box-shadow: inset 3px 0 0 #9CA3AF; }
 /* UX-R1: thanh nút cuối form mẫu không xuống dòng ở màn 1366px */
 .af-footer-bar .af-btn { white-space: nowrap; }
 @media (max-width: 1440px) { .af-footer-bar > span.text-xs { display: none !important; } .af-footer-bar > span.text-xs + .af-btn { margin-left: auto; } }
+
+/* Bảng TKQC lớn (~1000 dòng): trình duyệt chỉ dựng các dòng đang thấy trên màn hình. */
+.af-tbody-lazy > tr { content-visibility: auto; contain-intrinsic-size: auto 41px; }

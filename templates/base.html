@@ -134,6 +134,14 @@
       </div>
     </div>
     {% endif %}
+    {% if app_update %}
+    <div class="px-6 pt-4" id="update-banner">
+      <div class="af-callout af-callout-info flex flex-wrap items-center gap-2" role="status">
+        <span>Có bản AdFlow mới <b>{{ app_update.version }}</b>{% if app_update.notes %}: {{ app_update.notes }}{% endif %}. Cài đè lên bản đang dùng, dữ liệu giữ nguyên.</span>
+        {% if app_update.url %}<a class="af-btn af-btn-primary af-btn-sm ml-auto" href="{{ app_update.url }}" target="_blank" rel="noopener noreferrer">Tải bản mới</a>{% endif %}
+      </div>
+    </div>
+    {% endif %}
     {% with msgs = get_flashed_messages(with_categories=true) %}
       {% if msgs %}
       <div class="px-6 pt-4" id="flash-area">

@@ -290,7 +290,8 @@ def test_polyglot_signatures_are_rejected_on_every_upload(client, app):
             follow_redirects=True,
         )
         assert response.status_code == 200
-        assert "không khớp" in response.get_data(as_text=True)
+        text = response.get_data(as_text=True)
+        assert "không khớp" in text or "nội dung lạ" in text
     assert store.list_media() == []
     page = client.get("/wizard")
     assert page.headers["X-Content-Type-Options"] == "nosniff"

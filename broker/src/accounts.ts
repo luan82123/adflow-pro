@@ -448,7 +448,7 @@ async function adminLogin(request: Request, env: Env): Promise<Response> {
   return redirect("/admin", cookie(ADMIN_COOKIE, token, ADMIN_SESSION_HOURS * 3600));
 }
 
-const ADMIN_NAV = `<a href="/admin">Khách hàng</a><form method="post" action="/admin/dang-xuat" style="margin:0"><button class="btn2 small">Thoát</button></form>`;
+const ADMIN_NAV = `<a href="/admin">Khách hàng</a><a href="/admin/bao-loi">Báo lỗi</a><a href="/admin/ban-moi">Bản mới</a><form method="post" action="/admin/dang-xuat" style="margin:0"><button class="btn2 small">Thoát</button></form>`;
 
 async function adminHome(request: Request, env: Env, notice = "", error = ""): Promise<Response> {
   if (!(await sessionAccount(env, request, "admin"))) return adminLoginForm();
@@ -650,6 +650,137 @@ async function appRefresh(request: Request, env: Env): Promise<Response> {
   return apiJson({ ok: true, license: issued.license, exp: issued.exp, tier: acc.tier, plan_exp: acc.exp || 0, email: acc.email });
 }
 
+// ---------- báo lỗi từ app + thông báo bản mới ----------
+
+const REPORT_MAX = 200_000;
+const VERSION_RE = /^[0-9A-Za-z.+_-]{1,40}$/;
+
+async function appReport(request: Request, env: Env): Promise<Response> {
+  if (await limited(env, "appreport", ip(request), 3)) return apiJson({ ok: false, error: "rate_limited" }, 429);
+  let body: Record<string, unknown> | null = null;
+  try {
+    const parsed = JSON.parse((await request.text()).slice(0, REPORT_MAX + 4000));
+    body = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    body = null;
+  }
+  if (!body) return apiJson({ ok: false, error: "bad_request" }, 400);
+  const iid = String(body.installation_id || "");
+  if (!IID_RE.test(iid)) return apiJson({ ok: false, error: "bad_request" }, 400);
+  const version = VERSION_RE.test(String(body.version || "")) ? String(body.version) : "";
+  const email = normalizeEmail(body.email) || "";
+  const note = clean(body.note, 1000);
+  const log = String(body.log ?? "").slice(-REPORT_MAX);
+  const res = await db(env)
+    .prepare("INSERT INTO app_reports (created_at, installation_id, email, version, note, body) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(now(), iid, email, version, note, log)
+    .run();
+  const id = (res as { meta?: { last_row_id?: number } }).meta?.last_row_id ?? 0;
+  // Giữ 500 báo cáo mới nhất.
+  await db(env).prepare("DELETE FROM app_reports WHERE id NOT IN (SELECT id FROM app_reports ORDER BY id DESC LIMIT ?)").bind(500).run();
+  return apiJson({ ok: true, id });
+}
+
+async function getSetting(env: Env, key: string): Promise<string> {
+  const row = (await db(env).prepare("SELECT value FROM app_settings WHERE key = ?").bind(key).first()) as { value: string } | null;
+  return row?.value || "";
+}
+
+async function appLatest(env: Env): Promise<Response> {
+  const [version, url, notes] = await Promise.all([
+    getSetting(env, "latest_version"),
+    getSetting(env, "latest_url"),
+    getSetting(env, "latest_notes"),
+  ]);
+  return apiJson({ ok: true, version, url, notes });
+}
+
+async function adminReports(request: Request, env: Env): Promise<Response> {
+  if (!(await sessionAccount(env, request, "admin"))) return adminLoginForm();
+  const id = Number(new URL(request.url).searchParams.get("id"));
+  if (Number.isInteger(id) && id > 0) {
+    const r = (await db(env).prepare("SELECT * FROM app_reports WHERE id = ?").bind(id).first()) as Report | null;
+    if (!r) return page("Báo lỗi", msg("err", "Không thấy báo lỗi này."), ADMIN_NAV);
+    return page(
+      `Báo lỗi #${r.id}`,
+      `<div class="card"><p><a href="/admin/bao-loi">← Danh sách báo lỗi</a></p><h1>Báo lỗi #${r.id}</h1>
+<p class="muted">${esc(dateTimeVN(r.created_at))} · ${esc(r.email || "chưa đăng nhập")} · bản ${esc(r.version || "?")} · máy ${esc(r.installation_id.slice(0, 12))}</p>
+${r.note ? `<p><b>Khách ghi:</b> ${esc(r.note)}</p>` : ""}
+<pre style="white-space:pre-wrap;font-size:12px;max-height:70vh;overflow:auto;background:#f6f6f6;padding:10px;border-radius:8px">${esc(r.body)}</pre></div>`,
+      ADMIN_NAV,
+    );
+  }
+  const rows = ((await db(env).prepare("SELECT id, created_at, installation_id, email, version, note FROM app_reports ORDER BY id DESC LIMIT ?").bind(200).all()).results ||
+    []) as Report[];
+  const body = rows
+    .map(
+      (r) => `<tr><td><a href="/admin/bao-loi?id=${r.id}">#${r.id}</a></td><td>${esc(dateTimeVN(r.created_at))}</td><td>${esc(r.email || "—")}<div class="muted">máy ${esc(
+        r.installation_id.slice(0, 12),
+      )}</div></td><td>${esc(r.version || "")}</td><td>${esc(r.note || "")}</td></tr>`,
+    )
+    .join("");
+  return page(
+    "Báo lỗi",
+    `<div class="card"><h1>Báo lỗi từ app (${rows.length})</h1><p class="muted">Khách bấm «Gửi báo lỗi» trong app (Cài đặt hoặc Trợ giúp). Nhật ký đã được xoá token trước khi gửi.</p>
+<table><thead><tr><th>#</th><th>Lúc</th><th>Khách</th><th>Bản</th><th>Ghi chú</th></tr></thead><tbody>${
+      body || `<tr><td colspan="5" class="muted">Chưa có báo lỗi nào.</td></tr>`
+    }</tbody></table></div>`,
+    ADMIN_NAV,
+  );
+}
+
+async function adminRelease(request: Request, env: Env): Promise<Response> {
+  if (!(await sessionAccount(env, request, "admin"))) return adminLoginForm();
+  let notice = "";
+  let error = "";
+  if (request.method === "POST") {
+    const data = await form(request);
+    const version = clean(data.get("version"), 40);
+    const url = clean(data.get("url"), 500);
+    const notes = clean(data.get("notes"), 500);
+    if (version && !VERSION_RE.test(version)) error = "Phiên bản chỉ gồm chữ, số và . + - _ (vd 1.0.0-rc+9e22b6b).";
+    else if (url && !/^https:\/\/[^\s"'<>]+$/.test(url)) error = "Link tải phải bắt đầu bằng https://";
+    else {
+      for (const [k, v] of [
+        ["latest_version", version],
+        ["latest_url", url],
+        ["latest_notes", notes],
+      ]) {
+        await db(env).prepare("INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(k, v).run();
+      }
+      notice = version ? `Đã báo bản ${version} cho mọi app.` : "Đã tắt thông báo bản mới.";
+    }
+  }
+  const [version, url, notes] = await Promise.all([getSetting(env, "latest_version"), getSetting(env, "latest_url"), getSetting(env, "latest_notes")]);
+  return page(
+    "Bản mới",
+    `${msg("ok", notice)}${msg("err", error)}<div class="card"><h1>Thông báo bản mới cho app</h1>
+<p class="muted">App của khách kiểm tra mỗi ngày. Bản đang cài cũ hơn số bạn nhập thì app hiện dải «Có bản mới» kèm nút tải. Để trống phiên bản để tắt thông báo.</p>
+<form method="post" action="/admin/ban-moi">
+<label>Phiên bản mới nhất<input name="version" value="${esc(version)}" placeholder="1.0.0-rc+9e22b6b"></label>
+<label>Link tải bộ cài (https, vd Google Drive)<input name="url" value="${esc(url)}" placeholder="https://..."></label>
+<label>Ghi chú ngắn cho khách<input name="notes" value="${esc(notes)}" placeholder="Sửa lỗi up ảnh, mở app nhanh hơn"></label>
+<button>Lưu</button></form></div>`,
+    ADMIN_NAV,
+  );
+}
+
+interface Report {
+  id: number;
+  created_at: number;
+  installation_id: string;
+  email: string;
+  version: string;
+  note: string;
+  body: string;
+}
+
+function dateTimeVN(ts: number): string {
+  const d = new Date((ts + 7 * 3600) * 1000);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getUTCHours())}:${p(d.getUTCMinutes())} ${p(d.getUTCDate())}/${p(d.getUTCMonth() + 1)}/${d.getUTCFullYear()}`;
+}
+
 // ---------- router ----------
 
 const WEB = new Set([
@@ -664,8 +795,10 @@ const WEB = new Set([
   "/admin/dang-nhap",
   "/admin/dang-xuat",
   "/admin/tai-khoan",
+  "/admin/bao-loi",
+  "/admin/ban-moi",
 ]);
-const API = new Set(["/account/app-login", "/account/app-refresh"]);
+const API = new Set(["/account/app-login", "/account/app-refresh", "/app/report", "/app/latest"]);
 
 /** Trả Response nếu đường dẫn thuộc phần tài khoản, null nếu không. */
 export async function handleAccounts(request: Request, env: Env, path: string): Promise<Response | null> {
@@ -673,7 +806,9 @@ export async function handleAccounts(request: Request, env: Env, path: string): 
   const isPost = request.method === "POST";
   if (!env.LICENSE_DB) return apiJson({ ok: false, error: "not_configured" }, 503);
   if (API.has(path)) {
+    if (path === "/app/latest") return request.method === "GET" ? appLatest(env) : apiJson({ ok: false, error: "method_not_allowed" }, 405);
     if (!isPost) return apiJson({ ok: false, error: "method_not_allowed" }, 405);
+    if (path === "/app/report") return appReport(request, env);
     return path === "/account/app-login" ? appLogin(request, env) : appRefresh(request, env);
   }
   if (!isPost && request.method !== "GET") return apiJson({ ok: false, error: "method_not_allowed" }, 405);
@@ -706,6 +841,10 @@ export async function handleAccounts(request: Request, env: Env, path: string): 
       return redirect("/admin", cookie(ADMIN_COOKIE, "", 0));
     case "/admin/tai-khoan":
       return isPost ? adminUpdate(request, env) : redirect("/admin");
+    case "/admin/bao-loi":
+      return isPost ? redirect("/admin/bao-loi") : adminReports(request, env);
+    case "/admin/ban-moi":
+      return adminRelease(request, env);
   }
   return null;
 }

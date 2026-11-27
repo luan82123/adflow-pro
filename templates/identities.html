@@ -16,7 +16,7 @@
       <label class="af-label" for="identity-name">Tên hiển thị</label>
       <input class="af-input" id="identity-name" name="display_name" required maxlength="40" placeholder="Shop Demo">
       <label class="af-label" for="identity-avatar">Ảnh đại diện (jpg hoặc png)</label>
-      <input class="af-input !py-1.5" id="identity-avatar" name="avatar" type="file" accept=".jpg,.jpeg,.png" required>
+      <input class="af-input !py-1.5" id="identity-avatar" name="avatar" type="file" accept="{{ image_accept }}" required>
       <button class="af-btn af-btn-primary w-fit" type="submit">Tạo danh tính</button>
     </form>
   </div>

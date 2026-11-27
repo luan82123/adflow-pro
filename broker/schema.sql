@@ -48,3 +48,16 @@ CREATE TABLE IF NOT EXISTS admins (
   email TEXT NOT NULL UNIQUE,
   pass_hash TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS app_reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  created_at INTEGER NOT NULL,
+  installation_id TEXT NOT NULL,
+  email TEXT,
+  version TEXT,
+  note TEXT,
+  body TEXT
+);
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT
+);

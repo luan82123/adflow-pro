@@ -87,3 +87,63 @@ def upload_name(path: str, unique: bool = False) -> str:
     suffix = file_path.suffix.lower() or ".jpg"
     extra = f"-{int(time.time() * 1000)}" if unique else ""
     return f"adflow-{digest}{extra}{suffix}"
+
+
+# ---- Chuẩn hoá ảnh tải lên --------------------------------------------------------------
+# Lỗi thật: ảnh lưu từ Facebook/Zalo/web thường là WebP/PNG mang đuôi .jpg, hoặc đuôi .jfif/.webp.
+# Trước đây AdFlow báo «không phải jpg hoặc png hợp lệ». Giờ tự chuyển sang JPG/PNG chuẩn (RGB) rồi mới kiểm tra.
+IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".jfif", ".webp", ".gif", ".bmp", ".heic", ".heif", ".avif")
+IMAGE_ACCEPT = ",".join(IMAGE_EXTS)
+_MAX_PIXELS = 60_000_000  # ~ 7750x7750; lớn hơn coi là ảnh hỏng/bom giải nén
+
+
+def _is_heic(blob: bytes) -> bool:
+    return blob[4:8] == b"ftyp" and blob[8:12] in (b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1", b"avif")
+
+
+def normalize_upload(name: str, blob: bytes) -> tuple[str, bytes]:
+    """Trả (tên, dữ liệu) ảnh JPG/PNG chuẩn. Ảnh đã đúng chuẩn thì trả nguyên. Lỗi → ImageFitError (tiếng Việt)."""
+    stem, dot, ext = name.rpartition(".")
+    if not dot:
+        stem, ext = name, ""
+    ext = "." + ext.lower() if ext else ""
+    if _is_heic(blob):
+        raise ImageFitError(
+            f"Ảnh {name} là ảnh HEIC của iPhone. Mở ảnh rồi lưu/xuất lại dạng JPG (hoặc chụp màn hình ảnh) rồi tải lên."
+        )
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        return name, blob
+    import io
+
+    try:
+        with Image.open(io.BytesIO(blob)) as probe:
+            real = (probe.format or "").upper()
+            width, height = probe.size
+            mode = probe.mode
+    except Exception as exc:
+        if ext in (".jpg", ".jpeg", ".png"):
+            return name, blob  # để bước kiểm tra cấu trúc file cũ quyết định (giữ hành vi trước đây)
+        raise ImageFitError(f"Ảnh {name} bị hỏng hoặc không phải ảnh (mở không được).") from exc
+    if width * height > _MAX_PIXELS:
+        raise ImageFitError(f"Ảnh {name} quá lớn ({width}x{height}). Thu nhỏ dưới 7000 điểm ảnh mỗi cạnh rồi tải lại.")
+    if real == "JPEG" and ext in (".jpg", ".jpeg") and mode in ("RGB", "L"):
+        return name, blob
+    if real == "PNG" and ext == ".png":
+        return name, blob
+    try:
+        with Image.open(io.BytesIO(blob)) as image:
+            image.seek(0)  # GIF/WebP động: lấy khung đầu
+            image = ImageOps.exif_transpose(image)
+            has_alpha = image.mode in ("RGBA", "LA", "PA") or (image.mode == "P" and "transparency" in image.info)
+            out = io.BytesIO()
+            if has_alpha:
+                image.convert("RGBA").save(out, "PNG", optimize=True)
+                new_ext = ".png"
+            else:
+                image.convert("RGB").save(out, "JPEG", quality=92, optimize=True)
+                new_ext = ".jpg"
+    except Exception as exc:
+        raise ImageFitError(f"Không chuyển được ảnh {name} sang JPG/PNG.") from exc
+    return (stem or "anh") + new_ext, out.getvalue()

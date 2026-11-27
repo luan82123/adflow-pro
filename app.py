@@ -63,6 +63,7 @@ from broker_client import (
     ACTIVATE_ERRORS,
     START_TIMEOUT,
     BrokerError,
+    SELLER_CONTACT,
     account_login,
     account_refresh,
     broker_activate,
@@ -392,7 +393,16 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             "signup_url": f"{site.rstrip('/')}/dang-ky" if site else "",
             "account_url": f"{site.rstrip('/')}/tai-khoan" if site else "",
         }
+        import imagefit
+
+        current_version = __import__("version").APP_VERSION
+        latest = store.get_setting("update_version") or ""
+        app_update = None
+        if latest and latest != current_version and not current_version.endswith("+dev"):
+            app_update = {"version": latest, "url": store.get_setting("update_url") or "", "notes": store.get_setting("update_notes") or ""}
         return {
+            "app_update": app_update,
+            "image_accept": imagefit.IMAGE_ACCEPT,
             "adflow_account": adflow_account,
             "csrf": session.get("csrf", ""),
             "mode": config.mode,
@@ -826,10 +836,9 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         upload = request.files.get("new_cover")
         if not upload or not upload.filename:
             return None
-        safe_name = _safe_filename(upload.filename)
-        blob = upload.read()
-        if not safe_name.lower().endswith((".jpg", ".jpeg", ".png")) or not _magic_ok(safe_name, blob):
-            return "Ảnh bìa không phải jpg hoặc png hợp lệ."
+        safe_name, blob, problem = _normalize_image(_safe_filename(upload.filename), upload.read())
+        if problem:
+            return problem
         media_id, _image_id = _write_image_blob(safe_name, blob)
         template.cover_media = int(media_id) if str(media_id).isdigit() else media_id
         return None
@@ -888,10 +897,9 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         errors = []
         chosen = list(getattr(current, "carousel_media", None) or [])
         for upload in files:
-            safe_name = _safe_filename(upload.filename)
-            blob = upload.read()
-            if not safe_name.lower().endswith((".jpg", ".jpeg", ".png")) or not _magic_ok(safe_name, blob):
-                errors.append(f"Ảnh {safe_name} không phải jpg hoặc png hợp lệ.")
+            safe_name, blob, problem = _normalize_image(_safe_filename(upload.filename), upload.read())
+            if problem:
+                errors.append(problem)
                 continue
             media_id, _ = _write_image_blob(safe_name, blob)
             if str(media_id) not in chosen:
@@ -3541,6 +3549,58 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         flash(problem or "Đã cập nhật gói từ tài khoản AdFlow.")
         return redirect(url_for("license_page"))
 
+    @app.post("/support/report")
+    def support_report():
+        if not g.user:
+            abort(403)
+        from broker_client import BrokerError, send_report
+        from redact import current_secrets, redact
+
+        note = (request.form.get("note") or "").strip()[:1000]
+        log_file = config.data_dir / "logs" / "adflow.log"
+        try:
+            with open(log_file, "rb") as handle:
+                handle.seek(0, 2)
+                size = handle.tell()
+                handle.seek(max(0, size - 150_000))
+                text = handle.read().decode("utf-8", "replace")
+        except OSError:
+            text = "(không có file nhật ký)"
+        text = redact(text, *current_secrets())
+        body = {
+            "installation_id": store.installation_id(),
+            "version": __import__("version").APP_VERSION,
+            "email": store.get_setting("account_email") or "",
+            "note": note,
+            "log": f"mode={config.mode} os={sys.platform}\n{text}",
+        }
+        try:
+            report_id = send_report(broker_url(), body)
+        except BrokerError as exc:
+            flash(str(exc))
+        else:
+            flash(f"Đã gửi báo lỗi #{report_id}. Người bán sẽ xem và liên hệ lại. {SELLER_CONTACT}")
+        return redirect(request.referrer or url_for("help_page"))
+
+    def check_update_once(force: bool = False) -> None:
+        if config.mode == "mock" and not force:
+            return
+        last = float(store.get_setting("update_checked_at") or 0)
+        if not force and time.time() - last < 20 * 3600:
+            return
+        from broker_client import BrokerError, latest_release
+
+        try:
+            info = latest_release(broker_url())
+        except BrokerError:
+            return
+        store.set_setting("update_checked_at", str(int(time.time())))
+        store.set_setting("update_version", info.get("version", ""))
+        store.set_setting("update_url", info.get("url", ""))
+        store.set_setting("update_notes", info.get("notes", ""))
+
+    app.extensions["adflow"]["check_update_once"] = check_update_once
+
     @app.post("/license/account-logout")
     def license_account_logout():
         if not g.user or g.user.get("role") != "admin":
@@ -3634,10 +3694,9 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             if not name or not advertiser_id or not upload or not upload.filename:
                 flash("Cần tên hiển thị, tài khoản và ảnh đại diện.")
                 return redirect(url_for("identities_page"))
-            blob = upload.read()
-            safe_name = _safe_filename(upload.filename)
-            if not safe_name.lower().endswith((".jpg", ".jpeg", ".png")) or not _magic_ok(safe_name, blob):
-                flash("Ảnh đại diện phải là jpg hoặc png hợp lệ.")
+            safe_name, blob, problem = _normalize_image(_safe_filename(upload.filename), upload.read())
+            if problem:
+                flash(problem)
                 return redirect(url_for("identities_page"))
             folder = config.data_dir / "uploads"
             folder.mkdir(parents=True, exist_ok=True)
@@ -4142,11 +4201,18 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         upload = request.files.get("file")
         if not upload or not upload.filename:
             abort(400)
+        import imagefit
+
         safe_name = _safe_filename(upload.filename)
-        if not safe_name.lower().endswith((".mp4", ".mov", ".jpg", ".jpeg", ".png")):
-            flash("Chỉ nhận mp4, mov, jpg, png.")
+        if not safe_name.lower().endswith((".mp4", ".mov") + imagefit.IMAGE_EXTS):
+            flash("Chỉ nhận video mp4, mov và ảnh jpg, png (WebP, JFIF tự chuyển).")
             return redirect(url_for("media_library"))
         blob = upload.read()
+        if not safe_name.lower().endswith((".mp4", ".mov")):
+            safe_name, blob, problem = _normalize_image(safe_name, blob)
+            if problem:
+                flash(problem)
+                return redirect(url_for("media_library"))
         if not _magic_ok(safe_name, blob):
             flash("Nội dung file không khớp định dạng ảnh hoặc video.")
             return redirect(url_for("media_library"))
@@ -4880,6 +4946,21 @@ def _apply_sandbox_env(store: Storage, config) -> None:
     if not token:
         return
     store.save_token(token, _split_ids(env("ADFLOW_SANDBOX_ADVERTISER_IDS") or ""), "sandbox")
+
+
+def _normalize_image(safe_name: str, blob: bytes) -> tuple[str, bytes, str]:
+    """Ảnh tải lên → (tên, dữ liệu, lỗi). Tự chuyển WebP/JFIF/ảnh đặt sai đuôi sang JPG/PNG chuẩn."""
+    import imagefit
+
+    if not safe_name.lower().endswith(imagefit.IMAGE_EXTS):
+        return safe_name, blob, f"Ảnh {safe_name}: chỉ nhận ảnh JPG, PNG (WebP, JFIF, GIF, BMP tự chuyển)."
+    try:
+        name, data = imagefit.normalize_upload(safe_name, blob)
+    except imagefit.ImageFitError as exc:
+        return safe_name, blob, str(exc)
+    if not _magic_ok(name, data):
+        return name, data, f"Ảnh {safe_name} có nội dung lạ trong file nên AdFlow không nhận. Mở ảnh rồi lưu lại dạng JPG."
+    return name, data, ""
 
 
 def _magic_ok(name: str, blob: bytes) -> bool:
@@ -6098,6 +6179,9 @@ def _start_scheduler(app: Flask) -> None:
                 if refresher:
                     with app.test_request_context():
                         refresher()
+                checker = app.extensions["adflow"].get("check_update_once")
+                if checker:
+                    checker()
             except Exception:
                 logging.getLogger("adflow").exception("account refresh")
             time.sleep(3600)
