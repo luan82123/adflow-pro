@@ -5,15 +5,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}AdFlow{% endblock %} · AdFlow</title>
-  <script src="{{ url_for('static', filename='js/tailwind.js') }}"></script>
-  <script>
-    tailwind.config = { theme: { extend: {
-      colors: { tiktok: { DEFAULT: '#E11D48', dark: '#BE123C', brand: '#FE2C55' }, ink: '#161823', canvas: '#F3F4F6' },
-      fontFamily: { sans: ['Inter', 'system-ui', '-apple-system', 'Segoe UI', 'sans-serif'] }
-    } } };
-  </script>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/design-tokens.css') }}">
   {% block head %}{% endblock %}
+  {#- Tailwind biên dịch sẵn (tools/tailwind), đặt sau design-tokens như bản chạy trong trình duyệt trước đây. -#}
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/tailwind.css') }}">
 </head>
 <body class="af-body min-h-screen {% block body_class %}{% endblock %}">
 <a class="af-sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 af-btn af-btn-secondary" href="#main">Bỏ qua tới nội dung</a>

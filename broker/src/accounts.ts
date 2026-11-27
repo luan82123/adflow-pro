@@ -20,6 +20,11 @@ export const LICENSE_WINDOW = 7 * 86400;
 export const TIERS = ["basic", "pro", "agency", "ai"] as const;
 export const TIER_LABEL: Record<string, string> = { basic: "Basic", pro: "Pro", agency: "Agency", ai: "AI" };
 const TIER_ACCOUNT_CAP: Record<string, number> = { basic: 5, pro: 0, agency: 0, ai: 0 };
+/** Liên hệ người bán khi biến SELLER_CONTACT của Worker để trống. */
+export const DEFAULT_CONTACT = "Liên hệ người bán qua Zalo 0775434989 để kích hoạt gói.";
+function contactOf(env: Env): string {
+  return (env.SELLER_CONTACT || "").trim() || DEFAULT_CONTACT;
+}
 
 export interface Account {
   id: number;
@@ -286,7 +291,7 @@ function home(env: Env, signedIn: boolean): Response {
     "Trang chủ",
     `<div class="card hero"><h1>AdFlow Pro</h1><p class="sub">Tạo quảng cáo TikTok hàng loạt cho nhiều tài khoản quảng cáo, từ một mẫu.</p>
 <div class="row" style="justify-content:center">${actions}</div>${links ? `<div class="row" style="justify-content:center;margin-top:20px">${links}</div>` : ""}</div>
-<div class="card"><h2>Bắt đầu thế nào?</h2><ol><li>Đăng ký tài khoản ở trang này.</li><li>Liên hệ người bán để kích hoạt gói cho tài khoản.</li>
+<div class="card"><h2>Bắt đầu thế nào?</h2><ol><li>Đăng ký tài khoản ở trang này.</li><li>Liên hệ người bán qua Zalo <b>0775434989</b> để kích hoạt gói cho tài khoản.</li>
 <li>Cài AdFlow Pro, mở app, đăng nhập bằng email và mật khẩu vừa đăng ký.</li></ol></div>`,
     userNav(signedIn),
   );
@@ -361,7 +366,7 @@ async function accountPage(request: Request, env: Env, notice = "", error = ""):
   if (new URL(request.url).searchParams.get("moi")) notice = notice || "Đã tạo tài khoản.";
   const devices = await devicesOf(env, acc.id);
   const state = planState(acc);
-  const contact = esc(env.SELLER_CONTACT || "Liên hệ người bán để kích hoạt gói.");
+  const contact = esc(contactOf(env));
   const planHelp =
     state === "active"
       ? `Mở app AdFlow Pro và đăng nhập bằng <b>${esc(acc.email)}</b>.`
@@ -598,7 +603,7 @@ async function appLogin(request: Request, env: Env): Promise<Response> {
   const acc = email ? await accountByEmail(env, email) : null;
   if (!acc || !(await verifyPassword(String(body.password || ""), acc.pass_hash))) return apiJson({ ok: false, error: "bad_credentials" }, 401);
   const state = planState(acc);
-  if (state !== "active") return apiJson({ ok: false, error: planError(state), contact: env.SELLER_CONTACT || "" }, 403);
+  if (state !== "active") return apiJson({ ok: false, error: planError(state), contact: contactOf(env) }, 403);
   const devices = await devicesOf(env, acc.id);
   const known = devices.find((d) => d.installation_id === iid);
   if (!known && devices.length >= Math.max(1, acc.max_devices)) {
@@ -638,7 +643,7 @@ async function appRefresh(request: Request, env: Env): Promise<Response> {
   const acc = await accountById(env, device.account_id);
   if (!acc) return apiJson({ ok: false, error: "device_removed" }, 401);
   const state = planState(acc);
-  if (state !== "active") return apiJson({ ok: false, error: planError(state), contact: env.SELLER_CONTACT || "" }, 403);
+  if (state !== "active") return apiJson({ ok: false, error: planError(state), contact: contactOf(env) }, 403);
   await db(env).prepare("UPDATE account_devices SET last_seen = ? WHERE account_id = ? AND installation_id = ?").bind(now(), acc.id, iid).run();
   const issued = await issue(env, acc, iid);
   if (!issued) return apiJson({ ok: false, error: "not_configured" }, 503);

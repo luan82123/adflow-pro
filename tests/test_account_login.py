@@ -117,7 +117,7 @@ def test_wrong_password_and_no_plan_show_clear_messages(app, client, broker):
         "/license", data={"csrf": _csrf(client), "account_email": "khach@example.com", "account_password": "MatKhau#2026"}, follow_redirects=True
     )
     text = no_plan.get_data(as_text=True)
-    assert "chưa có gói" in text and "Zalo 0900" in text
+    assert "chưa có gói" in text and "Zalo 0900" in text and "Liên hệ người bán (Liên hệ" not in text
     assert store.read_license_token() == before
 
 

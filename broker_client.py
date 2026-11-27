@@ -271,6 +271,8 @@ def broker_activate(base: str, key: str, installation_id: str, email: str = "", 
     raise BrokerError(f"Kích hoạt chưa thành công (HTTP {status}, {detail}). Gửi dòng này cho người bán.", code or "activate")
 
 
+SELLER_CONTACT = "Liên hệ người bán qua Zalo 0775434989."
+
 ACCOUNT_ERRORS = {
     "bad_credentials": "Email hoặc mật khẩu tài khoản AdFlow không đúng.",
     "no_plan": "Tài khoản chưa có gói. Liên hệ người bán để kích hoạt gói.",
@@ -314,9 +316,9 @@ def _account_result(status: int, payload: dict) -> dict:
     code = str(payload.get("error") or "")
     message = ACCOUNT_ERRORS.get(code)
     if message:
-        contact = str(payload.get("contact") or "").strip()[:200]
-        if contact and code in ("no_plan", "expired", "disabled"):
-            message = message.replace("Liên hệ người bán", f"Liên hệ người bán ({contact})", 1)
+        contact = str(payload.get("contact") or "").strip()[:200] or SELLER_CONTACT
+        if code in ("no_plan", "expired", "disabled"):
+            message = message.split(" Liên hệ người bán", 1)[0] + " " + contact
         raise BrokerError(message, code)
     detail = re.sub(r"[^\w .:-]", "", code)[:60] or "không rõ"
     raise BrokerError(f"Đăng nhập tài khoản chưa thành công (HTTP {status}, {detail}).", code or "account")
