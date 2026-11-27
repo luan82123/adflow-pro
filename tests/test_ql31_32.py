@@ -27,6 +27,10 @@ def _csrf(client, path="/campaigns"):
     html = client.get(path).get_data(as_text=True)
     match = re.search(r'name="csrf" value="([^"]+)"', html)
     assert match
+    # Mở trang Chiến dịch tự đọc nền các TK chưa có dữ liệu; chờ xong để test đếm request sạch.
+    job = re.search(r'data-job-id="([0-9a-f]+)"', html)
+    if job:
+        readjob.wait_for(job.group(1), 30)
     return match.group(1)
 
 
@@ -351,3 +355,40 @@ def test_row_cap_pages(client, app, monkeypatch):
     assert len(re.findall(r"data-row ", page)) == 2
     second = client.get(f"/campaigns?advertiser_id={USD}&page=2").get_data(as_text=True)
     assert len(re.findall(r"data-row ", second)) == 1
+
+
+def test_campaigns_page_reads_missing_accounts_in_background_not_inline(client, app, monkeypatch):
+    """Lỗi thật 28/11: mở trang Chiến dịch đọc TikTok tuần tự trong request → trang đứng rất lâu."""
+    import time as _t
+
+    import bulkedit
+
+    store, _api = _store_api(app)
+    slow = []
+    real = bulkedit._sync
+
+    def slow_sync(*a, **kw):
+        slow.append(a[2])
+        _t.sleep(0.3)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(bulkedit, "_sync", slow_sync)
+    started = _t.time()
+    html = client.get("/campaigns").get_data(as_text=True)
+    assert _t.time() - started < 1.5  # không chờ đọc từng TK
+    assert 'id="cm-job"' in html and "Đang đọc từ TikTok" in html
+    job = re.search(r'data-job-id="([0-9a-f]+)"', html).group(1)
+    readjob.wait_for(job, 30)
+    # Đọc xong: mở lại không đọc nữa.
+    again = client.get("/campaigns").get_data(as_text=True)
+    assert "Đang đọc từ TikTok" not in again
+
+
+def test_recent_read_error_is_not_retried_on_every_page_open(app):
+    import bulkedit
+
+    store, _api = _store_api(app)
+    store.mark_account_sync(USD, "campaign", error="Advertiser is disabled")
+    meta = store.account_sync_meta("campaign")[USD]
+    assert bulkedit._recent_error(meta)
+    assert not bulkedit._recent_error({"error": "x", "error_at": "2020-01-01 00:00:00"})

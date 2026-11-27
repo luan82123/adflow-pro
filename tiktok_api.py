@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import logging
 import math
 import os
 import mimetypes
@@ -683,10 +684,10 @@ class TikTokAPI:
         priority = method != "GET" or _is_write_path(path) or _allowlisted_disable(path, body)
         for attempt in range(1, 5):
             qps, qpm = app_limits(self.mode)
-            _app_limiter.acquire(qps, qpm, priority=priority)
+            waited = _app_limiter.acquire(qps, qpm, priority=priority)
             _throttle.wait(advertiser_id, self.mode)
             try:
-                payload = self._once(method, path, params=params, body=body, files=files)
+                payload = self._timed_once(method, path, waited, params=params, body=body, files=files)
             except TikTokError as exc:
                 if str(exc.code) == "404":
                     raise
@@ -780,6 +781,18 @@ class TikTokAPI:
         except json.JSONDecodeError as exc:
             raise TikTokError("Phản hồi TikTok không phải JSON") from exc
         return payload if isinstance(payload, dict) else {"data": payload}
+
+    def _timed_once(self, method: str, path: str, waited, **kw) -> dict:
+        sent = time.monotonic()
+        try:
+            return self._once(method, path, **kw)
+        finally:
+            took = time.monotonic() - sent
+            if took > 3.0 or (waited or 0) > 3.0:
+                # Để «Gửi báo lỗi» cho thấy TikTok chậm hay app tự xếp hàng (giới hạn tốc độ).
+                logging.getLogger("adflow.tiktok").warning(
+                    "TikTok chậm: %s %s mất %.1fs (chờ giới hạn tốc độ %.1fs)", method, path, took, float(waited or 0)
+                )
 
     def exchange_token(self, app_id: str, secret: str, auth_code: str) -> dict:
         # oauth2/access_token không cần Access-Token

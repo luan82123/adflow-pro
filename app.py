@@ -365,6 +365,19 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             session["auth_epoch"] = int(user.get("session_epoch") or 0)
         return None
 
+    @app.before_request
+    def _timing_start():
+        g._t0 = time.monotonic()
+
+    @app.after_request
+    def _timing_log(response):
+        started = getattr(g, "_t0", None)
+        if started is not None:
+            took = time.monotonic() - started
+            if took > 2.0:
+                logging.getLogger("adflow.slow").warning("Trang chậm: %s %s mất %.1fs", request.method, request.path, took)
+        return response
+
     @app.after_request
     def headers(response):
         response.headers["X-Frame-Options"] = "DENY"
@@ -2776,13 +2789,23 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
 
         import readjob
 
+        job_id = str(request.args.get("job") or "").strip()
+        level_arg = request.args.get("level") if request.args.get("level") in ("campaign", "adgroup") else "campaign"
+
+        def start_background(accounts):
+            # Chỉ chạy nền khi trang chưa đang theo dõi một lượt đọc (tránh vòng lặp mở lại).
+            if job_id:
+                return ""
+            return readjob.start(store, client(), accounts, level=level_arg, actor=_actor(), include_inactive=True)
+
         try:
-            context = bulkedit.campaigns_context(store, client(), request.args)
+            context = bulkedit.campaigns_context(store, client(), request.args, start_background=start_background)
         except TikTokError as exc:
             context = bulkedit.campaigns_context(store, None, {})
             context["load_error"] = redact(str(exc))
             context["rows"] = []
-        job_id = str(request.args.get("job") or "").strip()
+        if context.get("auto_job"):
+            job_id = context["auto_job"]  # trang hiện ngay, khung tiến độ tự tải lại khi đọc xong
         if job_id:
             job = store.get_read_job(job_id)
             if job:

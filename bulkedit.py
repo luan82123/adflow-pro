@@ -214,7 +214,25 @@ def _fx_dialog(store) -> dict:
     }
 
 
-def campaigns_context(store, api, args: dict) -> dict:
+def _recent_error(meta: dict, minutes: int = 30) -> bool:
+    at = str((meta or {}).get("error_at") or "")
+    if not at or not (meta or {}).get("error"):
+        return False
+    try:
+        when = datetime.fromisoformat(at.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - when).total_seconds() < minutes * 60
+
+
+def campaigns_context(store, api, args: dict, start_background=None) -> dict:
+    """start_background(accounts) -> job_id: đọc TK chưa có dữ liệu ở luồng nền thay vì chặn trang.
+
+    Lỗi thật 28/11: mở trang Chiến dịch đọc TikTok lần lượt từng TK chưa có cache, ngay trong request;
+    TK Die/Hạn chế đọc lỗi nên không bao giờ có synced_at → lần mở nào cũng đọc lại, trang đứng rất lâu.
+    """
     import accstatus
     import readjob
 
@@ -253,7 +271,25 @@ def campaigns_context(store, api, args: dict) -> dict:
             if value.get("state") in ("error", "timeout"):
                 failed_accounts.append({"advertiser_id": adv, "name": value.get("name"), "error": value.get("error")})
                 errors.append(value.get("error") or "")
-    if api is not None:
+    auto_job = ""
+    if api is not None and start_background is not None and not refresh:
+        known = {
+            name: (store.account_sync_meta(name) if hasattr(store, "account_sync_meta") else {})
+            for name in ("campaign", "adgroup")
+        }
+        targets, _skip = readjob.plan_accounts(chosen, include_inactive=include_inactive)
+        missing = []
+        for account in targets:
+            advertiser_id = str(account["advertiser_id"])
+            for level_name in ("campaign", "adgroup"):
+                meta = known[level_name].get(advertiser_id) or {}
+                if meta.get("synced_at") or _recent_error(meta) or store.list_campaign_cache(level_name, advertiser_id):
+                    continue
+                missing.append(account)
+                break
+        if missing:
+            auto_job = start_background(missing) or ""
+    elif api is not None:
         known = {
             name: (store.account_sync_meta(name) if hasattr(store, "account_sync_meta") else {})
             for name in ("campaign", "adgroup")
@@ -355,6 +391,7 @@ def campaigns_context(store, api, args: dict) -> dict:
     return {
         "level": level,
         "rows": rows,
+        "auto_job": auto_job,
         "row_total": total_rows,
         "page": page,
         "pages": pages,

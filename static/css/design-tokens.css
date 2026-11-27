@@ -596,3 +596,9 @@ a.af-chip-unknown { box-shadow: inset 3px 0 0 #9CA3AF; }
 
 /* Bảng TKQC lớn (~1000 dòng): trình duyệt chỉ dựng các dòng đang thấy trên màn hình. */
 .af-tbody-lazy > tr { content-visibility: auto; contain-intrinsic-size: auto 41px; }
+
+/* Thanh tải trang (af-nav.js) */
+#af-navbar { position: fixed; top: 0; left: 0; height: 3px; width: 0; z-index: 9999; background: #FE2C55; opacity: 0; pointer-events: none; }
+#af-navbar.is-on { opacity: 1; animation: af-nav 8s cubic-bezier(.1,.7,.2,1) forwards; }
+@keyframes af-nav { 0% { width: 0; } 10% { width: 35%; } 100% { width: 92%; } }
+@media (prefers-reduced-motion: reduce) { #af-navbar.is-on { animation: none; width: 60%; } }
