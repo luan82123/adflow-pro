@@ -4,6 +4,8 @@ Công cụ tự host quản lý quảng cáo TikTok (Marketing API v1.3): đăng
 
 Bản này dựng lại cấu trúc Flask gốc (`app.py`, `tiktok_api.py`, `builder.py`, `bulk.py`, `storage.py`, `license.py`, `appconfig.py`) rồi bổ sung các lớp bảo mật và gói tính năng. Không có file `embedded.py` và không nhúng App Secret.
 
+> Mục 3–8 sau RC (QL-28…QL-32): xem `docs/POSTRC-MUC-3-8.md` — đã làm gì, quyết định nào, chỗ nào phải kiểm trên Live.
+
 ## Chạy mock (không cần tài khoản TikTok)
 
 ```bash
