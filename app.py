@@ -2775,7 +2775,13 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
                 name = row.get("file_name") or row.get("name") or music_id
                 if row.get("author"):
                     name = f"{name} — {row['author']}"
-                musics.append({"music_id": music_id, "file_name": name, "duration": row.get("duration")})
+                src = row.get("sources")
+                user_upload = "USER" in (src if isinstance(src, list) else [src])
+                if user_upload:
+                    # Nhạc tự tải lên chỉ thuộc tài khoản đó; chạy hàng loạt sang TK khác TikTok sẽ từ chối.
+                    name = f"{name} (nhạc tải lên — chỉ dùng được ở TK đã tải)"
+                musics.append({"music_id": music_id, "file_name": name, "duration": row.get("duration"), "user_upload": user_upload})
+        musics.sort(key=lambda m: m["user_upload"])
         if errors and len(errors) == len(queries):
             return jsonify({"ok": False, "error": errors[0]}), 502
         return jsonify({"ok": True, "musics": musics})

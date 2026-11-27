@@ -500,6 +500,9 @@ def ensure_carousel_images(store, api: TikTokAPI, spec: dict, advertiser_id: str
     return None
 
 
+AUTO_MUSIC_KEYWORDS = ("background music", "upbeat")
+
+
 def ensure_carousel_music(api: TikTokAPI, spec: dict, advertiser_id: str) -> str | None:
     """QL-28 B: TikTok bắt buộc nhạc cho carousel. Nhạc trống hoặc AUTO → lấy nhạc TikTok gợi ý theo chính các ảnh
     đã tải lên tài khoản (SEARCH_BY_RECOMMEND cần image_urls). Không lấy được thì dừng tài khoản, không tạo QC câm.
@@ -525,7 +528,10 @@ def ensure_carousel_music(api: TikTokAPI, spec: dict, advertiser_id: str) -> str
         return f"Không đọc được ảnh carousel để gợi ý nhạc: {_redact_token(str(exc), '')}. Hãy chọn nhạc cụ thể."
     # Gợi ý theo ảnh cần 2–35 link; carousel 1 ảnh (Ads Manager cho phép) thì gửi lặp link đó.
     rec_urls = (urls * 2)[:2] if len(urls) == 1 else urls[:35]
+    # Tài khoản mới thường không có nhạc đã thích/gần đây và gợi ý theo ảnh có thể rỗng → cuối cùng lấy
+    # bài đầu tiên của thư viện nhạc thương mại theo từ khoá trung tính (nhạc hệ thống, dùng được mọi TK).
     attempts = [("SEARCH_BY_RECOMMEND", {"image_urls": rec_urls}), ("SEARCH_BY_LIKED", {}), ("SEARCH_BY_HISTORY", {})]
+    attempts += [("SEARCH_BY_KEYWORD", {"keyword": kw}) for kw in AUTO_MUSIC_KEYWORDS]
     last_error = ""
     for search_type, extra in attempts:
         try:

@@ -687,6 +687,7 @@ DEFAULT_TEMPLATE = {
 CURRENCY_DAILY_MIN = {"VND": 200_000, "USD": 20, "GBP": 20, "EUR": 20}
 CURRENCIES = ("VND", "USD", "GBP", "EUR")
 SPARK_IDENTITY_TYPES = ("TT_USER", "BC_AUTH_TT", "AUTH_CODE")
+PUSH_IDENTITY_TYPES = ("TT_USER", "BC_AUTH_TT")
 
 
 def empty_spec() -> dict:
@@ -1831,6 +1832,19 @@ def resolve_identity(spec: dict, account: dict, identities: list, posted=None):
         row for row in identities or []
         if str(row.get("advertiser_id") or "") == adv and str(row.get("identity_type") or "") in SPARK_IDENTITY_TYPES
     ]
+    # Carousel «đẩy» bài ảnh mới (image_ids + music_id), TikTok chỉ cho TT_USER hoặc BC_AUTH_TT làm việc này. AUTH_CODE là danh tính «kéo» bài có sẵn bằng mã ủy quyền;
+    # dùng nó với ảnh/video mới thì TikTok báo «The selected TikTok post doesn't match your identity».
+    carousel = str(ad.get("ad_format") or "") == "CAROUSEL_ADS"
+
+    def _can_push(row) -> bool:
+        # Chỉ siết với carousel (bài ảnh mới). Video giữ hành vi cũ đã chạy thật với AUTH_CODE.
+        if not carousel:
+            return True
+        if str(row.get("identity_type") or "") not in PUSH_IDENTITY_TYPES:
+            return False
+        flag = row.get("can_push_video")
+        return flag is None or flag is True or str(flag).lower() in ("1", "true")
+
     if posted:
         parts = str(posted).split("|")
         kind = parts[0].strip() if parts else ""
@@ -1842,6 +1856,9 @@ def resolve_identity(spec: dict, account: dict, identities: list, posted=None):
         )
         if not match or not identity_id:
             return "Identity không thuộc tài khoản này."
+        if not _can_push(match):
+            return ("Tài khoản TikTok đã chọn chỉ là mã ủy quyền bài đăng (AUTH_CODE), không đăng được carousel ảnh mới. "
+                    "Hãy chọn tài khoản TikTok liên kết với TKQC hoặc Business Center.")
         return {
             "identity_type": kind,
             "identity_id": identity_id,
@@ -1857,7 +1874,14 @@ def resolve_identity(spec: dict, account: dict, identities: list, posted=None):
         }
     if not owned:
         return "Không có tài khoản TikTok"
-    first = owned[0]
+    pushable = [row for row in owned if _can_push(row)]
+    if not pushable:
+        return ("Carousel ảnh cần tài khoản TikTok liên kết (TT_USER/BC_AUTH_TT); TKQC này chỉ có mã ủy quyền "
+                "bài đăng (AUTH_CODE). Liên kết tài khoản TikTok với TKQC hoặc Business Center rồi đồng bộ lại.")
+    # Tự chọn: ưu tiên tài khoản TikTok liên kết (TT_USER/BC_AUTH_TT) hơn mã ủy quyền AUTH_CODE
+    # (AUTH_CODE có thể là bài của tài khoản đã xoá). Chỉ còn AUTH_CODE thì video vẫn dùng như cũ.
+    pushable.sort(key=lambda row: 0 if str(row.get("identity_type") or "") in PUSH_IDENTITY_TYPES else 1)
+    first = pushable[0]
     return {
         "identity_type": str(first.get("identity_type") or ""),
         "identity_id": str(first.get("identity_id") or ""),

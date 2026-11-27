@@ -179,6 +179,45 @@ def test_single_image_carousel_is_valid():
     assert not [e for e in builder.validate(spec) if "carousel" in e.lower()]
 
 
+def test_auto_music_falls_back_to_keyword_library(app, monkeypatch):
+    """TK mới: gợi ý/đã thích/gần đây đều rỗng → lấy nhạc thư viện theo từ khoá trung tính."""
+    _, api = _store_api(app)
+    real = api.music_list
+
+    def only_keyword(adv, search_type="SEARCH_BY_LIKED", **kw):
+        if search_type != "SEARCH_BY_KEYWORD":
+            return {"musics": []}
+        return real(adv, search_type, **kw)
+
+    monkeypatch.setattr(api, "music_list", only_keyword)
+    spec = _spec(music_id="AUTO")
+    spec["ad"]["image_ids"] = ["IMG_A"]
+    assert bulk.ensure_carousel_music(api, spec, HN) is None
+    assert spec["ad"]["music_id"] == "MUSIC_1"
+
+
+def test_carousel_identity_skips_auth_code():
+    """Lượt chạy #4 thật: TKQC có AUTH_CODE («Tài Khoản Đã Xoá») đứng trước BC_AUTH_TT → TikTok báo
+    «The selected TikTok post doesn't match your identity». Carousel phải dùng TT_USER/BC_AUTH_TT."""
+    ids = [
+        {"advertiser_id": HN, "identity_type": "AUTH_CODE", "identity_id": "AC1"},
+        {"advertiser_id": HN, "identity_type": "BC_AUTH_TT", "identity_id": "BC1", "identity_authorized_bc_id": "BCX"},
+    ]
+    spec = _spec(music_id="AUTO")
+    got = builder.resolve_identity(spec, {"advertiser_id": HN}, ids)
+    assert got["identity_type"] == "BC_AUTH_TT" and got["identity_id"] == "BC1"
+    # Chọn tay AUTH_CODE cho carousel → báo lỗi rõ, không gửi.
+    err = builder.resolve_identity(spec, {"advertiser_id": HN}, ids, posted="AUTH_CODE|AC1")
+    assert isinstance(err, str) and "AUTH_CODE" in err
+    # Chỉ có AUTH_CODE → carousel báo lỗi; video vẫn dùng được như cũ.
+    only = ids[:1]
+    assert isinstance(builder.resolve_identity(spec, {"advertiser_id": HN}, only), str)
+    video = {"ad": {"ad_format": "SINGLE_VIDEO"}}
+    assert builder.resolve_identity(video, {"advertiser_id": HN}, only)["identity_type"] == "AUTH_CODE"
+    # Video có cả hai → ưu tiên BC_AUTH_TT.
+    assert builder.resolve_identity(video, {"advertiser_id": HN}, ids)["identity_type"] == "BC_AUTH_TT"
+
+
 def test_auto_music_without_suggestion_stops_the_account(app, monkeypatch):
     _, api = _store_api(app)
     monkeypatch.setenv("ADFLOW_MOCK_MUSIC_EMPTY", "1")
