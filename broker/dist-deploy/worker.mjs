@@ -135,6 +135,11 @@ async function signLicense(payload, pkcs8) {
 // src/activate.ts
 var KEY_RE = /^ADFLOW(-[A-HJ-NP-Z2-9]{4}){3}$/;
 var IID_RE = /^[0-9a-f]{32}$/;
+var EMAIL_RE = /^[^\s@<>"',;]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$/;
+function normalizeEmail(raw) {
+  const email = String(raw ?? "").trim().toLowerCase();
+  return email.length <= 254 && EMAIL_RE.test(email) ? email : "";
+}
 var TIER_ACCOUNT_CAP = { basic: 5, pro: 0, agency: 0, ai: 0 };
 function normalizeKey(raw) {
   return String(raw || "").toUpperCase().replace(/[‐-―]/g, "-").replace(/[\s_]+/g, "");
@@ -161,10 +166,12 @@ async function licenseKey(env) {
 async function readRow(db, key) {
   return await db.prepare("SELECT * FROM license_keys WHERE key = ?").bind(key).first();
 }
-async function activate(env, rawKey, iid, now = Math.floor(Date.now() / 1e3)) {
+async function activate(env, rawKey, iid, rawEmail = "", now = Math.floor(Date.now() / 1e3)) {
   const key = normalizeKey(rawKey);
   if (!KEY_RE.test(key)) return { ok: false, error: "key_format", status: 400 };
   if (!IID_RE.test(iid)) return { ok: false, error: "bad_request", status: 400 };
+  const email = normalizeEmail(rawEmail);
+  if (!email) return { ok: false, error: "email_invalid", status: 400 };
   const db = env.LICENSE_DB;
   const der = await licenseKey(env);
   if (!db || !der) return { ok: false, error: "not_configured", status: 503 };
@@ -173,16 +180,22 @@ async function activate(env, rawKey, iid, now = Math.floor(Date.now() / 1e3)) {
   if (row.revoked) return { ok: false, error: "key_revoked", status: 403 };
   if (!row.installation_id) {
     const days = Math.max(1, Number(row.days) || 30);
-    await db.prepare("UPDATE license_keys SET installation_id = ?, activated_at = ?, exp = ? WHERE key = ? AND installation_id IS NULL").bind(iid, now, now + days * 86400, key).run();
+    await db.prepare(
+      "UPDATE license_keys SET installation_id = ?, activated_at = ?, exp = ?, email = ? WHERE key = ? AND installation_id IS NULL"
+    ).bind(iid, now, now + days * 86400, email, key).run();
     row = await readRow(db, key);
     if (!row) return { ok: false, error: "key_unknown", status: 404 };
   }
   if (row.installation_id !== iid) return { ok: false, error: "key_used", status: 409 };
+  if (!row.email) {
+    await db.prepare("UPDATE license_keys SET email = ? WHERE key = ? AND email IS NULL").bind(email, key).run();
+    row.email = email;
+  }
   const exp = Number(row.exp) || 0;
   if (exp && exp < now) return { ok: false, error: "key_expired", status: 403 };
   const tier = TIER_FEATURES[row.tier] ? row.tier : "basic";
   const cap = row.max_accounts === null || row.max_accounts === void 0 ? TIER_ACCOUNT_CAP[tier] : Number(row.max_accounts);
-  const customer = String(row.customer || key);
+  const customer = String(row.customer || row.email || key);
   const license = await signLicense(
     {
       v: 1,
@@ -616,7 +629,7 @@ async function activateRoute(request, env) {
   if (!await allow(gate(env, env.RL_ACTIVATE), "activate", clientIp(request), 10, 60)) {
     return json({ ok: false, error: "rate_limited" }, 429);
   }
-  const result = await activate(env, body.key, body.installation_id);
+  const result = await activate(env, body.key, body.installation_id, body.email);
   if (!result.ok) return json({ ok: false, error: result.error }, result.status);
   return json({ ok: true, license: result.license, tier: result.tier, exp: result.exp, customer: result.customer });
 }

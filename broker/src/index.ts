@@ -261,7 +261,7 @@ async function activateRoute(request: Request, env: Env): Promise<Response> {
   if (!(await allow(gate(env, env.RL_ACTIVATE), "activate", clientIp(request), 10, 60))) {
     return json({ ok: false, error: "rate_limited" }, 429);
   }
-  const result = await activate(env, body.key, body.installation_id);
+  const result = await activate(env, body.key, body.installation_id, body.email);
   if (!result.ok) return json({ ok: false, error: result.error }, result.status);
   return json({ ok: true, license: result.license, tier: result.tier, exp: result.exp, customer: result.customer });
 }

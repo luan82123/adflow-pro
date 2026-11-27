@@ -11,6 +11,12 @@ import { signLicense, TIER_FEATURES } from "./license";
 
 export const KEY_RE = /^ADFLOW(-[A-HJ-NP-Z2-9]{4}){3}$/;
 const IID_RE = /^[0-9a-f]{32}$/;
+const EMAIL_RE = /^[^\s@<>"',;]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$/;
+
+export function normalizeEmail(raw: unknown): string {
+  const email = String(raw ?? "").trim().toLowerCase();
+  return email.length <= 254 && EMAIL_RE.test(email) ? email : "";
+}
 export const TIER_ACCOUNT_CAP: Record<string, number> = { basic: 5, pro: 0, agency: 0, ai: 0 };
 
 export interface KeyRow {
@@ -18,6 +24,7 @@ export interface KeyRow {
   tier: string;
   days: number;
   customer: string | null;
+  email?: string | null;
   max_accounts: number | null;
   installation_id: string | null;
   activated_at: number | null;
@@ -61,10 +68,18 @@ async function readRow(db: D1Like, key: string): Promise<KeyRow | null> {
   return (await db.prepare("SELECT * FROM license_keys WHERE key = ?").bind(key).first()) as KeyRow | null;
 }
 
-export async function activate(env: Env, rawKey: string, iid: string, now = Math.floor(Date.now() / 1000)): Promise<ActivateResult> {
+export async function activate(
+  env: Env,
+  rawKey: string,
+  iid: string,
+  rawEmail: unknown = "",
+  now = Math.floor(Date.now() / 1000),
+): Promise<ActivateResult> {
   const key = normalizeKey(rawKey);
   if (!KEY_RE.test(key)) return { ok: false, error: "key_format", status: 400 };
   if (!IID_RE.test(iid)) return { ok: false, error: "bad_request", status: 400 };
+  const email = normalizeEmail(rawEmail);
+  if (!email) return { ok: false, error: "email_invalid", status: 400 };
   const db = env.LICENSE_DB;
   const der = await licenseKey(env);
   if (!db || !der) return { ok: false, error: "not_configured", status: 503 };
@@ -75,18 +90,25 @@ export async function activate(env: Env, rawKey: string, iid: string, now = Math
   if (!row.installation_id) {
     const days = Math.max(1, Number(row.days) || 30);
     await db
-      .prepare("UPDATE license_keys SET installation_id = ?, activated_at = ?, exp = ? WHERE key = ? AND installation_id IS NULL")
-      .bind(iid, now, now + days * 86400, key)
+      .prepare(
+        "UPDATE license_keys SET installation_id = ?, activated_at = ?, exp = ?, email = ? WHERE key = ? AND installation_id IS NULL",
+      )
+      .bind(iid, now, now + days * 86400, email, key)
       .run();
     row = await readRow(db, key);
     if (!row) return { ok: false, error: "key_unknown", status: 404 };
   }
   if (row.installation_id !== iid) return { ok: false, error: "key_used", status: 409 };
+  if (!row.email) {
+    // Key kích hoạt trước khi có cột email: ghi email lần đầu được gửi lên.
+    await db.prepare("UPDATE license_keys SET email = ? WHERE key = ? AND email IS NULL").bind(email, key).run();
+    row.email = email;
+  }
   const exp = Number(row.exp) || 0;
   if (exp && exp < now) return { ok: false, error: "key_expired", status: 403 };
   const tier = TIER_FEATURES[row.tier] ? row.tier : "basic";
   const cap = row.max_accounts === null || row.max_accounts === undefined ? TIER_ACCOUNT_CAP[tier] : Number(row.max_accounts);
-  const customer = String(row.customer || key);
+  const customer = String(row.customer || row.email || key);
   const license = await signLicense(
     {
       v: 1,

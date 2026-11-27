@@ -93,9 +93,9 @@ def test_short_key_shape():
 def test_short_key_activates_and_saves_license_for_this_machine(app, client, fake):
     base, behavior = fake
     store = app.extensions["adflow"]["store"]
-    resp = client.post("/license", data={"csrf": _csrf(client), "license_key": "adflow-gn68-ykw5-tcl5"}, follow_redirects=True)
+    resp = client.post("/license", data={"csrf": _csrf(client), "license_key": "adflow-gn68-ykw5-tcl5", "email": " Khach@Gmail.com "}, follow_redirects=True)
     page = resp.get_data(as_text=True)
-    assert behavior["calls"] == [{"key": KEY, "installation_id": store.installation_id()}]
+    assert behavior["calls"] == [{"key": KEY, "installation_id": store.installation_id(), "email": "khach@gmail.com"}]
     assert "Đã kích hoạt gói pro" in page
     saved = store.read_license_token()
     assert saved.startswith("adflow1.")
@@ -113,7 +113,7 @@ def test_short_key_used_on_another_machine_shows_clear_error(app, client, fake):
     store = app.extensions["adflow"]["store"]
     before = store.read_license_token()
     resp = client.post(
-        "/license", data={"csrf": _csrf(client), "license_key": KEY, "next": "onboarding"}, follow_redirects=True
+        "/license", data={"csrf": _csrf(client), "license_key": KEY, "email": "a@b.vn", "next": "onboarding"}, follow_redirects=True
     )
     assert "đã kích hoạt trên máy khác" in resp.get_data(as_text=True)
     assert store.read_license_token() == before
@@ -132,3 +132,14 @@ def test_unknown_key_message(fake):
     with pytest.raises(BrokerError) as err:
         broker_activate(base, KEY, "a" * 32)
     assert "không tồn tại" in str(err.value)
+
+
+def test_short_key_needs_email_before_calling_the_server(app, client, fake):
+    _base, behavior = fake
+    resp = client.post("/license", data={"csrf": _csrf(client), "license_key": KEY, "email": "sai"}, follow_redirects=True)
+    assert "Nhập email của bạn" in resp.get_data(as_text=True)
+    assert behavior["calls"] == []
+
+
+def test_pages_show_the_email_field(app, client):
+    assert 'name="email"' in client.get("/license").get_data(as_text=True)

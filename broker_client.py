@@ -197,7 +197,15 @@ ACTIVATE_ERRORS = {
     "key_expired": "Key đã hết hạn. Liên hệ người bán để gia hạn.",
     "not_configured": "Máy chủ kích hoạt chưa sẵn sàng. Liên hệ người bán.",
     "rate_limited": "Nhập sai quá nhiều lần. Thử lại sau một phút.",
+    "email_invalid": "Nhập email của bạn để kích hoạt (dạng ten@gmail.com).",
 }
+
+EMAIL_RE = re.compile(r"^[^\s@<>\"',;]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$")
+
+
+def normalize_email(text: str) -> str:
+    email = str(text or "").strip().lower()
+    return email if len(email) <= 254 and EMAIL_RE.match(email) else ""
 
 SHORT_KEY = re.compile(r"^ADFLOW(-[A-HJ-NP-Z2-9]{4}){3}$")
 
@@ -211,10 +219,12 @@ def is_short_key(text: str) -> bool:
     return bool(SHORT_KEY.match(normalize_short_key(text)))
 
 
-def broker_activate(base: str, key: str, installation_id: str, timeout: float = START_TIMEOUT) -> str:
+def broker_activate(base: str, key: str, installation_id: str, email: str = "", timeout: float = START_TIMEOUT) -> str:
     """Đổi key bán sẵn lấy license adflow1 gắn với máy này. Trả token hoặc BrokerError (thông báo tiếng Việt)."""
     url = base.rstrip("/") + "/license/activate"
-    data = json.dumps({"key": normalize_short_key(key), "installation_id": installation_id}).encode("utf-8")
+    data = json.dumps(
+        {"key": normalize_short_key(key), "installation_id": installation_id, "email": normalize_email(email)}
+    ).encode("utf-8")
     try:
         from version import APP_VERSION
     except Exception:  # pragma: no cover

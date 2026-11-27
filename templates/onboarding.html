@@ -154,6 +154,9 @@
         <textarea id="onb-license-key" class="af-textarea font-mono text-xs" name="license_key" rows="3" spellcheck="false" autocapitalize="off" required
           placeholder="Nhập key ADFLOW-AB12-CD34-EF56 hoặc dán license adflow1." aria-describedby="onb-license-hint{% if license_error is defined and license_error %} onb-license-err{% endif %}"
           {% if license_error is defined and license_error %}aria-invalid="true"{% endif %}></textarea>
+        <label class="af-label mt-3" for="onb-license-email">Email</label>
+        <input id="onb-license-email" class="af-input" type="email" name="email" placeholder="ten@gmail.com" autocomplete="email" spellcheck="false" autocapitalize="off" aria-describedby="onb-license-email-hint">
+        <p class="af-hint" id="onb-license-email-hint">Bắt buộc khi nhập key ADFLOW-…. Người bán dùng email này để hỗ trợ gia hạn, chuyển máy.</p>
         {% if license_error is defined and license_error %}<p class="af-error" id="onb-license-err" role="alert">{{ license_error }}</p>{% endif %}
         <p class="af-hint" id="onb-license-hint">Nhập key người bán gửi (ADFLOW-AB12-CD34-EF56), cần có mạng để kích hoạt. Key gắn với máy này sau lần kích hoạt đầu.</p>
         <p class="af-error hidden" id="onb-license-empty" role="alert">Hãy nhập key trước khi kích hoạt.</p>

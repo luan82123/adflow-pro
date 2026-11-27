@@ -60,6 +60,7 @@ from appconfig import (
     telegram_api_base,
 )
 from broker_client import (
+    ACTIVATE_ERRORS,
     START_TIMEOUT,
     BrokerError,
     broker_activate,
@@ -68,6 +69,7 @@ from broker_client import (
     new_exe_key,
     open_sealed,
     is_short_key,
+    normalize_email,
     pkcs8_b64,
     signature_ok,
     split_sealed,
@@ -3289,9 +3291,15 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         nxt = request.form.get("next") or ""
         target = url_for("onboarding", step="license") if nxt == "onboarding" else url_for("license_page")
         if is_short_key(token):
-            # Key bán sẵn ADFLOW-XXXX-XXXX-XXXX: máy chủ gắn key với máy này rồi trả license adflow1 đã ký.
+            # Key bán sẵn ADFLOW-XXXX-XXXX-XXXX: máy chủ gắn key với máy này (kèm email khách) rồi trả license adflow1.
+            email = normalize_email(request.form.get("email") or "")
+            if not email:
+                message = ACTIVATE_ERRORS["email_invalid"]
+                session["license_error"] = message
+                flash(message)
+                return redirect(target)
             try:
-                token = broker_activate(broker_url(), token, store.installation_id())
+                token = broker_activate(broker_url(), token, store.installation_id(), email)
             except BrokerError as exc:
                 session["license_error"] = str(exc)
                 flash(str(exc))
