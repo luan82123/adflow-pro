@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Hướng dẫn sử dụng AdFlow Pro</title>
+<link rel="stylesheet" href="../static/css/design-tokens.css">
+<style>body{max-width:46rem;margin:2rem auto;padding:0 1rem;font:16px/1.5 system-ui,sans-serif} code,pre{font-family:ui-monospace,monospace}</style>
+</head>
+<body>
+<h1>Hướng dẫn sử dụng AdFlow Pro</h1>
+<p>Tài liệu này dành cho nhân viên agency dùng bản AdFlow Pro trên Windows. AdFlow Pro là phần mềm trên máy bạn (một file <code>.exe</code>), dùng để đăng nhập TikTok for Business, tạo chiến dịch hàng loạt, canh ngân sách và bật/tắt nhiều chiến dịch cùng lúc.</p>
+<p>Nếu cần hỗ trợ, liên hệ: <strong>Zalo 0775434989</strong>. Khi gửi nhờ hỗ trợ, hãy kèm mã lỗi TikTok và <code>request_id</code> (nếu có), <strong>không gửi</strong> mật khẩu, file giấy phép, App Secret hay token.</p>
+<p>---</p>
+<h2>1. Cài đặt file exe và cảnh báo SmartScreen</h2>
+<p>AdFlow Pro không cần cài Python và không có trình cài đặt. Bạn chỉ cần nhận file <code>AdFlowPro.exe</code> từ người bán, lưu vào một thư mục dễ nhớ (ví dụ <code>Documents\AdFlowPro</code>) rồi chạy.</p>
+<h3>Cảnh báo “Windows protected your PC” / “Windows đã bảo vệ máy tính của bạn”</h3>
+<p>Lần đầu mở file, Windows có thể hiện cửa sổ SmartScreen màu xanh hoặc xám, bảo rằng Windows đã chặn ứng dụng không được nhận diện.</p>
+<p>Làm lần lượt:</p>
+<p>1. Bấm <strong>More info</strong> (bản tiếng Việt: <strong>Thông tin thêm</strong>).</p>
+<p>![Ảnh minh hoạ: hộp thoại SmartScreen “Windows đã bảo vệ máy tính của bạn”, số 1 khoanh vào liên kết “Thông tin thêm”](img/smartscreen-1.png)</p>
+<p>2. Bấm <strong>Run anyway</strong> (bản tiếng Việt: <strong>Vẫn chạy</strong>). Dòng “Nhà phát hành: Không xác định” là bình thường với AdFlow.</p>
+<p>![Ảnh minh hoạ: sau khi bấm “Thông tin thêm”, hộp thoại hiện “Nhà phát hành: Không xác định”, số 2 khoanh vào nút “Vẫn chạy”](img/smartscreen-2.png)</p>
+<p>*Hai ảnh trên là ảnh minh hoạ; giao diện thật trên máy bạn có thể khác đôi chút.*</p>
+<p><strong>Vì sao hiện cảnh báo này?</strong> File exe chưa được ký bằng chứng chỉ Authenticode (chứng chỉ trả phí của Microsoft). SmartScreen cảnh báo với mọi chương trình mới, chưa có chữ ký số, để giảm rủi ro phần mềm lạ. Đây là cảnh báo của Windows, không phải lỗi của AdFlow. Người bán đã chọn không mua chứng chỉ này ở bản đầu; sau khi nhiều máy chạy phần mềm, cảnh báo có thể thưa dần.</p>
+<p>Antivirus đôi khi cũng cách ly file exe. Nếu Windows Defender đưa file vào “Quarantine”, hãy khôi phục rồi thêm thư mục chứa <code>AdFlowPro.exe</code> vào danh sách cho phép (exclusion), rồi chạy lại.</p>
+<p>Cửa sổ đen (console) sẽ mở và giữ phần mềm chạy. <strong>Đừng đóng cửa sổ này</strong> khi đang dùng. Mở trình duyệt tới:</p>
+<p><code>http://localhost:8765</code></p>
+<p>Dùng đúng chữ <code>localhost</code>, không dùng <code>127.0.0.1</code> (TikTok không nhận địa chỉ đó khi đăng nhập). Nếu cổng 8765 đang bị chương trình khác chiếm, AdFlow sẽ không mở được; đóng chương trình kia hoặc hỏi người bán cách đổi cổng.</p>
+<p>---</p>
+<h2>2. Lần chạy đầu</h2>
+<p>Ở lần chạy đầu trên một máy mới, AdFlow sẽ dẫn bạn qua vài bước ngắn (có thể bỏ qua, rồi quay lại sau trong <strong>Gói &amp; bản quyền</strong> và <strong>Cài đặt</strong>):</p>
+<p>1. Màn hình chào.</p>
+<p>2. Dán hoặc kích hoạt giấy phép.</p>
+<p>3. Đặt mật khẩu quản trị (tài khoản nội bộ của bản cài trên máy này, không phải tài khoản TikTok).</p>
+<p>4. Bấm <strong>Đăng nhập TikTok for Business</strong> để kết nối.</p>
+<p>5. Xong, vào trang Tài khoản quảng cáo.</p>
+<h3>Tài khoản nội bộ</h3>
+<ul>
+<li>Email mặc định: <code>admin@adflow.local</code> (trừ khi người bán đã đặt email khác).</li>
+<li>Lần chạy đầu, nếu chưa có mật khẩu quản trị, AdFlow mở <code>/welcome</code> để bạn tự đặt. Mật khẩu cần <strong>ít nhất 10 ký tự</strong>, có cả chữ và số, và không trùng email. Ở chế độ chạy thật (Live), <code>Adflow@123</code> <strong>không dùng được</strong>. Phần mềm chỉ lưu chuỗi băm, không ghi mật khẩu ra file.</li>
+</ul>
+<h3>Đặt lại mật khẩu quản trị</h3>
+<p>Bản cài cũ vẫn đăng nhập bằng mật khẩu mặc định, hoặc bạn không còn nhớ mật khẩu, thì đóng cửa sổ AdFlow rồi chạy trên chính máy đó:</p>
+<p><code>AdFlowPro.exe --reset-admin-password</code></p>
+<p>Nếu đang chạy từ mã nguồn: <code>python app.py --reset-admin-password</code>.</p>
+<p>Lệnh không mở trình duyệt. Có hơn một quản trị thì nó hỏi email. Mật khẩu mới nhập hai lần, cùng quy tắc 10 ký tự như <code>/welcome</code>, và không được là <code>Adflow@123</code>. Màn hình chỉ báo thành công hoặc thất bại, không in mật khẩu. Phiên đăng nhập cũ hết hiệu lực.</p>
+<p>Sau khi đăng nhập, bạn có thể bật xác thực hai lớp (2FA) trong Cài đặt: quét mã QR bằng Google Authenticator, Microsoft Authenticator hoặc 1Password, rồi nhập mã OTP.</p>
+<p><strong>Đăng xuất</strong> trên thanh trên cùng chỉ đăng xuất tài khoản nội bộ, không ngắt kết nối TikTok. <strong>Ngắt kết nối TikTok</strong> (chỉ quản trị) mới xoá token trên máy này; quảng cáo đang chạy trên TikTok không bị dừng.</p>
+<p>---</p>
+<h2>3. Nhập hoặc kích hoạt giấy phép</h2>
+<p>Mở <strong>Gói &amp; bản quyền</strong> trên menu trái.</p>
+<p>1. Dán <strong>toàn bộ</strong> mã giấy phép người bán gửi cho bạn. Mã bắt đầu bằng <code>adflow1.</code> rồi đến hai đoạn dài. Dán nguyên chuỗi, không thêm khoảng trắng hay xuống dòng.</p>
+<p>2. Bấm <strong>Kích hoạt</strong>.</p>
+<p>Giấy phép gắn với máy này (mã máy hiện trên trang, gọi là <code>installation_id</code>). Đổi máy thì phải xin người bán cấp lại giấy phép cho mã máy mới.</p>
+<p>Thông báo bạn có thể gặp:</p>
+<p>| Thông báo (đúng chữ trong phần mềm) | Việc cần làm |</p>
+<p>| --- | --- |</p>
+<p>| <code>Chưa có giấy phép.</code> | Dán mã rồi bấm Kích hoạt. |</p>
+<p>| <code>Định dạng giấy phép không đúng.</code> | Kiểm tra đã copy đủ chuỗi, bắt đầu bằng <code>adflow1.</code>. |</p>
+<p>| <code>Chữ ký giấy phép không hợp lệ.</code> | Mã bị cắt, sửa, hoặc không phải giấy phép do người bán phát hành. Xin gửi lại file/mã gốc. |</p>
+<p>| <code>Giấy phép đã hết hạn.</code> | Liên hệ người bán để gia hạn. |</p>
+<p>| <code>Giấy phép không khớp máy cài đặt này.</code> | Giấy phép đang gắn máy khác. Gửi người bán mã máy hiện trên trang để cấp lại. |</p>
+<p>| <code>License demo chỉ dùng ở chế độ mock.</code> | Đây là giấy phép dùng thử nội bộ, không dùng được khi chạy với TikTok thật. Xin giấy phép sản xuất. |</p>
+<p>| <code>Đã kích hoạt gói {tên gói}.</code> | Thành công. |</p>
+<p>| <code>Gói hiện tại không có tính năng này. Mở trang Giấy phép để nâng cấp.</code> | Tính năng bạn vừa mở (ví dụ sửa ngân sách hàng loạt) không nằm trong gói đang dùng. Liên hệ người bán để nâng cấp. |</p>
+<p>| <code>Gói basic chỉ được thao tác tối đa 5 tài khoản quảng cáo.</code> | Gói Basic giới hạn 5 tài khoản mỗi lần chọn. Bỏ bớt tài khoản, hoặc nâng lên Pro trở lên. |</p>
+<p>| <code>Chưa có giấy phép hợp lệ.</code> | Chưa kích hoạt, hoặc giấy phép không còn hiệu lực. |</p>
+<p>Gói Basic / Pro / Agency / AI khác nhau ở số tài khoản, mẫu chiến dịch, tài sản Business Center, giám sát và một số thao tác hàng loạt. Xem bảng trong trang <strong>Gói &amp; bản quyền</strong>, hoặc hỏi người bán.</p>
+<p>---</p>
+<h2>4. Kết nối TikTok bằng nút đăng nhập</h2>
+<p>Khách hàng <strong>không cần</strong> App ID hay App Secret. AdFlow dùng ứng dụng TikTok dùng chung; bạn chỉ bấm đăng nhập.</p>
+<p>1. Vào <strong>Tài khoản quảng cáo</strong>.</p>
+<p>2. Ở khung <strong>Kết nối Business Center</strong>, bấm <strong>Đăng nhập TikTok for Business</strong>.</p>
+<p>3. Trình duyệt mở trang TikTok. Đăng nhập bằng Gmail/tài khoản của Business Center, tick các tài khoản / Business Center cần dùng, rồi xác nhận.</p>
+<p>4. TikTok đưa bạn trở lại AdFlow. Khi thành công, bạn thấy: <code>Đã kết nối TikTok.</code></p>
+<p>Muốn thêm Business Center khác: đăng xuất TikTok trên trình duyệt, rồi đăng nhập bằng Gmail khác và bấm kết nối lại.</p>
+<p>Sau khi kết nối, bấm <strong>Đồng bộ</strong> (hoặc <strong>Làm mới</strong>) để kéo danh sách Business Center và tài khoản quảng cáo. Thành công sẽ hiện: <code>Đã đồng bộ Business Center và tài khoản quảng cáo.</code></p>
+<h3>Nếu nút đăng nhập bị tắt hoặc báo chưa cấu hình</h3>
+<ul>
+<li><code>Bản AdFlow này chưa được cấu hình đầy đủ nên chưa đăng nhập được. Vui lòng liên hệ người bán.</code> — bản exe chưa được gắn sẵn kênh đăng nhập dùng chung. Liên hệ người bán.</li>
+<li><code>Nhập App ID trong Cài đặt trước khi kết nối.</code> — bản này đang ở chế độ dùng App riêng. Chỉ điền App ID / Secret nếu người bán hướng dẫn rõ. Bản bán thông thường không cần bước này.</li>
+<li><code>Chưa cấu hình App Secret.</code> — thiếu Secret ở chế độ App riêng. Liên hệ người bán, đừng tự điền bừa.</li>
+<li><code>Sandbox không đổi token bằng OAuth. Dán access token tạo ở developer portal.</code> — chỉ bản dev/test. Bản bán ra không còn Sandbox: TikTok ngừng tài khoản Sandbox.</li>
+</ul>
+<p>---</p>
+<h2>5. Tạo chiến dịch</h2>
+<p>Luồng ngắn:</p>
+<p>1. Ở <strong>Tài khoản quảng cáo</strong>, tick các tài khoản cần chạy, rồi sang bước tạo.</p>
+<p>2. Mở <strong>Mẫu chiến dịch</strong> (gói Pro trở lên được lưu mẫu) hoặc bấm <strong>+ Tạo mẫu mới</strong> / <strong>Dùng ngay</strong>.</p>
+<p>3. Điền mục tiêu, ngân sách, nội dung, pixel (nếu cần)… Mỗi nhóm quảng cáo tối đa <strong>50 nội dung</strong> quảng cáo (mỗi dòng một nội dung). Vượt mức thì bước lưu hoặc <strong>Dùng ngay</strong> sẽ báo lỗi và không tạo lệnh.</p>
+<p>4. Ở bước mapping, kiểm tra pixel / sự kiện / danh tính đã được gán đúng cho từng tài khoản.</p>
+<p>5. Bấm <strong>Kiểm tra trước (không tạo gì)</strong> để xem AdFlow sẽ gửi gì. Chưa có chiến dịch nào được tạo ở bước này.</p>
+<p>6. Nếu ổn, bấm <strong>Tạo thật</strong>. Bạn sẽ thấy <code>Đã chạy tạo chiến dịch thật.</code></p>
+<p>7. Theo dõi tiến độ ở <strong>Lịch sử chạy</strong> / <strong>Tác vụ</strong>. Có thể xuất CSV, chạy lại tài khoản lỗi, hoặc huỷ lượt đang chờ.</p>
+<p>Gói Basic không lưu mẫu vào thư viện: bấm <strong>Dùng ngay</strong>, rồi tick tài khoản ở bước chọn.</p>
+<p>Nên chạy <strong>Kiểm tra trước</strong> trên ít nhất một tài khoản trước khi tạo hàng loạt trên tài khoản thật.</p>
+<p>---</p>
+<h2>6. Budget Guard và xác nhận lần 2</h2>
+<p>Budget Guard chặn hoặc cảnh báo khi ngân sách bất thường, trước khi AdFlow gọi TikTok.</p>
+<p>Quản trị đặt ngưỡng trong <strong>Cài đặt</strong>:</p>
+<ul>
+<li><strong>Ngân sách tối thiểu hằng ngày</strong> theo tiền tệ và cấp (chiến dịch CBO / nhóm quảng cáo). Mặc định theo bảng TikTok: USD/GBP 50 (chiến dịch) và 20 (nhóm); VND 500.000 / 200.000.</li>
+<li><strong>Budget Guard</strong>: trần ngân sách ngày (mặc định VND 50.000.000; USD/GBP/EUR 2.000) và <strong>hệ số cảnh báo</strong> (mặc định 5 — cảnh báo khi số mới gấp từ 5 lần mức cũ hoặc mức trung vị).</li>
+</ul>
+<p>Khi tạo chiến dịch hoặc đổi ngân sách:</p>
+<ul>
+<li><strong>Chặn</strong> (không chạy được, không có cách bỏ qua): số không hợp lệ, dưới mức tối thiểu, trên trần, hoặc chưa có cấu hình cho đúng loại tiền.</li>
+<li><strong>Cảnh báo</strong>: số mới lớn bất thường (thừa số 0, tăng đột biến). AdFlow hiện ô <strong>Xác nhận lần 2</strong>. Phải đánh dấu xác nhận (và nhập lại số được yêu cầu, nếu có) rồi mới chạy.</li>
+</ul>
+<p>Các câu bạn sẽ thấy (đúng chữ trong phần mềm):</p>
+<ul>
+<li><code>Ngân sách phải là số hữu hạn lớn hơn 0.</code></li>
+<li><code>Chưa cấu hình Budget Guard cho {tiền tệ}.</code></li>
+<li><code>Ngân sách {số} {tiền tệ} thấp hơn mức tối thiểu {mức}.</code></li>
+<li><code>Ngân sách {số} {tiền tệ} vượt trần {mức}.</code></li>
+<li><code>Ngân sách mới gấp {hệ số} lần mức cũ.</code></li>
+<li><code>Ngân sách mới gấp {hệ số} lần mức trung vị của các tài khoản cùng lượt.</code></li>
+<li><code>Có cảnh báo Budget Guard. Đánh dấu xác nhận lần 2 trước khi chạy.</code></li>
+<li><code>Cần xác nhận lần 2.</code></li>
+</ul>
+<p>Nếu xác nhận lần 2 sai hoặc thiếu, lệnh <strong>không chạy</strong> và kế hoạch xem trước vẫn dùng được (trong khoảng 10 phút). Hết hạn hoặc đã dùng thì phải xem trước lại: <code>Kế hoạch không dùng được.</code></p>
+<p>---</p>
+<h2>7. Bật/tắt hàng loạt và đổi ngân sách hàng loạt</h2>
+<p>Menu <strong>Chiến dịch</strong> (gói Pro trở lên) cho phép chọn nhiều chiến dịch hoặc nhóm quảng cáo, rồi bật, tắt, hoặc đổi ngân sách trong một lần.</p>
+<p>1. Mở danh sách, lọc theo tài khoản / Business Center / trạng thái nếu cần. Bấm làm mới khi muốn lấy số mới từ TikTok.</p>
+<p>2. Tick các dòng (tối đa 200).</p>
+<p>3. Chọn thao tác: bật, tắt, hoặc đổi ngân sách (đặt số cố định, tăng %, hoặc giảm %).</p>
+<p>4. Xem trước: cột Cũ → Mới, kết quả Guard, và các ghi chú (ví dụ đã ở đúng trạng thái, hoặc không sửa được).</p>
+<p>5. Xác nhận. Nếu có cảnh báo Guard, hoàn tất xác nhận lần 2.</p>
+<p>6. Xem kết quả từng dòng. Dòng lỗi có thể <strong>Thử lại</strong> (tạo kế hoạch xem trước mới). Dòng chưa rõ kết quả (<code>ambiguous</code>) thì <strong>không</strong> bấm thử lại — hãy đối soát trên TikTok Ads Manager, hoặc xem Nhật ký thao tác.</p>
+<p>Lưu ý quan trọng:</p>
+<ul>
+<li><strong>Đổi ngân sách hàng ngày</strong> (và ngân sách ngày linh hoạt) <strong>có hiệu lực khoảng 00:00 ngày hôm sau theo múi giờ của tài khoản quảng cáo</strong>. Ngân sách trọn đời (lifetime) có hiệu lực ngay. Tránh sửa ngân sách trong khoảng 23:55–00:00 giờ của tài khoản.</li>
+<li>Không đặt một số tiền cố định khi danh sách đang lẫn nhiều loại tiền tệ. Hãy lọc một tài khoản, hoặc dùng đổi theo %.</li>
+<li>Đổi theo % được kẹp trong khoảng +1000% đến −99%, rồi vẫn qua Budget Guard.</li>
+<li>Không bật được chiến dịch của tài khoản đang DIE (không hoạt động).</li>
+<li>Không sửa ngân sách Smart+. Chiến dịch không gom ngân sách (không CBO) thì ngân sách nằm ở cấp nhóm: <code>Ngân sách ở cấp nhóm quảng cáo</code>.</li>
+<li>Không có nút xoá chiến dịch trong màn này. Quảng cáo trên TikTok không bị xoá khi bạn tắt.</li>
+<li>Nếu công tắc ghi trên tài khoản thật tắt quá 24 giờ, quảng cáo đang chờ được bật lại vẫn tắt và hiện là enable-stuck.</li>
+</ul>
+<p>---</p>
+<h2>8. Nhật ký thao tác</h2>
+<p>Menu <strong>Nhật ký thao tác</strong> (quản trị) ghi mỗi lần Guard chặn hoặc TikTok trả lời: thời điểm, tài khoản, trường, giá trị cũ → mới, kết quả, lý do Guard, và <code>request_id</code> của TikTok.</p>
+<p>Kết quả thường gặp: <code>planned</code>, <code>blocked</code>, <code>success</code>, <code>error</code>, <code>ambiguous</code>.</p>
+<p>Lọc theo tài khoản, kết quả, khoảng ngày. Có thể <strong>Xuất CSV</strong>. Nhật ký <strong>không chứa token</strong>. Dữ liệu cũ được dọn định kỳ (giữ khoảng 180 ngày hoặc tối đa 20.000 dòng).</p>
+<p>Khi nhờ hỗ trợ, gửi dòng nhật ký (kèm <code>request_id</code>), không gửi file dữ liệu hay giấy phép.</p>
+<p>---</p>
+<h2>9. Lỗi thường gặp và thiếu quyền</h2>
+<p>Luôn đọc hết câu thông báo trên màn hình. Với lỗi TikTok, phần mềm thường thêm <code>Mã hỗ trợ:</code> kèm mã số và <code>request_id=…</code>. Gửi nguyên dòng này cho người hỗ trợ.</p>
+<h3>Thiếu quyền (mã 40001)</h3>
+<p>Tài khoản TikTok đang kết nối chưa đủ quyền Admin hoặc chưa được gán tài khoản. Cách xử lý chung: nhờ <strong>chủ Business Center</strong> cấp quyền Admin hoặc gán tài khoản quảng cáo, rồi bấm <strong>Kết nối lại TikTok</strong> và tick lại các tài khoản.</p>
+<p>| Thông báo (rút từ phần mềm; {tên} là tên Business Center hoặc tài khoản) | Việc cần làm |</p>
+<p>| --- | --- |</p>
+<p>| <code>Không đọc được thành viên của Business Center {tên}. Tài khoản TikTok đang kết nối chưa có quyền Admin ở Business Center này, nên không có quyền xem thành viên. Hãy nhờ chủ Business Center cấp quyền Admin, rồi bấm Kết nối lại TikTok.</code> | Nhờ cấp Admin, kết nối lại. |</p>
+<p>| <code>Không đọc được tài khoản của Business Center {tên}. Tài khoản TikTok đang kết nối chưa có quyền Admin ở Business Center này. Hãy nhờ chủ Business Center cấp quyền Admin hoặc gán tài khoản quảng cáo, rồi bấm Kết nối lại TikTok và tick các tài khoản.</code> | Nhờ cấp Admin hoặc gán TKQC, kết nối lại, tick đủ tài khoản. |</p>
+<p>| <code>Không đọc được Business Center. Tài khoản TikTok đang kết nối chưa có quyền xem danh sách Business Center. Hãy nhờ chủ Business Center cấp quyền Admin, rồi bấm Kết nối lại TikTok và tick các tài khoản.</code> | Nhờ cấp Admin, kết nối lại. |</p>
+<p>| <code>Không đọc được chi tiết tài khoản {tên}. Tài khoản TikTok đang kết nối chưa có quyền đọc các tài khoản này. Hãy nhờ chủ Business Center gán tài khoản quảng cáo, rồi bấm Kết nối lại TikTok và tick các tài khoản.</code> | Nhờ gán đúng TKQC, kết nối lại, tick đủ. |</p>
+<p>| <code>Không đọc được pixel hoặc danh tính của {tên}. Tài khoản TikTok đang kết nối chưa có quyền trên tài khoản này. Hãy nhờ chủ Business Center cấp quyền hoặc gán tài khoản quảng cáo, rồi bấm Kết nối lại TikTok và tick các tài khoản.</code> | Nhờ cấp quyền/gán TK, kết nối lại. |</p>
+<p>| <code>Identity …: Không có quyền truy cập tài khoản TikTok (40001).</code> | Danh tính (identity) không thuộc tài khoản đang chọn. Đổi identity hoặc nhờ cấp quyền. |</p>
+<p>| <code>Bạn không có quyền thực hiện thao tác này.</code> | Tài khoản nội bộ của bạn (nhân viên / người duyệt) không đủ quyền. Nhờ quản trị bản cài. |</p>
+<h3>Token / kết nối</h3>
+<p>| Thông báo | Việc cần làm |</p>
+<p>| --- | --- |</p>
+<p>| <code>Chưa kết nối TikTok.</code> / <code>Chưa kết nối TikTok. Không gửi request.</code> | Bấm <strong>Đăng nhập TikTok for Business</strong>. |</p>
+<p>| <code>… Token TikTok không dùng được hoặc không đúng môi trường. Hãy bấm Kết nối lại TikTok.</code> | Kết nối lại. Bản dev/test: token Sandbox và Live lưu riêng. Bản bán ra không còn Sandbox. |</p>
+<p>| <code>Token không khớp chế độ đang chạy. Không gửi request.</code> | Chuyển đúng chế độ hoặc kết nối lại ở chế độ hiện tại. |</p>
+<p>| <code>State OAuth không khớp. Hãy bấm Kết nối TikTok lại.</code> | Phiên đăng nhập TikTok hết hạn hoặc bị mở hai lần. Bấm kết nối lại, hoàn tất trong một cửa sổ. |</p>
+<p>| <code>Mã đăng nhập hoặc state không hợp lệ.</code> | Bấm kết nối lại từ AdFlow, đừng dùng lại đường link cũ. |</p>
+<p>| <code>Đăng nhập TikTok thất bại. Hãy thử lại từ AdFlow.</code> | Thử lại từ nút trong AdFlow. Nếu vẫn lỗi, mở phần “Thông tin kỹ thuật” trên trang lỗi (nếu có) rồi gửi cho hỗ trợ. |</p>
+<p>| <code>Đồng bộ thất bại: …</code> / <code>Đồng bộ sau OAuth thất bại: …</code> | Đã đăng nhập nhưng kéo danh sách thất bại. Đọc phần còn lại của câu (thường là thiếu quyền). Có thể vào Tài khoản và bấm Đồng bộ lại. |</p>
+<p>Mã token thường gặp: <code>40102</code>, <code>40104</code>, <code>40105</code>, <code>40115</code>. <code>40105</code> có thể là token sai hoặc đang gọi nhầm môi trường.</p>
+<h3>Đăng nhập nội bộ</h3>
+<p>| Thông báo | Việc cần làm |</p>
+<p>| --- | --- |</p>
+<p>| <code>Sai email hoặc mật khẩu.</code> | Kiểm tra Caps Lock, hoặc đặt lại bằng <code>AdFlowPro.exe --reset-admin-password</code>. Xem mục Đặt lại mật khẩu quản trị. |</p>
+<p>| <code>Mật khẩu mặc định không dùng được ngoài chế độ mock.</code> | Đừng dùng <code>Adflow@123</code> khi chạy thật. Chạy <code>AdFlowPro.exe --reset-admin-password</code>. Xem mục Đặt lại mật khẩu quản trị. |</p>
+<p>| <code>Nhập mã 2FA.</code> / <code>Mã 2FA không đúng.</code> / <code>OTP chưa đúng.</code> | Mở ứng dụng xác thực, nhập mã đang hiện (máy đừng lệch giờ quá ~30 giây). |</p>
+<p>| <code>Mật khẩu hiện tại không đúng.</code> | Khi đổi mật khẩu, ô mật khẩu cũ chưa đúng. |</p>
+<p>| <code>Mật khẩu cần ít nhất 10 ký tự.</code> | Mật khẩu mới cần ít nhất 10 ký tự, có cả chữ và số, và không trùng email. |</p>
+<p>Đăng nhập sai quá 8 lần trong 5 phút từ cùng một máy có thể bị chặn tạm (mã HTTP 429). Đợi vài phút rồi thử lại.</p>
+<h3>Tạo chiến dịch và tác vụ</h3>
+<p>| Thông báo | Việc cần làm |</p>
+<p>| --- | --- |</p>
+<p>| <code>Chưa chọn tài khoản.</code> / <code>Không có tài khoản nào sẵn sàng</code> | Tick tài khoản còn hoạt động rồi thử lại. |</p>
+<p>| <code>Không còn mẫu nháp. Hãy tạo lại từ wizard. Không có chiến dịch nào được tạo.</code> | Mẫu tạm đã mất. Tạo lại từ wizard, đừng bấm lại lệnh cũ. |</p>
+<p>| <code>Mẫu nháp đã được dùng để tạo thật. Không tạo thêm chiến dịch.</code> | Lượt này đã chạy thật. Tạo lượt mới nếu cần thêm. |</p>
+<p>| <code>Không có tài khoản đạt kiểm tra.</code> | Sửa các dòng lỗi ở bước Kiểm tra trước. |</p>
+<p>| <code>Đang dừng khẩn cấp. Quản trị phải bỏ chặn trước khi tạo chiến dịch.</code> | Quản trị bỏ dừng khẩn cấp rồi mới chạy. |</p>
+<p>| <code>Đang chờ request trước đó trên TikTok. Chưa tạo thêm.</code> | Đợi lệnh trước xong, rồi chạy lại nếu cần. |</p>
+<p>| <code>Đã huỷ lượt chạy. Lượt này sẽ không tự tạo tiếp.</code> | Chủ động huỷ. Muốn chạy tiếp thì tạo lượt mới. |</p>
+<h3>Khác</h3>
+<p>| Thông báo | Việc cần làm |</p>
+<p>| --- | --- |</p>
+<p>| <code>Không tạo hoặc ghi được thư mục dữ liệu {đường dẫn}. Chọn thư mục khác bằng ADFLOW_DATA.</code> | Máy không cho ghi vào thư mục dữ liệu (quyền Windows, ổ đĩa đầy, hoặc thư mục bị chặn). Liên hệ người bán hoặc IT. |</p>
+<p>| <code>Phản hồi TikTok không đúng dạng.</code> / <code>Phản hồi TikTok không phải JSON</code> | Lỗi đường truyền hoặc phía TikTok. Thử lại sau; nếu lặp lại, gửi hỗ trợ kèm thời điểm. |</p>
+<p>| <code>TikTok giới hạn QPS.</code> | Xem mục 10 bên dưới. |</p>
+<p>---</p>
+<h2>10. Thông báo giới hạn tốc độ 5 phút</h2>
+<p>Khi nhiều người cùng dùng AdFlow (chung một ứng dụng TikTok), TikTok có thể tạm khoá lệnh nếu gọi quá nhanh. Mã thường gặp: <code>40100</code> hoặc <code>40016</code>.</p>
+<p>Thông báo:</p>
+<p><strong><code>TikTok đang giới hạn tốc độ của app, thử lại sau 5 phút</code></strong></p>
+<p>Việc cần làm: <strong>đợi khoảng 5 phút</strong>, rồi thao tác lại. <strong>Đừng</strong> bấm Kết nối lại TikTok — việc đó không gỡ được khoá tốc độ và còn làm chậm thêm. Cũng đừng mở nhiều bản AdFlow rồi bấm đồng bộ cùng lúc.</p>
+<p>Mã <code>40133</code> là giới hạn theo từng tài khoản quảng cáo, không phải khoá cả ứng dụng. Đợi rồi thử lại đúng tài khoản đó.</p>
+<p>---</p>
+<h2>11. Dữ liệu lưu ở đâu và cách sao lưu</h2>
+<p>Bản exe <strong>không</strong> ghi vào thư mục tạm khi giải nén. Toàn bộ dữ liệu của bạn nằm ở:</p>
+<pre class="af-help-pre"><code>
+%LOCALAPPDATA%\AdFlowPro\data
+</code></pre>
+<p>Đường dẫn đầy đủ cũng hiện trong <strong>Cài đặt → Dữ liệu trên máy</strong>. Thường là:</p>
+<p><code>C:\Users\&lt;tên đăng nhập Windows&gt;\AppData\Local\AdFlowPro\data</code></p>
+<p>Trong thư mục này có cơ sở dữ liệu (<code>adflow.db</code>), giấy phép, mã máy, token TikTok đã mã hoá, mật khẩu lần đầu, video tải lên, và các file khoá. <strong>Không gửi</strong> thư mục này cho người lạ.</p>
+<h3>Sao lưu</h3>
+<p>1. Thoát AdFlow (đóng cửa sổ console hoặc tắt phần mềm).</p>
+<p>2. Copy cả thư mục <code>AdFlowPro</code> trong <code>%LOCALAPPDATA%</code> sang ổ USB hoặc chỗ sao lưu của công ty.</p>
+<p>3. Khi khôi phục trên <strong>cùng một máy Windows, cùng tài khoản người dùng</strong>: thoát AdFlow, thay lại thư mục này, rồi mở phần mềm.</p>
+<p>Giấy phép gắn với mã máy lưu trong thư mục dữ liệu. Xoá thư mục này rồi cài lại có thể mất mã máy cũ — giấy phép cũ sẽ báo <code>Giấy phép không khớp máy cài đặt này.</code> Hãy sao lưu trước khi dọn máy.</p>
+<p>Có thể đặt thư mục khác bằng biến môi trường <code>ADFLOW_DATA</code> (nhờ IT / người bán nếu cần).</p>
+<p>---</p>
+<h2>12. Gỡ phần mềm</h2>
+<p>AdFlow Pro không có mục trong “Apps &amp; features” của Windows.</p>
+<p>1. Thoát phần mềm (đóng cửa sổ console).</p>
+<p>2. Xoá file <code>AdFlowPro.exe</code>.</p>
+<p>3. Nếu muốn xoá hết dữ liệu, giấy phép và kết nối TikTok trên máy này: xoá cả thư mục <code>%LOCALAPPDATA%\AdFlowPro</code>.</p>
+<p>Chỉ xoá file exe thì dữ liệu và giấy phép vẫn còn; lần cài lại trên cùng máy vẫn dùng được giấy phép cũ.</p>
+<p>Ngắt kết nối TikTok trong phần mềm chỉ xoá token trên máy, không xoá chiến dịch trên TikTok và không gỡ file exe.</p>
+<p>---</p>
+<h2>13. Liên hệ hỗ trợ</h2>
+<p><strong>Zalo 0775434989</strong></p>
+<p>Khi gửi, hãy nêu: việc bạn đang làm, thời điểm (giờ Việt Nam, UTC+7), gói giấy phép, và nguyên văn thông báo (kèm <code>Mã hỗ trợ</code> / <code>request_id</code> nếu có). Không gửi mật khẩu, token, App Secret, hay toàn bộ thư mục dữ liệu.</p>
+</body></html>
