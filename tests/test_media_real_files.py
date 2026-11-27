@@ -28,3 +28,26 @@ def test_plist_with_script_is_still_blocked():
 
 def test_upload_limit_is_500mb(app):
     assert app.config["MAX_CONTENT_LENGTH"] == 500 * 1024 * 1024
+
+
+def test_tiktok_upload_accepts_videos_over_50mb_and_rejects_over_500mb(tmp_path):
+    """Lỗi thật (máy khách): «File creative vượt 50MB» khi lưu mẫu với video ~60MB."""
+    import tiktok_api
+
+    medium = tmp_path / "quay-dien-thoai.mp4"
+    with open(medium, "wb") as fh:
+        fh.seek(60 * 1024 * 1024 - 1)
+        fh.write(b"\0")
+    body = tiktok_api._encode_multipart("b", {"advertiser_id": "1"}, {"video_file": medium})
+    assert len(body) > 60 * 1024 * 1024
+
+    huge = tmp_path / "qua-lon.mp4"
+    with open(huge, "wb") as fh:
+        fh.seek(tiktok_api.MAX_CREATIVE_BYTES)
+        fh.write(b"\0")
+    try:
+        tiktok_api._encode_multipart("b", {}, {"video_file": huge})
+    except tiktok_api.TikTokError as exc:
+        assert "500MB" in str(exc)
+    else:
+        raise AssertionError("file quá 500MB phải bị chặn trước khi đọc vào bộ nhớ")

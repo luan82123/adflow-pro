@@ -1261,6 +1261,11 @@ class TikTokAPI:
         return base + "?" + query
 
 
+# TikTok nhận video quảng cáo tới 500MB (giống giới hạn tải lên của app). Trước đây chặn ở 50MB
+# nên video quay điện thoại dài một chút bị báo «File creative vượt 50MB» dù hợp lệ.
+MAX_CREATIVE_BYTES = 500 * 1024 * 1024
+
+
 def _encode_multipart(boundary: str, fields: dict, files: dict) -> bytes:
     chunks: list[bytes] = []
     for key, value in fields.items():
@@ -1270,9 +1275,9 @@ def _encode_multipart(boundary: str, fields: dict, files: dict) -> bytes:
     for key, path in files.items():
         file_path = Path(path)
         mime = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
+        if file_path.stat().st_size > MAX_CREATIVE_BYTES:
+            raise TikTokError(f"File {file_path.name} vượt 500MB (giới hạn của TikTok). Hãy nén video rồi tải lại.")
         content = file_path.read_bytes()
-        if len(content) > 50 * 1024 * 1024:
-            raise TikTokError("File creative vượt 50MB.")
         header = (
             f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"; filename=\"{file_path.name}\"\r\n"
             f"Content-Type: {mime}\r\n\r\n"
