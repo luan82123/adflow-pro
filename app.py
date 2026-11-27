@@ -188,7 +188,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=config.cookie_secure,
-        MAX_CONTENT_LENGTH=50 * 1024 * 1024,
+        MAX_CONTENT_LENGTH=500 * 1024 * 1024,  # TikTok nhận video tới 500MB
         PERMANENT_SESSION_LIFETIME=60 * 60 * 12,
     )
     token_key = load_or_create_token_key(config.data_dir / "token.key", config.token_key_b64)
@@ -4091,7 +4091,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
 
     @app.errorhandler(413)
     def too_large(err):
-        return render("auth_error.html", message="File vượt quá 50MB. Hãy nén video rồi tải lại."), 413
+        return render("auth_error.html", message="File vượt quá 500MB (giới hạn của TikTok). Hãy nén video rồi tải lại."), 413
 
     @app.errorhandler(429)
     def limited(err):
@@ -4460,7 +4460,12 @@ def _region_is_text(blob: bytes) -> bool:
 
 
 def _looks_like_xmp(blob: bytes) -> bool:
-    return any(_chunk_has_stripped(blob, token, fold=True) for token in (b"<?xpacket", b"<x:xmpmeta", b"<xmpmeta"))
+    # XMP và Apple plist (Photoshop lưu thông tin in trong APP13 «<!DOCTYPE plist …>») là metadata hợp lệ:
+    # chỉ chặn nếu bên trong có thẻ/thuộc tính nguy hiểm. Trước đây mọi ảnh xuất từ Photoshop bị từ chối.
+    return any(
+        _chunk_has_stripped(blob, token, fold=True)
+        for token in (b"<?xpacket", b"<x:xmpmeta", b"<xmpmeta", b"<!doctype plist", b"<plist")
+    )
 
 
 _ON_HANDLER = re.compile(r"(?<![\w:.-])on[a-z]{3,}=")
@@ -4676,8 +4681,11 @@ def _jpeg_clean(blob: bytes) -> bool:
             return False
         regions.append(blob[index : index + length])
         index += length
-    if not saw_eoi or index != total:
+    if not saw_eoi:
         return False
+    if index != total:
+        # Ảnh điện thoại hay gắn thêm dữ liệu sau EOI (Motion Photo, Samsung SEFT, MPF). Cho phép, vẫn quét đuôi.
+        regions.append(blob[index:])
     return not any(_html_in_region(part, _mostly_text(part)) for part in regions)
 
 
@@ -4706,8 +4714,10 @@ def _png_clean(blob: bytes) -> bool:
         if kind == b"IEND":
             saw_iend = True
             break
-    if not saw_iend or index != total:
+    if not saw_iend:
         return False
+    if index != total:
+        regions.append(blob[index:])  # dữ liệu thừa sau IEND: cho phép, vẫn quét
     return not any(_html_in_region(part, _mostly_text(part)) for part in regions)
 
 

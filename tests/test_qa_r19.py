@@ -352,7 +352,7 @@ def test_oversized_upload_has_a_readable_page(client):
         "/wizard",
         data=b"x",
         content_type="application/octet-stream",
-        environ_overrides={"CONTENT_LENGTH": "54000000"},
+        environ_overrides={"CONTENT_LENGTH": str(540 * 1024 * 1024)},
     )
     assert response.status_code == 413
-    assert "50MB" in response.get_data(as_text=True)
+    assert "500MB" in response.get_data(as_text=True)
