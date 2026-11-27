@@ -3,6 +3,8 @@ on:
   workflow_dispatch:
   push:
     tags: ["v*"]
+permissions:
+  contents: write
 jobs:
   mac:
     strategy:
@@ -24,3 +26,18 @@ jobs:
             dist/*.dmg
             dist/*.dmg.sha256.txt
           if-no-files-found: error
+  release:
+    # Đẩy tag v* (vd v1.0.0-rc.0209e12): gắn 2 file .dmg vào trang Releases để tải về.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: mac
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/*.dmg
+            out/*.sha256.txt
