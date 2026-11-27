@@ -1260,10 +1260,18 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             api = client()
         except TikTokError as exc:
             return jsonify({"ok": False, "error": redact(str(exc))}), 400
+        import accstatus
+
         secret = store.read_token("live")
+        stage = (request.form.get("stage") or "all").strip()
         selected = [str(item) for item in (session.get("selected") or [])]
         accounts = [row for row in store.list_accounts() if not selected or str(row["advertiser_id"]) in selected]
-        bc_ids = sorted({str(row["bc_id"]) for row in store.list_bcs() if row.get("bc_id")})
+        if not selected:
+            # Chưa chọn TKQC: chỉ đọc TKQC đang hoạt động (TKQC bị hạn chế/vô hiệu không chạy được quảng cáo).
+            accounts = [row for row in accounts if accstatus.is_active(row.get("status"))]
+        if stage == "bc":
+            accounts = []
+        bc_ids = sorted({str(row["bc_id"]) for row in store.list_bcs() if row.get("bc_id")}) if stage != "accounts" else []
         found: dict[str, dict] = {}
         errors: list[str] = []
         bc_found = 0
@@ -1347,6 +1355,8 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
                 "accounts_read": read,
                 "accounts_total": len(acc_by_id),
                 "accounts_failed": failed,
+                "stage": stage,
+                "scope": "selected" if selected else "active",
                 "errors": errors,
                 "pixels": [
                     {
@@ -5162,6 +5172,23 @@ def sync_catalog(api, store: Storage) -> list[str]:
         detail = notice or ("Không đọc được Business Center. " + _sync_error_text(exc, *secrets))
         _warn_section(warnings, detail, *secrets)
         bcs = None
+    # Lấy Pixel cấp BC TRƯỚC khi đọc hàng trăm TKQC và lưu ngay: kể cả khi bước sau chạy lâu hay bị ngắt,
+    # ô Pixel của mẫu đã có dữ liệu.
+    early_bc_pixels: dict[str, list[dict]] = {}
+    for bc in bcs or []:
+        try:
+            early_bc_pixels[str(bc["bc_id"])] = _collect_bc_pixels(api, str(bc["bc_id"]))
+        except TikTokError:
+            continue  # báo lỗi ở bước gộp cuối (gọi lại một lần nữa)
+    if any(early_bc_pixels.values()):
+        try:
+            current = {str(row["pixel_id"]): row for row in store.list_pixels()}
+            for items in early_bc_pixels.values():
+                for item in items:
+                    current.setdefault(item["pixel_id"], item)
+            store.replace_pixels(list(current.values()))
+        except Exception as exc:
+            _fail_section(warnings, "Không ghi được Pixel của Business Center", exc, *secrets)
     accounts: dict[str, dict] = {}
     if bcs is None:
         synced = {str(row["bc_id"]) for row in store.list_bcs() if row.get("bc_id")}
@@ -5275,10 +5302,34 @@ def sync_catalog(api, store: Storage) -> list[str]:
     identities = []
     catalog_gap = False
     catalog_notes: list[str] = []
-    for account in rows:
-        adv = str(account["advertiser_id"])
+    # Đọc Pixel/danh tính từng TKQC song song (8 luồng, bộ giới hạn tốc độ của TikTokAPI vẫn áp dụng),
+    # TKQC đang hoạt động trước. BC hàng trăm TKQC trước đây chạy tuần tự hơn 10 phút.
+    import accstatus
+    from concurrent.futures import ThreadPoolExecutor
+
+    ordered = sorted(rows, key=lambda row: 0 if accstatus.is_active(row.get("status")) else 1)
+
+    def _fetch(adv: str):
+        out = {}
         try:
-            pixel_rows = _response_rows(api.pixel_list(adv), "pixels", "list", dicts=True)
+            out["pixels"] = _response_rows(api.pixel_list(adv), "pixels", "list", dicts=True)
+        except TikTokError as exc:
+            out["pixel_error"] = exc
+        try:
+            out["identities"] = _response_rows(api.identity_get(adv), "identity_list", "list", dicts=True)
+        except TikTokError as exc:
+            out["identity_error"] = exc
+        return out
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        fetched = dict(zip([str(row["advertiser_id"]) for row in ordered], pool.map(_fetch, [str(row["advertiser_id"]) for row in ordered])))
+    for account in ordered:
+        adv = str(account["advertiser_id"])
+        got = fetched.get(adv) or {}
+        try:
+            if "pixel_error" in got:
+                raise got["pixel_error"]
+            pixel_rows = got.get("pixels") or []
             for pixel in pixel_rows:
                 if not isinstance(pixel, dict):
                     continue
@@ -5296,7 +5347,9 @@ def sync_catalog(api, store: Storage) -> list[str]:
                 if str(old.get("advertiser_id") or "") == adv or adv in linked:
                     pixels.append(old)
         try:
-            for row in _response_rows(api.identity_get(adv), "identity_list", "list", dicts=True):
+            if "identity_error" in got:
+                raise got["identity_error"]
+            for row in got.get("identities") or []:
                 identities.append(_stamp_identity(row, adv))
         except TikTokError as exc:
             catalog_gap = True
@@ -5309,7 +5362,8 @@ def sync_catalog(api, store: Storage) -> list[str]:
     have = {str(item.get("pixel_id") or "") for item in pixels}
     for bc in bcs or []:
         try:
-            for item in _collect_bc_pixels(api, str(bc["bc_id"])):
+            got_bc = early_bc_pixels.get(str(bc["bc_id"]))
+            for item in (got_bc if got_bc is not None else _collect_bc_pixels(api, str(bc["bc_id"]))):
                 if item["pixel_id"] in have:
                     continue
                 have.add(item["pixel_id"])

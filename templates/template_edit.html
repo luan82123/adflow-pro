@@ -886,11 +886,7 @@
       const csrf = (form.querySelector('input[name=csrf]') || {}).value || '';
       btn.disabled = true;
       msg.textContent = 'Đang đọc Pixel từ TikTok… (TKQC nhiều có thể mất 1–2 phút)';
-      try {
-        const body = new URLSearchParams({csrf: csrf});
-        const resp = await fetch(btn.dataset.url, {method: 'POST', body: body, headers: {'X-CSRF-Token': csrf, 'Accept': 'application/json'}});
-        const data = await resp.json().catch(() => ({ok: false, error: 'HTTP ' + resp.status}));
-        if (!data.ok) { msg.textContent = 'Không tải được Pixel: ' + (data.error || 'HTTP ' + resp.status); return; }
+      const apply = function (data) {
         PX.bc_pixels = data.pixels || [];
         PX.by_account = PX.by_account || {};
         PX.bc_pixels.forEach(function (p) {
@@ -910,9 +906,28 @@
           });
           sel.dispatchEvent(new Event('change', {bubbles: true}));
         }
-        let text = 'Đã tải ' + data.found + ' Pixel (Business Center: ' + data.bc_pixels + '; đọc ' + data.accounts_read + '/' + data.accounts_total + ' TKQC).';
-        if (!data.found) text += ' TikTok không trả Pixel nào cho token này.';
-        if ((data.errors || []).length) text += ' Lỗi: ' + data.errors.join(' | ');
+      };
+      const call = async function (stage) {
+        const body = new URLSearchParams({csrf: csrf, stage: stage});
+        const resp = await fetch(btn.dataset.url, {method: 'POST', body: body, headers: {'X-CSRF-Token': csrf, 'Accept': 'application/json'}});
+        return resp.json().catch(() => ({ok: false, error: 'HTTP ' + resp.status}));
+      };
+      try {
+        // Bước 1: Pixel của Business Center (vài giây) — hiện ngay.
+        msg.textContent = 'Đang đọc Pixel của Business Center…';
+        const first = await call('bc');
+        if (!first.ok) { msg.textContent = 'Không tải được Pixel: ' + (first.error || ''); return; }
+        apply(first);
+        const errs = [].concat(first.errors || []);
+        msg.textContent = 'Business Center: ' + first.bc_pixels + ' Pixel. Đang đọc thêm Pixel của TKQC đang hoạt động / đã chọn…';
+        // Bước 2: Pixel riêng của TKQC (đã chọn, hoặc TKQC đang hoạt động), song song.
+        const data = await call('accounts');
+        if (!data.ok) { msg.textContent = 'Business Center: ' + first.bc_pixels + ' Pixel. Đọc Pixel TKQC lỗi: ' + (data.error || ''); return; }
+        apply(data);
+        errs.push.apply(errs, data.errors || []);
+        let text = 'Có ' + (data.pixels || []).length + ' Pixel (Business Center: ' + first.bc_pixels + '; đọc ' + data.accounts_read + '/' + data.accounts_total + (data.scope === 'selected' ? ' TKQC đã chọn' : ' TKQC đang hoạt động') + ').';
+        if (!(data.pixels || []).length) text += ' TikTok không trả Pixel nào cho tài khoản này.';
+        if (errs.length) text += ' Lỗi: ' + errs.join(' | ');
         msg.textContent = text;
       } catch (e) {
         msg.textContent = 'Không tải được Pixel: ' + e;

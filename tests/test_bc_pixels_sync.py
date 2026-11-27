@@ -120,3 +120,25 @@ def test_reload_reports_tiktok_errors(app, client, monkeypatch):
     data = client.post("/api/pixels/reload", data={"csrf": _csrf(client)}).get_json()
     assert data["ok"] and data["accounts_failed"] == data["accounts_total"]
     assert any("No permission" in e for e in data["errors"])
+
+
+def test_reload_stage_bc_is_fast_and_stage_accounts_reads_only_active(app, client, monkeypatch):
+    _allow(monkeypatch)
+    store = app.extensions["adflow"]["store"]
+    with mock_tiktok._lock:
+        mock_tiktok.STATE["pixels"].append(
+            {"pixel_id": BC_ONLY, "pixel_code": "BCONLY", "pixel_name": "Pixel BC chưa chia sẻ", "bc_id": BC, "advertiser_id": "", "events": []}
+        )
+    calls = []
+    real = app_module.TikTokAPI.pixel_list
+
+    def spy(self, adv, pixel_id=""):
+        calls.append(adv)
+        return real(self, adv, pixel_id)
+
+    monkeypatch.setattr(app_module.TikTokAPI, "pixel_list", spy)
+    first = client.post("/api/pixels/reload", data={"csrf": _csrf(client), "stage": "bc"}).get_json()
+    assert first["ok"] and calls == [] and BC_ONLY in {p["pixel_id"] for p in first["pixels"]}
+    second = client.post("/api/pixels/reload", data={"csrf": _csrf(client), "stage": "accounts"}).get_json()
+    active = [row["advertiser_id"] for row in store.list_accounts() if row.get("status") == "STATUS_ENABLE"]
+    assert second["scope"] == "active" and sorted(calls) == sorted(active)
