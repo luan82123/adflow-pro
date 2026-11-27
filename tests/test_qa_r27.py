@@ -225,12 +225,14 @@ def test_event_dropdown_has_vietnamese_labels(client):
     assert "Bấm nút" in page
     assert "Đăng ký trên web" in page
     assert "Tư vấn" in page
-    assert "Sự kiện khác" in page
+    # Sự kiện chưa có nhãn VN: hiện tên đọc được từ mã (bỏ ON_WEB_), không gộp chung «Sự kiện khác».
+    assert "Sự kiện khác" not in page
+    assert "replace(/^ON_WEB_/" in page
     prepare = client.get("/bulk/prepare")
     if prepare.status_code == 200:
         body = prepare.get_data(as_text=True)
         assert "Bấm nút" in body
-        assert "Sự kiện khác" in body
+        assert "Sự kiện khác" not in body
 
 
 def test_owns_failure_is_unconfirmed_not_failed(app, client, monkeypatch):

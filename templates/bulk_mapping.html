@@ -82,7 +82,7 @@
 {% block scripts %}
 <script>
 const EVENT_LABELS = {COMPLETE_PAYMENT: 'Hoàn tất thanh toán', ADD_TO_CART: 'Thêm vào giỏ', FORM: 'Gửi form', SUBMIT_FORM: 'Gửi form', INITIATE_CHECKOUT: 'Bắt đầu thanh toán', PAGE_VIEW: 'Xem trang', CONTACT: 'Liên hệ', SHOPPING: 'Mua sắm', ON_WEB_ORDER: 'Đặt hàng', ON_WEB_DETAIL: 'Xem nội dung', VIEW_CONTENT: 'Xem nội dung', BUTTON: 'Bấm nút', ON_WEB_REGISTER: 'Đăng ký trên web', CONSULT: 'Tư vấn', ON_WEB_SUBSCRIBE: 'Đăng ký nhận tin', DOWNLOAD_START: 'Bắt đầu tải', ADD_BILLING: 'Thêm thanh toán', SEARCH: 'Tìm kiếm', ON_WEB_SEARCH: 'Tìm kiếm trên web'};
-const eventLabel = k => EVENT_LABELS[k] ? `${EVENT_LABELS[k]} (${k})` : `Sự kiện khác (${k})`;
+const eventLabel = k => EVENT_LABELS[k] ? `${EVENT_LABELS[k]} (${k})` : `${String(k || '').replace(/^ON_WEB_/, '').replace(/_/g, ' ').toLowerCase().replace(/^./, c => c.toUpperCase())} (${k})`;
 function escapeText(value) {
   return String(value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 }
