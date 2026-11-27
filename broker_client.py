@@ -271,6 +271,83 @@ def broker_activate(base: str, key: str, installation_id: str, email: str = "", 
     raise BrokerError(f"Kích hoạt chưa thành công (HTTP {status}, {detail}). Gửi dòng này cho người bán.", code or "activate")
 
 
+ACCOUNT_ERRORS = {
+    "bad_credentials": "Email hoặc mật khẩu tài khoản AdFlow không đúng.",
+    "no_plan": "Tài khoản chưa có gói. Liên hệ người bán để kích hoạt gói.",
+    "expired": "Gói của tài khoản đã hết hạn. Liên hệ người bán để gia hạn.",
+    "disabled": "Tài khoản AdFlow đang bị khoá. Liên hệ người bán.",
+    "device_limit": "Tài khoản đã dùng đủ số máy. Vào trang tài khoản AdFlow, gỡ máy cũ rồi đăng nhập lại.",
+    "device_removed": "Máy này đã bị gỡ khỏi tài khoản AdFlow. Đăng nhập lại tài khoản.",
+    "rate_limited": "Thử quá nhiều lần. Đợi một phút rồi thử lại.",
+    "not_configured": "Máy chủ tài khoản AdFlow chưa sẵn sàng. Liên hệ người bán.",
+    "bad_request": "Yêu cầu không hợp lệ. Cập nhật AdFlow lên bản mới nhất.",
+}
+
+
+def _post_json(url: str, body: dict, timeout: float) -> tuple[int, dict]:
+    data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={"Content-Type": "application/json", "Accept": "application/json", "User-Agent": _user_agent()},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw, status = resp.read(), resp.status
+    except urllib.error.HTTPError as exc:
+        raw, status = exc.read(), exc.code
+    except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
+        raise BrokerError("Không kết nối được máy chủ AdFlow. Kiểm tra mạng rồi thử lại.", "network") from exc
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise BrokerError(f"Máy chủ AdFlow trả về dữ liệu không đọc được (HTTP {status}).") from exc
+    if not isinstance(payload, dict):
+        raise BrokerError(f"Máy chủ AdFlow trả về dữ liệu không đọc được (HTTP {status}).")
+    return status, payload
+
+
+def _account_result(status: int, payload: dict) -> dict:
+    if payload.get("ok") and str(payload.get("license") or "").startswith("adflow1."):
+        return payload
+    code = str(payload.get("error") or "")
+    message = ACCOUNT_ERRORS.get(code)
+    if message:
+        contact = str(payload.get("contact") or "").strip()[:200]
+        if contact and code in ("no_plan", "expired", "disabled"):
+            message = message.replace("Liên hệ người bán", f"Liên hệ người bán ({contact})", 1)
+        raise BrokerError(message, code)
+    detail = re.sub(r"[^\w .:-]", "", code)[:60] or "không rõ"
+    raise BrokerError(f"Đăng nhập tài khoản chưa thành công (HTTP {status}, {detail}).", code or "account")
+
+
+def account_login(base: str, email: str, password: str, installation_id: str, device_label: str = "", timeout: float = START_TIMEOUT) -> dict:
+    """Đăng nhập tài khoản AdFlow online. Trả {license, refresh, tier, exp, plan_exp, email} hoặc BrokerError."""
+    status, payload = _post_json(
+        base.rstrip("/") + "/account/app-login",
+        {
+            "email": normalize_email(email),
+            "password": str(password or "")[:200],
+            "installation_id": installation_id,
+            "device_label": str(device_label or "")[:80],
+        },
+        timeout,
+    )
+    result = _account_result(status, payload)
+    if not str(result.get("refresh") or ""):
+        raise BrokerError("Máy chủ AdFlow không trả mã làm mới. Liên hệ người bán.", "account")
+    return result
+
+
+def account_refresh(base: str, installation_id: str, refresh: str, timeout: float = START_TIMEOUT) -> dict:
+    """Lấy license mới cho máy đã đăng nhập (gia hạn/đổi gói trên web có hiệu lực mà không cần nhập lại)."""
+    status, payload = _post_json(
+        base.rstrip("/") + "/account/app-refresh", {"installation_id": installation_id, "refresh": refresh}, timeout
+    )
+    return _account_result(status, payload)
+
+
 def broker_revoke(base: str, body: dict, timeout: float = START_TIMEOUT) -> dict[str, Any]:
     payload = _read_json(base.rstrip("/") + "/token/revoke", body, timeout)
     if not payload.get("ok"):

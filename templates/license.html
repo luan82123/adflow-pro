@@ -46,7 +46,12 @@
 {% endif %}
 <div class="grid lg:grid-cols-3 gap-4 mb-6">
   <div class="lg:col-span-2 af-card">
-    <div class="af-card-title">Kích hoạt license key</div>
+    <div class="af-card-title">Tài khoản AdFlow</div>
+    {% set account_next = '' %}{% set account_action = url_for('license_activate') if can_activate else '#' %}
+    {% include "_account_login.html" %}
+    <details class="mt-4" {% if license_error is defined and license_error and not adflow_account.email %}open{% endif %}>
+    <summary class="text-sm font-medium cursor-pointer">Có key bán sẵn (ADFLOW-…)? Nhập key</summary>
+    <div class="mt-3">
     <form method="post" action="{{ url_for('license_activate') if can_activate else '#' }}" class="flex gap-2">
 <input type="hidden" name="csrf" value="{{ csrf }}">
       <label class="af-sr-only" for="license-key">License key</label>
@@ -59,6 +64,7 @@
     <p class="af-hint mt-2" id="license-key-hint">Nhập key ADFLOW-AB12-CD34-EF56 kèm email của bạn (cần mạng), hoặc dán license adflow1. Email dùng để người bán hỗ trợ gia hạn, chuyển máy. Key gắn với máy này{% if lic.machine_id %} (<code>{{ lic.machine_id }}</code>){% endif %}. Liên hệ người bán để đổi máy.</p>
 {{ onb.support_line('license-support', 'af-hint') }}
     {% if not can_activate %}<p class="af-hint text-amber-600">Chưa có endpoint <code>license_activate</code> — nút kích hoạt đang tắt.</p>{% endif %}
+    </div></details>
   </div>
   <div class="af-card">
     <div class="af-card-title">Trạng thái</div>

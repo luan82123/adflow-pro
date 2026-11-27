@@ -63,6 +63,8 @@ from broker_client import (
     ACTIVATE_ERRORS,
     START_TIMEOUT,
     BrokerError,
+    account_login,
+    account_refresh,
     broker_activate,
     broker_revoke,
     broker_start,
@@ -380,7 +382,18 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
     @app.context_processor
     def inject():
         lic = getattr(g, "license", None)
+        site = broker_url()
+        plan_exp = int(store.get_setting("account_plan_exp") or 0)
+        adflow_account = {
+            "email": store.get_setting("account_email") or "",
+            "tier": store.get_setting("account_tier") or "",
+            "plan_exp": time.strftime("%d/%m/%Y", time.localtime(plan_exp)) if plan_exp else "",
+            "error": store.get_setting("account_error") or "",
+            "signup_url": f"{site.rstrip('/')}/dang-ky" if site else "",
+            "account_url": f"{site.rstrip('/')}/tai-khoan" if site else "",
+        }
         return {
+            "adflow_account": adflow_account,
             "csrf": session.get("csrf", ""),
             "mode": config.mode,
             "app_mode": {"mock": "MOCK", "sandbox": "Sandbox", "live": "Live"}.get(config.mode, "MOCK"),
@@ -3447,12 +3460,105 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             seller=[],
         ), 400
 
+    def _remember_account(result: dict) -> None:
+        if result.get("refresh"):
+            store.set_secret_setting("account_refresh", str(result["refresh"]))
+        store.set_setting("account_email", str(result.get("email") or ""))
+        store.set_setting("account_tier", str(result.get("tier") or ""))
+        store.set_setting("account_plan_exp", str(int(result.get("plan_exp") or 0)))
+        store.set_setting("account_last_refresh", str(int(time.time())))
+        store.set_setting("account_error", "")
+
+    def account_refresh_once(force: bool = False) -> str:
+        """Làm mới license từ tài khoản online. Trả '' nếu ổn/không cần, hoặc câu lỗi tiếng Việt."""
+        refresh = store.get_secret_setting("account_refresh") if store.get_setting("account_email") else ""
+        base = broker_url()
+        if not refresh or not base:
+            return ""
+        last = int(store.get_setting("account_last_refresh") or 0)
+        lic_exp = int(getattr(license_state(), "exp", 0) or 0)
+        due = force or time.time() - last > 20 * 3600 or (lic_exp and lic_exp - time.time() < 3 * 86400)
+        if not due:
+            return ""
+        try:
+            result = account_refresh(base, store.installation_id(), refresh, timeout=START_TIMEOUT)
+        except BrokerError as exc:
+            if exc.code in ("network", "rate_limited", "not_configured"):
+                return str(exc)
+            store.set_setting("account_error", str(exc))
+            return str(exc)
+        checked = _verify_license(
+            result["license"], public_key, mode=config.mode, installation_id=store.installation_id(), require_installation_id=config.mode != "mock"
+        )
+        if not checked.valid:
+            return checked.reason
+        store.save_license(result["license"])
+        _remember_account(result)
+        return ""
+
+    app.extensions["adflow"]["account_refresh_once"] = account_refresh_once
+
+    def _account_login_form(target: str):
+        email = normalize_email(request.form.get("account_email") or "")
+        password = request.form.get("account_password") or ""
+        if not email or not password:
+            message = "Nhập email và mật khẩu tài khoản AdFlow."
+            session["license_error"] = message
+            flash(message)
+            return redirect(target)
+        base = broker_url()
+        if not base:
+            flash("Bản này chưa nối máy chủ tài khoản AdFlow.")
+            return redirect(target)
+        import socket as _socket
+
+        label = f"{'Mac' if sys.platform == 'darwin' else 'Windows' if sys.platform == 'win32' else 'Máy tính'} · {_socket.gethostname()[:40]}"
+        try:
+            result = account_login(base, email, password, store.installation_id(), label)
+        except BrokerError as exc:
+            session["license_error"] = str(exc)
+            flash(str(exc))
+            return redirect(target)
+        checked = _verify_license(
+            result["license"], public_key, mode=config.mode, installation_id=store.installation_id(), require_installation_id=config.mode != "mock"
+        )
+        if not checked.valid:
+            session["license_error"] = checked.reason
+            flash(checked.reason)
+            return redirect(target)
+        session.pop("license_error", None)
+        store.save_license(result["license"])
+        _remember_account(result)
+        store.audit("license", f"account {checked.tier}", _actor(), request.remote_addr or "")
+        flash(f"Đã đăng nhập tài khoản {email} · gói {checked.tier}.")
+        return redirect(target)
+
+    @app.post("/license/account-refresh")
+    def license_account_refresh():
+        if not g.user or g.user.get("role") != "admin":
+            abort(403)
+        problem = account_refresh_once(force=True)
+        flash(problem or "Đã cập nhật gói từ tài khoản AdFlow.")
+        return redirect(url_for("license_page"))
+
+    @app.post("/license/account-logout")
+    def license_account_logout():
+        if not g.user or g.user.get("role") != "admin":
+            abort(403)
+        store.set_secret_setting("account_refresh", "")
+        for key in ("account_email", "account_tier", "account_plan_exp", "account_error"):
+            store.set_setting(key, "")
+        flash("Đã đăng xuất tài khoản AdFlow trên máy này. License hiện tại dùng tới hết hạn.")
+        return redirect(url_for("license_page"))
+
     def _activate_license():
         if not g.user or g.user.get("role") != "admin":
             abort(403)
         token = (request.form.get("license_key") or "").strip()
         nxt = request.form.get("next") or ""
         target = url_for("onboarding", step="license") if nxt == "onboarding" else url_for("license_page")
+        if request.form.get("account_email") is not None and not token:
+            return _account_login_form(target)
         if is_short_key(token):
             # Key bán sẵn ADFLOW-XXXX-XXXX-XXXX: máy chủ gắn key với máy này (kèm email khách) rồi trả license adflow1.
             email = normalize_email(request.form.get("email") or "")
@@ -5982,6 +6088,21 @@ def _start_scheduler(app: Flask) -> None:
     if _scheduler_started:
         return
     _scheduler_started = True
+
+    def account_loop() -> None:
+        # Tài khoản online: license ngắn hạn, làm mới lúc mở app rồi mỗi giờ kiểm một lần (gọi mạng tối đa ~1 lần/ngày).
+        time.sleep(5)
+        while True:
+            try:
+                refresher = app.extensions["adflow"].get("account_refresh_once")
+                if refresher:
+                    with app.test_request_context():
+                        refresher()
+            except Exception:
+                logging.getLogger("adflow").exception("account refresh")
+            time.sleep(3600)
+
+    threading.Thread(target=account_loop, name="adflow-account", daemon=True).start()
 
     def loop() -> None:
         while True:

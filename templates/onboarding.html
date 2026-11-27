@@ -145,8 +145,15 @@
       {% endif %}
     {% endif %}
 
-    <details class="af-onb-details mt-4" {% if not lic_ok %}open{% endif %}>
-      <summary>{{ 'Nhập license khác' if lic_ok else 'Nhập license' }}</summary>
+    {% if not lic_ok or adflow_account.email %}
+    <div class="af-card mt-4">
+      <div class="af-card-title">Đăng nhập tài khoản AdFlow</div>
+      {% set account_next = 'onboarding' %}{% set account_action = url_for('license_activate') if ui.has_ep('license_activate') else url_for('license_page') %}
+      {% include "_account_login.html" %}
+    </div>
+    {% endif %}
+    <details class="af-onb-details mt-4">
+      <summary>{{ 'Nhập license khác' if lic_ok else 'Có key bán sẵn (ADFLOW-…)? Nhập key' }}</summary>
       <form method="post" action="{{ url_for('license_activate') if ui.has_ep('license_activate') else url_for('license_page') }}" class="mt-3" autocomplete="off" novalidate data-onb-license-form>
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="next" value="onboarding">
