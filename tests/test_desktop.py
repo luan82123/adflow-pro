@@ -213,3 +213,87 @@ def test_frozen_mac_keeps_data_in_application_support(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "executable", str(tmp_path / "AdFlow Pro.app" / "Contents" / "MacOS" / "AdFlowPro"))
     monkeypatch.setattr(appconfig.Path, "home", lambda: tmp_path)
     assert appconfig.resolve_data_dir() == tmp_path / "Library" / "Application Support" / "AdFlowPro" / "data"
+
+
+def test_splash_html_loading_and_error_escape():
+    loading = desktop.splash_html()
+    assert "Đang khởi động" in loading and "__BODY__" not in loading
+    err = desktop.splash_html("Cổng 8765 <bận>")
+    assert "&lt;bận&gt;" in err and "Đang khởi động AdFlow" not in err
+
+
+def test_run_with_splash_switches_to_app(monkeypatch, tmp_path):
+    """Cửa sổ hiện ngay với màn chờ, nạp xong mới chuyển sang giao diện chính."""
+
+    class FakeEvents:
+        def __init__(self):
+            self.closing = _Hook()
+
+    class _Hook(list):
+        def __iadd__(self, fn):
+            self.append(fn)
+            return self
+
+    class FakeWindow:
+        def __init__(self):
+            self.events = FakeEvents()
+            self.loaded = []
+
+        def load_url(self, url):
+            self.loaded.append(("url", url))
+
+        def load_html(self, html):
+            self.loaded.append(("html", html))
+
+    win = FakeWindow()
+    created = {}
+
+    def fake_make(url=None, html=None):
+        created.update(url=url, html=html)
+        return win
+
+    class FakeServer:
+        stopped = False
+
+        def stop(self):
+            FakeServer.stopped = True
+
+    class Cfg:
+        public_base = "http://127.0.0.1:8765"
+
+    class App:
+        extensions = {"adflow": {"store": object()}}
+
+    monkeypatch.setattr(desktop, "_make_window", fake_make)
+    monkeypatch.setattr(desktop, "boot_backend", lambda argv, lp: (App(), Cfg(), FakeServer()))
+    monkeypatch.setattr(desktop, "_start_webview", lambda data_dir, func=None: func())
+    desktop.run_with_splash([], tmp_path, tmp_path / "x.log")
+    assert created["url"] is None and "Đang khởi động" in created["html"]
+    assert win.loaded == [("url", "http://127.0.0.1:8765/")]
+    assert FakeServer.stopped
+    assert win.events.closing[0]() in (True, False)
+
+
+def test_run_with_splash_shows_boot_error(monkeypatch, tmp_path):
+    loaded = []
+
+    class W:
+        class events:
+            closing = []
+
+        def load_html(self, html):
+            loaded.append(html)
+
+        def load_url(self, url):
+            raise AssertionError("không được mở app khi lỗi")
+
+    W.events.closing = type("H", (list,), {"__iadd__": lambda self, f: (self.append(f), self)[1]})()
+
+    def boom(argv, lp):
+        raise desktop.BootError("Cổng 8765 đang bị chương trình khác dùng.")
+
+    monkeypatch.setattr(desktop, "_make_window", lambda url=None, html=None: W())
+    monkeypatch.setattr(desktop, "boot_backend", boom)
+    monkeypatch.setattr(desktop, "_start_webview", lambda data_dir, func=None: func())
+    desktop.run_with_splash([], tmp_path, tmp_path / "x.log")
+    assert loaded and "Cổng 8765" in loaded[0]

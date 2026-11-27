@@ -218,25 +218,133 @@ def webview2_ready() -> bool:
         return False
 
 
-def run_window(url: str, data_dir: Path, store) -> None:
+SPLASH_HTML = """<!doctype html><html lang="vi"><head><meta charset="utf-8"><style>
+html,body{height:100%;margin:0;font:15px/1.5 "Segoe UI",system-ui,-apple-system,sans-serif;background:#F3F4F6;color:#161823}
+.box{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px}
+.logo{font-size:30px;font-weight:700}.logo span{color:#FE2C55}
+.spin{width:34px;height:34px;border:3px solid #E5E7EB;border-top-color:#FE2C55;border-radius:50%;animation:s .8s linear infinite}
+@keyframes s{to{transform:rotate(360deg)}}.muted{color:#6B7280;font-size:13px;max-width:440px;text-align:center}
+.err{color:#B91C1C;max-width:520px;text-align:center;white-space:pre-line}</style></head><body><div class="box">
+<div class="logo">Ad<span>Flow</span> Pro</div>__BODY__</div></body></html>"""
+
+LOADING_BODY = (
+    '<div class="spin" role="status" aria-label="Đang khởi động"></div><div>Đang khởi động AdFlow Pro…</div>'
+    '<div class="muted">Lần đầu mở sau khi bật máy có thể mất 30–60 giây. Không cần bấm mở lại.</div>'
+)
+
+
+def splash_html(error: str = "") -> str:
+    import html as _html
+
+    if error:
+        body = (
+            f'<div class="err" role="alert">{_html.escape(error)}</div>'
+            '<div class="muted">Đóng cửa sổ này rồi mở lại AdFlow Pro.</div>'
+        )
+    else:
+        body = LOADING_BODY
+    return SPLASH_HTML.replace("__BODY__", body)
+
+
+class BootError(Exception):
+    pass
+
+
+def _make_window(url: str | None = None, html: str | None = None):
     import webview
 
     webview.settings["ALLOW_DOWNLOADS"] = True
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
-    window = webview.create_window(
+    return webview.create_window(
         APP_TITLE,
-        url,
+        url=url,
+        html=html,
         js_api=DesktopApi(),
         width=1440,
         height=900,
         min_size=(1024, 680),
         text_select=True,
     )
-    window.events.closing += closing_guard(store)
+
+
+def _start_webview(data_dir: Path, func=None) -> None:
+    import webview
+
     storage = data_dir / "webview"
     storage.mkdir(parents=True, exist_ok=True)
     gui = "edgechromium" if _windows() else None  # macOS: WebKit (Safari) có sẵn trong máy
-    webview.start(gui=gui, private_mode=False, storage_path=str(storage), debug=False)
+    kwargs = dict(gui=gui, private_mode=False, storage_path=str(storage), debug=False)
+    if func is None:
+        webview.start(**kwargs)
+    else:
+        webview.start(func, **kwargs)
+
+
+def run_window(url: str, data_dir: Path, store) -> None:
+    window = _make_window(url=url)
+    window.events.closing += closing_guard(store)
+    _start_webview(data_dir)
+
+
+def boot_backend(argv, log_path: Path):
+    """Nạp app + mở cổng. Trả (app, config, server) hoặc ném BootError kèm câu báo tiếng Việt."""
+    started = time.time()
+    fail = f"AdFlow không khởi động được.\n\nChi tiết lỗi trong:\n{log_path}"
+    try:
+        from app import prepare_server
+
+        app, config = prepare_server(argv)
+    except SystemExit as exc:
+        raise BootError(fail) from exc
+    except Exception as exc:
+        log.exception("prepare_server")
+        raise BootError(fail) from exc
+    log.info("nạp app xong sau %.1fs", time.time() - started)
+    try:
+        server = ServerThread(app, config.host, config.port)
+    except OSError as exc:
+        log.exception("bind port")
+        old = "cửa sổ màu đen" if _windows() else "cửa sổ Terminal"
+        raise BootError(
+            f"Cổng {config.port} đang bị chương trình khác dùng.\n\n"
+            f"Thường là AdFlow bản cũ ({old}) vẫn còn mở. Hãy đóng nó rồi mở lại AdFlow Pro."
+        ) from exc
+    server.start()
+    if not wait_healthy(config.port):
+        log.error("healthz không phản hồi")
+    log.info("máy chủ sẵn sàng sau %.1fs", time.time() - started)
+    return app, config, server
+
+
+def run_with_splash(argv, data_dir: Path, log_path: Path) -> None:
+    """Hiện cửa sổ «Đang khởi động…» ngay, nạp app ở luồng nền rồi chuyển sang giao diện chính.
+
+    Lỗi thật 28/11: máy vừa bật, nạp app mất ~40 giây mà không có cửa sổ nào → người dùng tưởng app hỏng.
+    """
+    state: dict = {}
+    window = _make_window(html=splash_html())
+
+    def on_closing():
+        store = state.get("store")
+        return closing_guard(store)() if store is not None else True
+
+    window.events.closing += on_closing
+
+    def boot():
+        try:
+            app, config, server = boot_backend(argv, log_path)
+        except BootError as exc:
+            window.load_html(splash_html(str(exc)))
+            return
+        state.update(server=server, store=app.extensions["adflow"]["store"])
+        window.load_url(f"{config.public_base}/")
+
+    try:
+        _start_webview(data_dir, boot)
+    finally:
+        server = state.get("server")
+        if server is not None:
+            server.stop()
 
 
 def run_browser_fallback(url: str) -> None:
@@ -263,61 +371,50 @@ def main(argv: list[str] | None = None) -> int:
             message_box("AdFlow Pro đang mở hoặc đang khởi động. Chờ vài giây rồi xem trên thanh tác vụ.")
         return 0
 
-    try:
-        from app import prepare_server
-
-        app, config = prepare_server(argv)
-    except SystemExit as exc:
-        if exc.code:
-            message_box(f"AdFlow không khởi động được.\n\nChi tiết lỗi trong:\n{log_path}", error=True)
-        return int(exc.code or 0) if isinstance(exc.code, int) else 1
-    except Exception:
-        log.exception("prepare_server")
-        message_box(f"AdFlow không khởi động được.\n\nChi tiết lỗi trong:\n{log_path}", error=True)
-        return 1
-
     if os.environ.get("ADFLOW_SMOKE_TEST") == "1":
         # Kiểm tra gói build (CI): nạp đủ app + thư viện cửa sổ rồi thoát, không mở cổng/cửa sổ.
         import importlib
 
-        import webview  # noqa: F401
+        try:
+            from app import prepare_server
 
-        if _mac():
-            importlib.import_module("webview.platforms.cocoa")
-        elif _windows():
-            importlib.import_module("webview.platforms.winforms")
+            prepare_server(argv)
+            import webview  # noqa: F401
+
+            if _mac():
+                importlib.import_module("webview.platforms.cocoa")
+            elif _windows():
+                importlib.import_module("webview.platforms.winforms")
+        except BaseException:
+            log.exception("smoke")
+            return 1
         log.info("SMOKE OK %s", sys.platform)
         return 0
 
     try:
-        server = ServerThread(app, config.host, config.port)
-    except OSError:
-        log.exception("bind port")
-        old = "cửa sổ màu đen" if _windows() else "cửa sổ Terminal"
-        message_box(
-            f"Cổng {config.port} đang bị chương trình khác dùng.\n\n"
-            f"Thường là AdFlow bản cũ ({old}) vẫn còn mở. Hãy đóng nó rồi mở lại AdFlow Pro.",
-            error=True,
-        )
-        return 1
-    server.start()
-    if not wait_healthy(config.port):
-        log.error("healthz không phản hồi")
-
-    url = f"{config.public_base}/"
-    store = app.extensions["adflow"]["store"]
-    try:
         if webview2_ready():
-            run_window(url, data_dir, store)
+            run_with_splash(argv, data_dir, log_path)
         else:
-            run_browser_fallback(url)
+            _run_in_browser(argv, log_path)
     except Exception:
         log.exception("webview")
-        run_browser_fallback(url)
+        message_box(f"AdFlow gặp lỗi khi mở cửa sổ.\n\nChi tiết lỗi trong:\n{log_path}", error=True)
+        return 1
     finally:
-        server.stop()
         log.info("AdFlow desktop thoát")
     return 0
+
+
+def _run_in_browser(argv, log_path: Path) -> None:
+    try:
+        _app, config, server = boot_backend(argv, log_path)
+    except BootError as exc:
+        message_box(str(exc), error=True)
+        return
+    try:
+        run_browser_fallback(f"{config.public_base}/")
+    finally:
+        server.stop()
 
 
 if __name__ == "__main__":
