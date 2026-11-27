@@ -1,0 +1,3 @@
+TIKTOK_APP_SECRET=<set-locally>
+STATE_HMAC_KEY=<set-locally>
+BROKER_SIGNING_KEY=<set-locally>

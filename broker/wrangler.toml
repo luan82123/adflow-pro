@@ -1,0 +1,62 @@
+# Account workers.dev subdomain is adflowpro (account setting, not a binding).
+# Public URL: https://adflow-broker.adflowpro.workers.dev
+name = "adflow-broker"
+main = "src/index.ts"
+# workerd shipped with wrangler 4.50 accepts dates through 2026-03-10. Ed25519 has been in since 2023.
+compatibility_date = "2026-03-10"
+compatibility_flags = []
+
+# Public vars only. Secrets are never written here.
+[vars]
+TIKTOK_APP_ID = "0000000000000000000"
+TIKTOK_AUTH_BASE = "https://business-api.tiktok.com/portal/auth"
+TIKTOK_API_BASE = "https://business-api.tiktok.com/open_api/v1.3"
+TIKTOK_REDIRECT_URI = "https://adflow-broker.adflowpro.workers.dev/oauth/callback"
+LICENSE_PUBLIC_KEY = """-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAYyYFd8PkAvulHFbfi69mF5pCewVHdAKTRy2HrsUy/0E=
+-----END PUBLIC KEY-----"""
+REVOKED_LICENSES = "[]"
+PORT_MIN = "1024"
+PORT_MAX = "65535"
+
+# Rate Limiting binding. Docs: https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/
+# period chỉ được 10 hoặc 60. Giới hạn là xấp xỉ và theo từng location.
+[[ratelimits]]
+name = "RL_START"
+namespace_id = "1001"
+
+  [ratelimits.simple]
+  limit = 10
+  period = 60
+
+[[ratelimits]]
+name = "RL_CALLBACK"
+namespace_id = "1002"
+
+  [ratelimits.simple]
+  limit = 20
+  period = 60
+
+[[ratelimits]]
+name = "RL_REVOKE"
+namespace_id = "1003"
+
+  [ratelimits.simple]
+  limit = 5
+  period = 60
+
+[[ratelimits]]
+name = "RL_IP_START"
+namespace_id = "1004"
+
+  [ratelimits.simple]
+  limit = 20
+  period = 60
+
+[[ratelimits]]
+name = "RL_IP_REVOKE"
+namespace_id = "1005"
+
+  [ratelimits.simple]
+  limit = 5
+  period = 60

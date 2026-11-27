@@ -1,0 +1,27 @@
+{
+  "broker_pkcs8_b64": "MC4CAQAwBQYDK2VwBCIEIBERERERERERERERERERERERERERERERERERERERERER",
+  "broker_public_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc=\n-----END PUBLIC KEY-----\n",
+  "eph_pkcs8_b64": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiKhRANCAATWWpOXfKo9GwgYUv9Xp55GXxZgV3MEuurVBd06SFic81AYXolTct9iIeo6E3VX5HP922dV8FvVB8PFM/zpyRKF",
+  "exe_pkcs8_b64": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzOhRANCAARRp1gIM4mOobGDy9c1CkCZB4xu8cHhjpcM12gwNfJefQEQUicSsLWnz/CBaFSGmEqU5oMe2sRuc2D6nYNKeoGh",
+  "exe_pub_b64u": "BFGnWAgziY6hsYPL1zUKQJkHjG7xweGOlwzXaDA18l59ARBSJxKwtafP8IFoVIaYSpTmgx7axG5zYPqdg0p6gaE",
+  "iv_b64u": "QUFBQUFBQUFBQUFB",
+  "n": "RERERERERERERERERERERA",
+  "nonce_raw_hex": "44444444444444444444444444444444",
+  "note": "Test vector only. Seeds are public. Not a production key.",
+  "payload": {
+    "access_token": "vector-access-token",
+    "advertiser_ids": [
+      "7123456789"
+    ],
+    "iat": 1700000000,
+    "iid": "iid-vector-0001",
+    "nonce": "RERERERERERERERERERERA",
+    "scope": [
+      1,
+      4
+    ]
+  },
+  "plaintext": "{\"access_token\":\"vector-access-token\",\"advertiser_ids\":[\"7123456789\"],\"iat\":1700000000,\"iid\":\"iid-vector-0001\",\"nonce\":\"RERERERERERERERERERERA\",\"scope\":[1,4]}",
+  "r": "eyJjdCI6IkVBQ1owb1pETnJodE5TcXhSbFhqeGRtSHl0SnBTZ1BfYUZCYXI1S0ItVldIWnNScE5TREpaa2tTX05ya0RKcWtkQXhyVHlicFltOFZPT2t2NnNhM0ZmeEU2WTVoTEVsbjU4cGdsYTNUQ2R2YVlaeU9FU3VEMTZZeXdKSEkzc1gtTEV0a1I1d2NzbzE0OGlIMm9NU1lLdzJwTUowbVg4WXNRYUNrRjNIZDBpc1p6TXBLOEZmUVd5bjBVVWNUWHBZOFZlOUVaYXVSWmlITGo3SXlEMW1UOXo0UFNNQUtpaUREb1ZWbnBtVFAiLCJlcGsiOiJCTlphazVkOHFqMGJDQmhTXzFlbm5rWmZGbUJYY3dTNjZ0VUYzVHBJV0p6elVCaGVpVk55MzJJaDZqb1RkVmZrY18zYloxWHdXOVVIdzhVel9PbkpFb1UiLCJpdiI6IlFVRkJRVUZCUVVGQlFVRkIiLCJ2IjoxfQ",
+  "sig": "_ANzIOPsTq4c8DFfNcRFowyVuNiTGENU4PvTeafadZW0jWjNrp3npdsMyKEuW9WLA0ABVBKstETLDP9hEc-BBQ"
+}

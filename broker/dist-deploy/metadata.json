@@ -1,0 +1,95 @@
+{
+  "main_module": "worker.mjs",
+  "compatibility_date": "2026-03-10",
+  "compatibility_flags": [],
+  "keep_bindings": [
+    "secret_text"
+  ],
+  "bindings": [
+    {
+      "type": "plain_text",
+      "name": "TIKTOK_APP_ID",
+      "text": "0000000000000000000"
+    },
+    {
+      "type": "plain_text",
+      "name": "TIKTOK_AUTH_BASE",
+      "text": "https://business-api.tiktok.com/portal/auth"
+    },
+    {
+      "type": "plain_text",
+      "name": "TIKTOK_API_BASE",
+      "text": "https://business-api.tiktok.com/open_api/v1.3"
+    },
+    {
+      "type": "plain_text",
+      "name": "TIKTOK_REDIRECT_URI",
+      "text": "https://adflow-broker.adflowpro.workers.dev/oauth/callback"
+    },
+    {
+      "type": "plain_text",
+      "name": "LICENSE_PUBLIC_KEY",
+      "text": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAYyYFd8PkAvulHFbfi69mF5pCewVHdAKTRy2HrsUy/0E=\n-----END PUBLIC KEY-----"
+    },
+    {
+      "type": "plain_text",
+      "name": "REVOKED_LICENSES",
+      "text": "[]"
+    },
+    {
+      "type": "plain_text",
+      "name": "PORT_MIN",
+      "text": "1024"
+    },
+    {
+      "type": "plain_text",
+      "name": "PORT_MAX",
+      "text": "65535"
+    },
+    {
+      "type": "ratelimit",
+      "name": "RL_START",
+      "namespace_id": "1001",
+      "simple": {
+        "limit": 10,
+        "period": 60
+      }
+    },
+    {
+      "type": "ratelimit",
+      "name": "RL_CALLBACK",
+      "namespace_id": "1002",
+      "simple": {
+        "limit": 20,
+        "period": 60
+      }
+    },
+    {
+      "type": "ratelimit",
+      "name": "RL_REVOKE",
+      "namespace_id": "1003",
+      "simple": {
+        "limit": 5,
+        "period": 60
+      }
+    },
+    {
+      "type": "ratelimit",
+      "name": "RL_IP_START",
+      "namespace_id": "1004",
+      "simple": {
+        "limit": 20,
+        "period": 60
+      }
+    },
+    {
+      "type": "ratelimit",
+      "name": "RL_IP_REVOKE",
+      "namespace_id": "1005",
+      "simple": {
+        "limit": 5,
+        "period": 60
+      }
+    }
+  ]
+}
