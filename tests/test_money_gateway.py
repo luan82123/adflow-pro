@@ -48,6 +48,7 @@ ROUTE_ALLOW = {
     "template_edit": "lưu mẫu nội bộ",
     "share_pixel": "chia sẻ pixel, không đổi ngân sách",
     "pixels_reload": "đọc Pixel từ TikTok, không ghi gì lên TikTok",
+    "desktop_auth_url": "tạo link đăng nhập TikTok cho bản desktop, không ghi gì lên TikTok",
     "dry_run_api": "chỉ kiểm tra payload",
     "bulk_prepare": "chọn tài khoản cho lượt sau",
     "job_resolve": "gỡ cờ trùng, không tạo thêm",

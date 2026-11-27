@@ -1,0 +1,167 @@
+"""Bản desktop: cửa sổ WebView2 mở đăng nhập TikTok bằng trình duyệt máy, không console, một phiên."""
+
+from __future__ import annotations
+
+import json
+import socket
+import time
+from pathlib import Path
+
+import app as app_module
+import desktop
+from tests.test_broker_mode import _csrf, _ready
+
+
+def test_open_external_only_opens_plain_https(monkeypatch):
+    opened = []
+    monkeypatch.setattr(desktop.webbrowser, "open", lambda url: opened.append(url) or True)
+    api = desktop.DesktopApi()
+    assert api.open_external("https://business-api.tiktok.com/portal/auth?app_id=1&state=x") is True
+    for bad in (
+        "http://evil.test/",
+        "javascript:alert(1)",
+        "file:///C:/Windows/System32/calc.exe",
+        "https://a.test/\r\nx",
+        'https://a.test/"onload',
+        "https://" + "a" * 9000,
+        None,
+        123,
+    ):
+        assert api.open_external(bad) is False
+    assert opened == ["https://business-api.tiktok.com/portal/auth?app_id=1&state=x"]
+
+
+def test_api_object_exposes_only_open_external():
+    public = [name for name in dir(desktop.DesktopApi()) if not name.startswith("_")]
+    assert public == ["open_external"]
+
+
+class _Store:
+    def __init__(self, busy):
+        self.busy = busy
+
+    def launch_work_active(self):
+        if isinstance(self.busy, Exception):
+            raise self.busy
+        return self.busy
+
+
+def test_closing_asks_only_while_ads_are_being_written(monkeypatch):
+    asked = []
+    monkeypatch.setattr(desktop, "message_box", lambda text, **kw: asked.append(kw) or False)
+    assert desktop.closing_guard(_Store(False))() is True
+    assert asked == []
+    assert desktop.closing_guard(_Store(True))() is False
+    assert asked == [{"yes_no": True}]
+    # Lỗi đọc trạng thái không được khoá cửa sổ.
+    assert desktop.closing_guard(_Store(RuntimeError("db")))() is True
+
+
+def test_log_file_rotates_and_captures_stdout(tmp_path, monkeypatch):
+    import logging
+    import sys
+
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "adflow.log").write_bytes(b"x" * (desktop.LOG_MAX_BYTES + 1))
+    monkeypatch.setattr(sys, "stdout", sys.stdout)
+    monkeypatch.setattr(sys, "stderr", sys.stderr)
+    root_handlers = list(logging.getLogger().handlers)
+    try:
+        path = desktop.setup_logging(logs)
+        print("xin chào")
+        sys.stdout.flush()
+        assert (logs / "adflow.log.1").stat().st_size == desktop.LOG_MAX_BYTES + 1
+        assert "xin chào" in path.read_text(encoding="utf-8")
+    finally:
+        stream = sys.stdout
+        logging.getLogger().handlers[:] = root_handlers
+        stream.close()
+
+
+def test_server_thread_serves_healthz_and_stops(app):
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    server = desktop.ServerThread(app, "127.0.0.1", port)
+    server.start()
+    try:
+        assert desktop.wait_healthy(port, timeout=5)
+    finally:
+        server.stop()
+    server.join(timeout=5)
+    assert not server.is_alive()
+
+
+def test_second_server_on_same_port_fails_fast(app):
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(1)
+    port = sock.getsockname()[1]
+    try:
+        try:
+            desktop.ServerThread(app, "127.0.0.1", port)
+        except OSError:
+            pass
+        else:
+            raise AssertionError("cổng bận phải báo OSError để hiện hộp thoại")
+    finally:
+        sock.close()
+
+
+def test_every_page_loads_the_desktop_script(client):
+    page = client.get("/login").get_data(as_text=True)
+    assert "/static/js/af-desktop.js" in page
+    script = (Path(app_module.__file__).parent / "static" / "js" / "af-desktop.js").read_text(encoding="utf-8")
+    assert "/api/desktop/auth-url" in script and "open_external" in script
+
+
+def test_auth_url_requires_csrf(app, client, monkeypatch):
+    _ready(monkeypatch, client, app)
+    assert client.post("/api/desktop/auth-url", json={}).status_code == 400
+
+
+def test_byo_mode_stays_inside_the_window(app, client):
+    token = _csrf(client)
+    data = client.post("/api/desktop/auth-url", json={}, headers={"X-CSRF-Token": token}).get_json()
+    assert data["ok"] is False
+    assert data["navigate"] in ("/auth", "/login/tiktok")
+
+
+def test_broker_login_url_goes_to_the_system_browser_and_status_reports_finish(app, client, monkeypatch):
+    store, _iid, behavior, _signing = _ready(monkeypatch, client, app)
+    real_start = app_module.broker_start
+
+    def https_start(base, body, timeout):
+        real_start(base, body, timeout=timeout)
+        return "https://broker.example.test/authorize?s=abc"
+
+    monkeypatch.setattr(app_module, "broker_start", https_start)
+    token = _csrf(client)
+    before = client.get("/api/desktop/connect-status").get_json()
+    data = client.post("/api/desktop/auth-url", json={}, headers={"X-CSRF-Token": token}).get_json()
+    assert data == {"ok": True, "url": "https://broker.example.test/authorize?s=abc"}
+
+    # Trình duyệt ngoài không có cookie phiên AdFlow vẫn hoàn tất được.
+    from werkzeug.test import Client
+
+    outside = Client(app)
+    time.sleep(0.01)
+    token_r, signature, nonce = behavior["sealed"]
+    outside.get(f"/broker/finish?r={token_r}&sig={signature}&n={nonce}")
+    after = client.get("/api/desktop/connect-status").get_json()
+    assert after["state"] == "success"
+    assert after["at"] > before["at"]
+    assert after["account_count"] >= 1
+    assert "access_token" not in json.dumps(after)
+
+
+def test_broker_problem_navigates_with_message(app, client, monkeypatch):
+    _ready(monkeypatch, client, app)
+    monkeypatch.setattr(app_module, "broker_url", lambda: "")
+    token = _csrf(client)
+    data = client.post("/api/desktop/auth-url", json={}, headers={"X-CSRF-Token": token}).get_json()
+    assert data["ok"] is False
+    assert data["navigate"].startswith("/")
+

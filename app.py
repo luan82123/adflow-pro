@@ -3183,6 +3183,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
                     "request_id": connect.get("request_id") or "",
                     "retry_after": int(connect.get("retry_after") or 300),
                     "account_count": int(connect.get("account_count") or 0),
+                    "at": round(time.time(), 3),
                 },
                 ensure_ascii=False,
             ),
@@ -3276,6 +3277,41 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         session["oauth_state"] = state
         api = TikTokAPI(config.api_base)
         return redirect(api.auth_url(config.auth_base, app_id, config.redirect_uri, state))
+
+    @app.post("/api/desktop/auth-url")
+    @feature_required("oauth")
+    def desktop_auth_url():
+        """Bản desktop: lấy link đăng nhập TikTok để mở bằng trình duyệt của máy.
+
+        Trình duyệt ngoài không có phiên AdFlow, nhưng /broker/finish không cần phiên
+        (đối chiếu nonce đã lưu), nên chỉ bước tạo link phải chạy trong cửa sổ app.
+        Kết nối không qua AdFlow (BYO/sandbox) cần cookie phiên → ở lại trong cửa sổ.
+        """
+        if not _oauth_is_broker():
+            return jsonify({"ok": False, "navigate": url_for("auth_start")})
+        response = _auth_start_broker()
+        location = str(response.headers.get("Location") or "")
+        if location.startswith("https://"):
+            return jsonify({"ok": True, "url": location})
+        return jsonify({"ok": False, "navigate": location or url_for("settings")})
+
+    @app.get("/api/desktop/connect-status")
+    def desktop_connect_status():
+        """Kết quả kết nối gần nhất. Cửa sổ desktop so «at» để biết trình duyệt ngoài đã xong."""
+        try:
+            data = json.loads(store.get_setting("connect_result") or "{}")
+        except ValueError:
+            data = {}
+        response = jsonify(
+            {
+                "ok": True,
+                "state": str(data.get("state") or "idle"),
+                "at": float(data.get("at") or 0),
+                "account_count": int(data.get("account_count") or 0),
+            }
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     def _auth_start_broker():
         result = license_state()
@@ -6041,7 +6077,8 @@ def reset_admin_password(config, *, ask_email=input) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> None:
+def prepare_server(argv: list[str] | None = None):
+    """Đọc tham số, cấu hình và tạo app. Dùng chung cho bản console và bản desktop."""
     parser = argparse.ArgumentParser(description="AdFlow Pro")
     parser.add_argument("--mock", action="store_true", help="Chạy cùng máy chủ TikTok giả lập")
     parser.add_argument("--host", default=None)
@@ -6081,6 +6118,11 @@ def main(argv: list[str] | None = None) -> None:
     app = create_app(config, start_scheduler=True)
     if config.mode == "mock":
         seed_mock_connection(app)
+    return app, config
+
+
+def main(argv: list[str] | None = None) -> None:
+    app, config = prepare_server(argv)
     if release_build():
         import threading
         import webbrowser
