@@ -1244,6 +1244,123 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         store.audit("pixel_share", pixel_id, _actor(), request.remote_addr or "")
         return jsonify({"ok": True, "linked_advertiser_ids": pixel["linked_advertiser_ids"]})
 
+    @app.post("/api/pixels/reload")
+    @feature_required("wizard")
+    def pixels_reload():
+        """Đọc Pixel ngay từ TikTok cho ô Pixel của mẫu: Pixel cấp BC + /pixel/list/ của TKQC (song song).
+
+        Không phụ thuộc bước Làm mới (BC hàng trăm TKQC chạy cả chục phút và hay bị ngắt giữa chừng)
+        và trả lỗi thẳng về trang thay vì im lặng.
+        """
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        if _sandbox_notice():
+            return jsonify({"ok": False, "error": "Không hỗ trợ trên Sandbox."}), 400
+        try:
+            api = client()
+        except TikTokError as exc:
+            return jsonify({"ok": False, "error": redact(str(exc))}), 400
+        secret = store.read_token("live")
+        selected = [str(item) for item in (session.get("selected") or [])]
+        accounts = [row for row in store.list_accounts() if not selected or str(row["advertiser_id"]) in selected]
+        bc_ids = sorted({str(row["bc_id"]) for row in store.list_bcs() if row.get("bc_id")})
+        found: dict[str, dict] = {}
+        errors: list[str] = []
+        bc_found = 0
+        for bc_id in bc_ids:
+            try:
+                for item in _collect_bc_pixels(api, bc_id):
+                    found.setdefault(item["pixel_id"], item)
+                    bc_found += 1
+            except TikTokError as exc:
+                errors.append(f"BC {bc_id}: {_safe_detail(exc, secret)}")
+        deadline = time.time() + 150
+        read = 0
+        failed = 0
+
+        def one(adv: str) -> list[dict]:
+            data = api.pixel_list(adv)
+            rows = _response_rows(data, "pixels", "list", dicts=True)
+            out = []
+            for row in rows:
+                if isinstance(row, dict):
+                    item = dict(row)
+                    item["advertiser_id"] = adv
+                    out.append(item)
+            return out
+
+        acc_by_id = {str(row["advertiser_id"]): row for row in accounts}
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futures = {pool.submit(one, adv): adv for adv in acc_by_id}
+            for future in as_completed(futures):
+                adv = futures[future]
+                try:
+                    rows = future.result()
+                    read += 1
+                except TikTokError as exc:
+                    failed += 1
+                    if len(errors) < 5:
+                        errors.append(f"TKQC {adv}: {_safe_detail(exc, secret)}")
+                    rows = []
+                except Exception as exc:  # pragma: no cover - mạng chập chờn
+                    failed += 1
+                    if len(errors) < 5:
+                        errors.append(f"TKQC {adv}: {_safe_detail(exc, secret)}")
+                    rows = []
+                for item in rows:
+                    item["bc_id"] = str((acc_by_id.get(adv) or {}).get("bc_id") or "")
+                    prev = found.get(str(item.get("pixel_id") or ""))
+                    if prev is None:
+                        found[str(item.get("pixel_id") or "")] = item
+                    else:
+                        links = set(prev.get("linked_advertiser_ids") or [])
+                        if prev.get("advertiser_id"):
+                            links.add(str(prev["advertiser_id"]))
+                        links.add(adv)
+                        prev["linked_advertiser_ids"] = sorted(links)
+                if time.time() > deadline:
+                    for other in futures:
+                        other.cancel()
+                    errors.append(f"Hết thời gian: mới đọc {read}/{len(acc_by_id)} TKQC. Bấm lại để đọc tiếp.")
+                    break
+        # Gộp với Pixel đã lưu (không xoá Pixel cũ khi lần này đọc thiếu).
+        merged = {str(row["pixel_id"]): row for row in store.list_pixels()}
+        for pid, item in found.items():
+            if not pid:
+                continue
+            old = merged.get(pid)
+            if old:
+                links = set(old.get("linked_advertiser_ids") or []) | set(item.get("linked_advertiser_ids") or [])
+                if item.get("advertiser_id"):
+                    links.add(str(item["advertiser_id"]))
+                item = {**old, **{k: v for k, v in item.items() if v not in (None, "", [])}}
+                item["linked_advertiser_ids"] = sorted(links)
+            merged[pid] = item
+        store.replace_pixels(list(merged.values()))
+        pixels = store.list_pixels()
+        store.audit("pixels_reload", f"{len(found)} pixel, {read}/{len(acc_by_id)} TKQC, {len(errors)} lỗi", _actor(), request.remote_addr or "")
+        return jsonify(
+            {
+                "ok": True,
+                "found": len(found),
+                "bc_pixels": bc_found,
+                "accounts_read": read,
+                "accounts_total": len(acc_by_id),
+                "accounts_failed": failed,
+                "errors": errors,
+                "pixels": [
+                    {
+                        "pixel_id": str(item["pixel_id"]),
+                        "name": item.get("name") or item.get("pixel_name") or "",
+                        "events": [builder.event_code(ev) for ev in item.get("events") or []],
+                        "adv": str(item.get("advertiser_id") or (sorted(builder.pixel_links(item)) or [""])[0]),
+                        "linked": sorted(builder.pixel_links(item)),
+                    }
+                    for item in pixels
+                ],
+            }
+        )
+
     @app.post("/api/dry-run")
     @feature_required("wizard")
     def api_dry_run():

@@ -479,7 +479,10 @@
               <span class="text-xs text-gray-500" id="pixel-missing"></span>
             </div>
           </div>
-          {% if px_accounts and not px_bc %}<div class="af-hint">Trung tâm doanh nghiệp chưa có Pixel nào.</div>{% endif %}
+          <div class="flex flex-wrap items-center gap-2 mt-2">
+            <button type="button" class="af-btn af-btn-secondary af-btn-sm" id="pixel-reload" data-url="{{ url_for('pixels_reload') }}">↻ Tải Pixel từ TikTok</button>
+            <span class="af-hint" id="pixel-reload-msg">{% if px_accounts and not px_bc %}Chưa có Pixel nào trong dữ liệu đã lưu. Bấm "Tải Pixel từ TikTok" để đọc lại ngay.{% endif %}</span>
+          </div>
         </div>
 
         <div data-show-pixel-mode="per_account" id="pixel-per-account" class="mb-4">
@@ -874,6 +877,50 @@
   /* ---------- pixel data ---------- */
   let PX = {accounts: [], by_account: {}, bc_pixels: [], labels: {}};
   try { PX = JSON.parse(document.getElementById('pixel-data').textContent); } catch (e) {}
+  (function () {
+    const btn = document.getElementById('pixel-reload');
+    const msg = document.getElementById('pixel-reload-msg');
+    if (!btn) return;
+    btn.addEventListener('click', async function () {
+      const sel = document.getElementById('pixel-id');
+      const csrf = (form.querySelector('input[name=csrf]') || {}).value || '';
+      btn.disabled = true;
+      msg.textContent = 'Đang đọc Pixel từ TikTok… (TKQC nhiều có thể mất 1–2 phút)';
+      try {
+        const body = new URLSearchParams({csrf: csrf});
+        const resp = await fetch(btn.dataset.url, {method: 'POST', body: body, headers: {'X-CSRF-Token': csrf, 'Accept': 'application/json'}});
+        const data = await resp.json().catch(() => ({ok: false, error: 'HTTP ' + resp.status}));
+        if (!data.ok) { msg.textContent = 'Không tải được Pixel: ' + (data.error || 'HTTP ' + resp.status); return; }
+        PX.bc_pixels = data.pixels || [];
+        PX.by_account = PX.by_account || {};
+        PX.bc_pixels.forEach(function (p) {
+          (p.linked || []).forEach(function (adv) {
+            const list = PX.by_account[adv] = PX.by_account[adv] || [];
+            if (!list.some(x => String(x.pixel_id) === String(p.pixel_id))) list.push({pixel_id: p.pixel_id, name: p.name, events: p.events});
+          });
+        });
+        if (sel) {
+          const keep = sel.value;
+          sel.innerHTML = '<option value="">— Chọn Pixel —</option>';
+          PX.bc_pixels.forEach(function (p) {
+            const o = document.createElement('option');
+            o.value = p.pixel_id; o.title = 'ID ' + p.pixel_id; o.textContent = p.name || ('Pixel ' + p.pixel_id);
+            if (String(p.pixel_id) === String(keep)) o.selected = true;
+            sel.appendChild(o);
+          });
+          sel.dispatchEvent(new Event('change', {bubbles: true}));
+        }
+        let text = 'Đã tải ' + data.found + ' Pixel (Business Center: ' + data.bc_pixels + '; đọc ' + data.accounts_read + '/' + data.accounts_total + ' TKQC).';
+        if (!data.found) text += ' TikTok không trả Pixel nào cho token này.';
+        if ((data.errors || []).length) text += ' Lỗi: ' + data.errors.join(' | ');
+        msg.textContent = text;
+      } catch (e) {
+        msg.textContent = 'Không tải được Pixel: ' + e;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  })();
   const evLabel = k => PX.labels[k] || String(k || '').replace(/^ON_WEB_/, '').replace(/_/g, ' ').toLowerCase().replace(/^./, c => c.toUpperCase());
   /* Ads Manager (vi) label maps — API codes only in title tooltips */
   let AMX = {goals: {}, billing: {}, promotion: {}, bids: {}, placements: {}};

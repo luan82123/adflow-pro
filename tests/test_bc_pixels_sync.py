@@ -88,3 +88,35 @@ def test_bc_pixel_permission_error_is_reported(app, client, monkeypatch):
     monkeypatch.setattr(app_module.TikTokAPI, "bc_asset_get", denied)
     page = client.post("/sync", data={"csrf": _csrf(client)}, follow_redirects=True).get_data(as_text=True)
     assert "Không đọc được Pixel của Business Center" in page
+
+
+def test_reload_button_reads_pixels_now_and_reports(app, client, monkeypatch):
+    _allow(monkeypatch)
+    store = app.extensions["adflow"]["store"]
+    store.replace_pixels([])
+    with mock_tiktok._lock:
+        mock_tiktok.STATE["pixels"].append(
+            {"pixel_id": BC_ONLY, "pixel_code": "BCONLY", "pixel_name": "Pixel BC chưa chia sẻ", "bc_id": BC, "advertiser_id": "", "events": []}
+        )
+    page = client.get("/campaigns/new").get_data(as_text=True)
+    assert 'id="pixel-reload"' in page
+    resp = client.post("/api/pixels/reload", data={"csrf": _csrf(client)})
+    data = resp.get_json()
+    assert resp.status_code == 200 and data["ok"]
+    ids = {p["pixel_id"] for p in data["pixels"]}
+    assert BC_ONLY in ids and "7300000000000003001" in ids
+    assert data["accounts_read"] == data["accounts_total"] > 0
+    assert data["errors"] == []
+    assert BC_ONLY in {row["pixel_id"] for row in store.list_pixels()}
+
+
+def test_reload_reports_tiktok_errors(app, client, monkeypatch):
+    _allow(monkeypatch)
+
+    def boom(self, adv, pixel_id=""):
+        raise app_module.TikTokError("No permission to operate pixel", code=40001)
+
+    monkeypatch.setattr(app_module.TikTokAPI, "pixel_list", boom)
+    data = client.post("/api/pixels/reload", data={"csrf": _csrf(client)}).get_json()
+    assert data["ok"] and data["accounts_failed"] == data["accounts_total"]
+    assert any("No permission" in e for e in data["errors"])
