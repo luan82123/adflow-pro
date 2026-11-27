@@ -1,0 +1,68 @@
+"""Pixel thuộc Business Center chưa chia sẻ cho TKQC nào vẫn phải hiện để chọn «Một Pixel cho mọi TKQC».
+
+Lỗi thật (máy khách, BC 958 TKQC mới): /pixel/list/ theo từng TKQC đều rỗng nên ô Pixel trống.
+"""
+
+from __future__ import annotations
+
+import app as app_module
+import mock_tiktok
+from license import LicenseResult
+
+BC = "7100000000000001001"
+BC_ONLY = "7300000000000009001"
+
+
+def _allow(monkeypatch):
+    monkeypatch.setattr(
+        app_module,
+        "check_license",
+        lambda *a, **k: LicenseResult(valid=True, tier="pro", features={"accounts", "oauth", "bulk", "wizard", "templates"}),
+    )
+
+
+def _csrf(client):
+    client.get("/settings")
+    with client.session_transaction() as sess:
+        return sess["csrf"]
+
+
+def test_bc_pixel_without_linked_accounts_is_listed_after_sync(app, client, monkeypatch):
+    _allow(monkeypatch)
+    with mock_tiktok._lock:
+        mock_tiktok.STATE["pixels"].append(
+            {"pixel_id": BC_ONLY, "pixel_code": "BCONLY", "pixel_name": "Pixel BC chưa chia sẻ", "bc_id": BC, "advertiser_id": "", "events": []}
+        )
+    store = app.extensions["adflow"]["store"]
+    client.post("/sync", data={"csrf": _csrf(client)}, follow_redirects=True)
+    rows = {row["pixel_id"]: row for row in store.list_pixels()}
+    assert BC_ONLY in rows
+    assert rows[BC_ONLY]["bc_id"] == BC
+    assert rows[BC_ONLY]["linked_advertiser_ids"] == []
+    # Pixel đã thấy qua TKQC không bị nhân đôi và vẫn giữ liên kết TKQC.
+    assert rows["7300000000000003001"]["linked_advertiser_ids"]
+    page = client.get("/campaigns/new").get_data(as_text=True)
+    assert BC_ONLY in page
+
+
+def test_bc_pixel_read_failure_keeps_old_bc_pixels(app, client, monkeypatch):
+    _allow(monkeypatch)
+    with mock_tiktok._lock:
+        mock_tiktok.STATE["pixels"].append(
+            {"pixel_id": BC_ONLY, "pixel_code": "BCONLY", "pixel_name": "Pixel BC chưa chia sẻ", "bc_id": BC, "advertiser_id": "", "events": []}
+        )
+    store = app.extensions["adflow"]["store"]
+    client.post("/sync", data={"csrf": _csrf(client)}, follow_redirects=True)
+    assert BC_ONLY in {row["pixel_id"] for row in store.list_pixels()}
+
+    real = app_module.TikTokAPI.bc_asset_get
+
+    def flaky(self, bc_id, asset_type, page=1):
+        if asset_type == "PIXEL":
+            raise app_module.TikTokError("boom", code=50000)
+        return real(self, bc_id, asset_type, page=page)
+
+    monkeypatch.setattr(app_module.TikTokAPI, "bc_asset_get", flaky)
+    page = client.post("/sync", data={"csrf": _csrf(client)}, follow_redirects=True).get_data(as_text=True)
+    assert BC_ONLY in {row["pixel_id"] for row in store.list_pixels()}
+    assert "Không đọc được Pixel của Business Center" in page

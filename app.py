@@ -4714,6 +4714,32 @@ def _collect_bcs(api) -> list[dict]:
     return found
 
 
+def _collect_bc_pixels(api, bc_id: str) -> list[dict]:
+    """Pixel thuộc Business Center (asset_type PIXEL). TKQC mới thường chưa được chia sẻ pixel nào, nên
+    /pixel/list/ theo từng TKQC trả rỗng dù BC có pixel. Thiếu bước này thì ô «Một Pixel cho mọi TKQC» trống."""
+    found: list[dict] = []
+    seen: set[str] = set()
+    for page in range(1, 21):
+        rows = _response_rows(api.bc_asset_get(bc_id, "PIXEL", page=page), "list", dicts=True)
+        added = 0
+        for row in rows:
+            pixel_id = str(row.get("pixel_id") or row.get("asset_id") or "").strip()
+            if not pixel_id or pixel_id in seen:
+                continue
+            seen.add(pixel_id)
+            added += 1
+            item = {key: value for key, value in row.items() if key not in ("asset_id", "asset_name", "asset_type")}
+            item["pixel_id"] = pixel_id
+            item["name"] = str(row.get("name") or row.get("pixel_name") or row.get("asset_name") or pixel_id)
+            item["bc_id"] = str(bc_id)
+            item.setdefault("advertiser_id", "")
+            item["source"] = "bc"
+            found.append(item)
+        if not added or len(rows) < 50:
+            break
+    return found
+
+
 def _collect_assets(api, bc_id: str) -> list[dict]:
     found: list[dict] = []
     seen: set[str] = set()
@@ -5163,6 +5189,29 @@ def sync_catalog(api, store: Storage) -> list[str]:
             for old in old_identities:
                 if str(old.get("advertiser_id") or "") == adv:
                     identities.append(old)
+    have = {str(item.get("pixel_id") or "") for item in pixels}
+    for bc in bcs or []:
+        try:
+            for item in _collect_bc_pixels(api, str(bc["bc_id"])):
+                if item["pixel_id"] in have:
+                    continue
+                have.add(item["pixel_id"])
+                pixels.append(item)
+        except TikTokError as exc:
+            if _error_kind(exc) != "permission":
+                _warn_section(
+                    warnings,
+                    f"Không đọc được Pixel của Business Center {_bc_label(bc)}. {_sync_error_text(exc, *secrets)}",
+                    *secrets,
+                )
+            for old in old_pixels:
+                if (
+                    not old.get("advertiser_id")
+                    and str(old.get("bc_id") or "") == str(bc["bc_id"])
+                    and str(old.get("pixel_id")) not in have
+                ):
+                    have.add(str(old.get("pixel_id")))
+                    pixels.append(old)
     if catalog_gap:
         shown = catalog_notes if len(catalog_notes) <= 8 else catalog_notes[:3]
         extra = f" (+{len(catalog_notes) - 3} lỗi nữa)" if len(catalog_notes) > 8 else ""

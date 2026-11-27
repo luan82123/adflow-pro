@@ -65,6 +65,8 @@ def test_nested_bc_items_are_saved_and_blank_ids_are_skipped(app, client, monkey
         }
 
     def bc_asset_get(self, bc_id, asset_type="ADVERTISER", page=1):
+        if asset_type == "PIXEL":  # đồng bộ pixel cấp BC (máy khách 958 TKQC chưa chia sẻ pixel)
+            return {"list": []}
         assert asset_type == "ADVERTISER"
         if page > 1 or bc_id != BC_ID:
             return {"list": [], "page_info": {"page": page, "total_page": 1}}
