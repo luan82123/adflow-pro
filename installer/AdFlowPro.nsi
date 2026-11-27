@@ -116,6 +116,15 @@ Section "AdFlow Pro" SecMain
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
 
+  ; Làm nóng: chạy app ở chế độ kiểm tra (nạp đủ thư viện rồi thoát, không mở cửa sổ).
+  ; Lần đầu Windows Defender quét từng file mới cài mất 15–40 giây; làm ở đây thì khách bấm mở là vào ngay.
+  DetailPrint "Đang chuẩn bị lần mở đầu tiên (có thể mất tới 1 phút)…"
+  System::Call 'kernel32::SetEnvironmentVariableW(w "ADFLOW_SMOKE_TEST", w "1")'
+  ExecWait '"$INSTDIR\${EXENAME}"' $0
+  ; Bỏ biến môi trường để nút «Mở AdFlow Pro ngay» ở trang cuối mở app thật.
+  System::Call 'kernel32::SetEnvironmentVariableW(w "ADFLOW_SMOKE_TEST", p 0)'
+  DetailPrint "Chuẩn bị xong (mã $0)."
+
   Call CheckWebView2
 SectionEnd
 
