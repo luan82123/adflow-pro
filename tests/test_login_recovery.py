@@ -128,9 +128,6 @@ def test_live_default_password_points_at_the_reset_command(tmp_path, monkeypatch
 def test_frozen_exe_argument_reaches_reset_and_does_not_start_the_server(app, monkeypatch, capsys):
     import app as app_module
 
-    sold = (ROOT / "AdFlow.sold.spec").read_text(encoding="utf-8")
-    assert '["app.py"]' in sold
-    assert "console=True" in sold
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "argv", ["AdFlowPro.exe", "--reset-admin-password"])
 

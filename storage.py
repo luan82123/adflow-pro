@@ -869,14 +869,6 @@ class Storage:
             )
         self._write("DELETE FROM settings WHERE key = ?", (f"launched_account:{version_id}:{advertiser_id}",))
 
-    def mark_launch_unknown(self, version_id: str, advertiser_id: str) -> None:
-        """Timeout hoặc 5xx sau khi request đã gửi. Giữ id đã biết, không khoá follow-up."""
-        self._write(
-            "UPDATE launch_claims SET status = 'unknown', updated_at = ? WHERE version_id = ? AND advertiser_id = ? AND status != 'created'",
-            (_now(), version_id, str(advertiser_id)),
-        )
-        self._write("DELETE FROM settings WHERE key = ?", (f"launched_account:{version_id}:{advertiser_id}",))
-
     def force_launch_ids(self, version_id: str, advertiser_id: str, created: dict | None, owner_job_id: int | None = None) -> None:
         """Ghi đè ID. Dùng khi ID cũ không thuộc tài khoản này."""
         campaign_id, adgroup_id, ad_id = _claim_ids(created)
@@ -1151,12 +1143,6 @@ class Storage:
             (version_id, str(advertiser_id)),
         )
 
-    def note_launch_campaign(self, version_id: str, advertiser_id: str, campaign_id: str) -> None:
-        self._write(
-            "UPDATE launch_claims SET campaign_id = ?, updated_at = ? WHERE version_id = ? AND advertiser_id = ? AND COALESCE(campaign_id, '') = ''",
-            (campaign_id, _now(), version_id, str(advertiser_id)),
-        )
-
     def acquire_launch_claim(self, version_id: str, advertiser_id: str, job_id: int) -> str:
         """Trả về owned, resume, created hoặc busy. Gọi trước API tạo thật."""
         advertiser_id = str(advertiser_id)
@@ -1211,22 +1197,6 @@ class Storage:
             except Exception:
                 self._conn.rollback()
                 raise
-
-    def mark_launch_created(self, version_id: str, advertiser_id: str, campaign_id: str) -> None:
-        """Chỉ khoá khi đã đủ campaign, adgroup và ad. Chỉ có campaign thì vẫn chạy tiếp được."""
-        self.note_launch_ids(version_id, str(advertiser_id), {"campaign_id": campaign_id or ""})
-        row = self.get_launch_claim(version_id, advertiser_id)
-        if row and row.get("campaign_id") and row.get("adgroup_id") and row.get("ad_id"):
-            self._write(
-                "UPDATE launch_claims SET status = 'created', updated_at = ? WHERE version_id = ? AND advertiser_id = ?",
-                (_now(), version_id, str(advertiser_id)),
-            )
-        else:
-            self.record_launch_progress(version_id, advertiser_id, {
-                "campaign_id": (row or {}).get("campaign_id") or campaign_id or "",
-                "adgroup_id": (row or {}).get("adgroup_id") or "",
-                "ad_ids": [row["ad_id"]] if row and row.get("ad_id") else [],
-            }, "rejected")
 
     def real_job_ids(self, version_id: str) -> list[int]:
         ids: list[int] = []
@@ -2137,12 +2107,6 @@ class Storage:
                 (status, error, result_json, _now(), item_id),
             )
 
-    def reset_item_for_retry(self, item_id: int) -> None:
-        self._write(
-            "UPDATE job_items SET status = 'pending', error = NULL, updated_at = ? WHERE id = ? AND status = 'failed'",
-            (_now(), item_id),
-        )
-
     def delete_job(self, job_id: int) -> None:
         self._write("DELETE FROM job_items WHERE job_id = ?", (job_id,))
         self._write("DELETE FROM jobs WHERE id = ?", (job_id,))
@@ -2188,9 +2152,6 @@ class Storage:
 
     def list_rules(self) -> list[dict]:
         return self._all("SELECT * FROM monitor_rules ORDER BY id DESC")
-
-    def set_rule_enabled(self, rule_id: int, enabled: bool) -> None:
-        self._write("UPDATE monitor_rules SET enabled = ? WHERE id = ?", (1 if enabled else 0, rule_id))
 
     def add_action(self, data: dict) -> int:
         return self._write(

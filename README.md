@@ -81,13 +81,7 @@ Trên máy Windows:
 build_windows.bat
 ```
 
-Secret và khoá riêng không nằm trong `AdFlow.spec`. Template, static và khoá công khai được đóng kèm. Dữ liệu người dùng không nằm trong exe: xem mục «Dữ liệu trên máy».
-
-## Docker (tuỳ chọn)
-
-```bash
-docker compose up --build
-```
+Bản build là app desktop (cửa sổ riêng, `AdFlow.desktop.spec`), ra `dist\AdFlowPro-<sha>-desktop.zip`; bộ cài: `makensis -DVERSION=... -DSRC=dist/AdFlowPro -DICON=assets/adflow.ico installer/AdFlowPro.nsi`. Secret và khoá riêng không nằm trong spec. Template, static và khoá công khai được đóng kèm. Dữ liệu người dùng không nằm trong exe: xem mục «Dữ liệu trên máy».
 
 Cổng ứng dụng: 8765. Container chạy `--mock`.
 

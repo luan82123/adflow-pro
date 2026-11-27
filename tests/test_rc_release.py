@@ -1,5 +1,6 @@
 """RC: hợp nhất giấy phép, onboarding, trợ giúp, broker key, và bản bán."""
 
+import pytest
 import hashlib
 import sqlite3
 from pathlib import Path
@@ -148,8 +149,9 @@ def test_bundled_broker_key_matches_and_a_different_key_is_rejected(monkeypatch)
     assert signature_ok("payload", signature, "nonce", loaded) is False
 
 
-def test_sold_spec_omits_demo_licenses_and_the_dev_key():
-    sold = (ROOT / "AdFlow.sold.spec").read_text(encoding="utf-8")
+@pytest.mark.parametrize("spec_name", ["AdFlow.desktop.spec", "AdFlow.mac.spec"])
+def test_sold_spec_omits_demo_licenses_and_the_dev_key(spec_name):
+    sold = (ROOT / spec_name).read_text(encoding="utf-8")
     assert '("keys/prod_public.pem", "keys")' in sold
     assert '("keys/broker_public.pem", "keys")' in sold
     assert "demo-ai.adflow" not in sold
@@ -157,9 +159,6 @@ def test_sold_spec_omits_demo_licenses_and_the_dev_key():
     assert '("keys/dev_public.pem"' not in sold
     assert "license_tool" in sold
     assert "private.pem" not in sold.lower()
-    dev = (ROOT / "AdFlow.spec").read_text(encoding="utf-8")
-    assert '("keys/dev_public.pem", "keys")' in dev
-    assert '("keys/broker_public.pem", "keys")' in dev
 
 
 def test_empty_support_contact_hides_the_line(app, monkeypatch):

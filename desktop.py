@@ -280,12 +280,6 @@ def _start_webview(data_dir: Path, func=None) -> None:
         webview.start(func, **kwargs)
 
 
-def run_window(url: str, data_dir: Path, store) -> None:
-    window = _make_window(url=url)
-    window.events.closing += closing_guard(store)
-    _start_webview(data_dir)
-
-
 def boot_backend(argv, log_path: Path):
     """Nạp app + mở cổng. Trả (app, config, server) hoặc ném BootError kèm câu báo tiếng Việt."""
     started = time.time()

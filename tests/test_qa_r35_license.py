@@ -72,12 +72,9 @@ def test_embedded_key_matches_prod_file_bytes():
     assert embedded_public_key().public_bytes_raw() == __import__("cryptography.hazmat.primitives.serialization", fromlist=["load_pem_public_key"]).load_pem_public_key(file_bytes).public_bytes_raw()
 
 
-def test_spec_bundles_prod_and_dev_public_keys_but_no_private_key():
-    spec = (ROOT / "AdFlow.spec").read_text(encoding="utf-8")
+def test_spec_bundles_prod_public_key_but_no_private_key():
+    spec = (ROOT / "AdFlow.desktop.spec").read_text(encoding="utf-8")
     assert '("keys/prod_public.pem", "keys")' in spec
-    assert '("keys/dev_public.pem", "keys")' in spec
-    assert '("keys/demo-ai.adflow", "keys")' in spec
-    assert '("keys/demo-basic.adflow", "keys")' in spec
     lowered = spec.lower()
     assert "private.pem" not in lowered
     assert "begin private key" not in lowered

@@ -2594,39 +2594,6 @@ class JobManager:
 
         return guard.authorize_money_write(verdicts or [], confirmed=confirmed, store=self.store)
 
-    def _confirmation_covers(self, job: dict, item: dict, verdict) -> bool:
-        """Warn chỉ được đi khi guard_confirmed khớp cùng tiền tệ, cùng lý do hoặc một ca chặt hơn."""
-        status = getattr(verdict, "status", "") or ""
-        if status != "warn":
-            return True
-        if self.store.get_setting(f"guard_confirmed:{job['id']}") != "1":
-            return False
-        raw = self.store.get_setting(f"guard_verdict:{job['id']}") or ""
-        try:
-            saved_rows = json.loads(raw) if raw else []
-        except json.JSONDecodeError:
-            saved_rows = []
-        overrides = item.get("overrides") or {}
-        position = 0
-        for index, row in enumerate(job.get("items") or []):
-            if row.get("id") == item.get("id"):
-                position = index
-                break
-        key = (str(item.get("advertiser_id") or ""), overrides.get("_item_index", position))
-        saved = next((row for row in saved_rows if (row.get("advertiser_id"), row.get("index")) == key), None)
-        if not saved or saved.get("status") != "warn":
-            return False
-        current = list(getattr(verdict, "reasons", None) or [])
-        saved_reasons = list(saved.get("reasons") or [])
-        codes = ("VND", "USD", "GBP", "EUR")
-        current_codes = {code for code in codes if any(code in reason for reason in current)}
-        saved_codes = {code for code in codes if any(code in reason for reason in saved_reasons)}
-        if current_codes and saved_codes and current_codes != saved_codes:
-            return False
-        if current == saved_reasons:
-            return True
-        return bool(current) and all(reason in saved_reasons for reason in current)
-
     def _live_lock_key(self, advertiser_id: str, kind: str, object_id: str) -> str:
         return f"live_write_locked:{advertiser_id}:{kind}:{object_id}"
 

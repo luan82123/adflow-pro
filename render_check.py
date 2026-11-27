@@ -195,10 +195,6 @@ PIXEL_LINKS = [
 LICENSE = {'status': 'active', 'plan': 'pro', 'key_masked': 'ADFLOW-****-****-7Q2K', 'expires_at': '01/03/2027', 'seats_used': 3, 'seats': 5, 'machine_id': 'WIN-8F2A…C1'}
 
 # ---------------------------------------------------------------- render cases: (name, template, path, method, context)
-def tpl_by_id(tid):
-    return next(tp for tp in TEMPLATES if tp['id'] == tid)
-
-
 def cases():
     t1, t2 = merged_template(TPL_DATA_1), merged_template(TPL_DATA_2)
     return [
@@ -290,10 +286,6 @@ def make_app(with_new=True, serve=False):
     app = Flask(__name__, template_folder=str(HERE / 'templates'), static_folder=str(HERE / 'static'))
     app.secret_key = 'render-check'
     app.config['TESTING'] = True
-
-    @app.context_processor
-    def _inject():
-        return {'B': B, 'locked_features': set()}
 
     # preview pages served in --screens mode: endpoint -> case name
     preview = {'index': 'index', 'templates_list': 'templates_list', 'template_edit': 'template_edit', 'bulk_prepare': 'bulk_mapping',

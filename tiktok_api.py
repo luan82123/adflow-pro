@@ -295,27 +295,6 @@ def recent_status(kind: str, object_id: str) -> str:
     return status
 
 
-def _row_clock(raw) -> float | None:
-    if raw is None or raw is False or raw == "":
-        return None
-    if isinstance(raw, bool):
-        return None
-    if isinstance(raw, (int, float)):
-        return float(raw)
-    text = str(raw).strip()
-    try:
-        return float(text)
-    except ValueError:
-        pass
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
-        try:
-            parsed = datetime.strptime(text, fmt)
-        except ValueError:
-            continue
-        return parsed.replace(tzinfo=timezone.utc).timestamp()
-    return None
-
-
 def operation_status_of(row: dict) -> str:
     """Tin lệnh vừa gửi khi get còn chậm.
 
@@ -456,10 +435,6 @@ class _AppRateLimiter:
 
 
 _app_limiter = _AppRateLimiter()
-
-
-def reset_app_limiter() -> None:
-    _app_limiter.reset()
 
 
 # Cột cần cho màn Quản lý chiến dịch. Đọc trước khi ghi (_drift) vẫn lấy đủ cột.
@@ -1254,13 +1229,6 @@ class TikTokAPI:
 
     def bc_asset_assign(self, body: dict) -> dict:
         return self._request("POST", "/bc/asset/assign/", body=body)
-
-    def bc_asset_member_get(self, bc_id: str, asset_type: str, asset_id: str) -> dict:
-        return self._request(
-            "GET",
-            "/bc/asset/member/get/",
-            params={"bc_id": bc_id, "asset_type": asset_type, "asset_id": asset_id},
-        )
 
     def bc_pixel_link_update(self, body: dict) -> dict:
         return self._request("POST", "/bc/pixel/link/update/", body=body)

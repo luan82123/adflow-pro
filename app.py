@@ -547,11 +547,6 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             return None
         return draft["spec"]
 
-    def _consume_draft() -> None:
-        draft_id = session.pop("wizard_draft_id", None)
-        if draft_id:
-            store.delete_wizard_draft(draft_id)
-
     def _telegram_note(text: str) -> None:
         try:
             result = monitor_mod.send_telegram_message(
@@ -4612,28 +4607,6 @@ def _pause_scan() -> None:
     time.sleep(0)
 
 
-def _chunk_has(blob: bytes, token: bytes, fold: bool = False) -> bool:
-    if not blob or not token:
-        return False
-    needle = token.lower() if fold else token
-    overlap = max(len(token) - 1, 1)
-    offset = 0
-    size = len(blob)
-    while offset < size:
-        end = min(size, offset + _SCAN_CHUNK)
-        begin = 0 if offset == 0 else max(0, offset - overlap)
-        window = blob[begin:end]
-        if fold:
-            window = window.lower()
-        if needle in window:
-            return True
-        _pause_scan()
-        if end >= size:
-            break
-        offset = end
-    return False
-
-
 def _chunk_has_stripped(blob: bytes, token: bytes, fold: bool = False) -> bool:
     """Tìm token kể cả khi NUL chèn giữa các byte. Vẫn nhường GIL theo khối."""
     if not blob or not token:
@@ -5262,10 +5235,6 @@ def _error_kind(exc: BaseException) -> str:
     return ""
 
 
-def _is_permission_error(exc: BaseException) -> bool:
-    return _error_kind(exc) == "permission"
-
-
 def _support_line(exc: TikTokError) -> str:
     bits = []
     if exc.code not in (None, ""):
@@ -5860,10 +5829,6 @@ def run_monitor_cycle(app: Flask, actor: str = "scheduler") -> list[dict]:
 def _campaign_rows(api: TikTokAPI, advertiser_id: str) -> list[dict]:
     data = api.campaign_get(advertiser_id)
     return [row for row in (data.get("list") or []) if row.get("campaign_id")]
-
-
-def _campaign_ids(api: TikTokAPI, advertiser_id: str) -> list[str]:
-    return [str(row.get("campaign_id")) for row in _campaign_rows(api, advertiser_id)]
 
 
 def _pause_campaigns(api: TikTokAPI, advertiser_id: str, rows: list[dict] | None = None, store: Storage | None = None, source: str = "monitor", actor: str = "system") -> list[str]:

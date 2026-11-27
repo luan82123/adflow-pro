@@ -336,6 +336,6 @@ def test_pubkey_env_does_not_replace_embedded_key(monkeypatch, tmp_path):
 
     application = app_module.create_app(load_config(), start_scheduler=False)
     assert application.extensions["adflow"]["public_key"].public_bytes_raw() == embedded_public_key().public_bytes_raw()
-    spec = (ROOT / "AdFlow.spec").read_text(encoding="utf-8").lower()
+    spec = (ROOT / "AdFlow.desktop.spec").read_text(encoding="utf-8").lower()
     assert "private.pem" not in spec
     assert "begin private key" not in spec

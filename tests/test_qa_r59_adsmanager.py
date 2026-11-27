@@ -226,5 +226,5 @@ def test_frozen_app_reads_targeting_static(tmp_path, monkeypatch):
     from appconfig import targeting_static_path
 
     assert targeting_static_path() == packed
-    text = (ROOT / "AdFlow.spec").read_text(encoding="utf-8")
+    text = (ROOT / "AdFlow.desktop.spec").read_text(encoding="utf-8")
     assert '("data/targeting_static.json", "data")' in text

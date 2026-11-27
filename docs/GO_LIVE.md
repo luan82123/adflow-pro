@@ -28,7 +28,7 @@ Cần App ID, App Secret thật và một tài khoản sandbox khi vẫn còn tr
 
 ## Bản exe Windows
 
-Build bằng PyInstaller theo `AdFlow.spec`.
+Build bằng `build_windows.bat` (PyInstaller theo `AdFlow.desktop.spec`), đóng bộ cài bằng `installer/AdFlowPro.nsi`.
 
 - File exe có `static/js/tailwind.js` và `qrcodegen.py`. Mở offline: CSP không cho CDN. Mã QR 2FA hiện được.
 - Đường dẫn data, `token.key` và `flask_secret` trên Windows. DB cũ được thêm cột `session_epoch` và bảng `wizard_drafts`.

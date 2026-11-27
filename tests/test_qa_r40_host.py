@@ -434,7 +434,7 @@ def test_windows_build_uses_a_local_venv_and_fails_if_the_exe_is_missing():
     lowered = text.lower()
     assert "--add-data" not in lowered
     assert ".venv" in lowered
-    assert "pyinstaller --noconfirm adflow.sold.spec" in lowered
-    assert "dist\\adflowpro.exe" in lowered
+    assert "adflow.desktop.spec" in lowered
+    assert "dist\\adflowpro\\adflowpro.exe" in lowered
     assert "exit /b 1" in lowered
     assert "py -3 -m pip install" not in lowered
