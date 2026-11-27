@@ -41,10 +41,15 @@ def test_annotate_greys_out_with_reasons(app):
     assert not any(row["allowed"] for row in click["custom"])
 
 
-def test_page_view_like_events_are_not_optimizable():
-    payload = {"standard": [{"code": "", "event_type": "PAGE_VIEW", "name": "PageView", "optimizable": False, "deprecated": False, "status": "ACTIVE"}], "custom": []}
-    row = pixelevents.annotate(payload, "WEB_CONVERSIONS", "CONVERT")["standard"][0]
-    assert not row["allowed"] and "không cho tối ưu" in row["reason"]
+def test_standard_tab_lists_only_optimizable_events_active_first_with_am_names():
+    payload = {"standard": [
+        {"code": "", "event_type": "PAGE_VIEW", "name": "PageView", "optimizable": False, "deprecated": False, "status": "ACTIVE"},
+        {"code": "", "event_type": "registerSubmit", "name": "registerSubmit", "optimizable": False, "deprecated": False, "status": "WAITING_FOR_ACTIVITY"},
+        {"code": "ON_WEB_CART", "event_type": "ON_WEB_CART", "name": "x", "optimizable": True, "deprecated": False, "status": "WAITING_FOR_ACTIVITY"},
+        {"code": "ON_WEB_DETAIL", "event_type": "ON_WEB_DETAIL", "name": "x", "optimizable": True, "deprecated": False, "status": "ACTIVE"},
+    ], "custom": []}
+    rows = pixelevents.annotate(payload, "WEB_CONVERSIONS", "CONVERT")["standard"]
+    assert [r["label"] for r in rows] == ["Xem nội dung", "Thêm vào giỏ hàng"]
 
 
 def test_missing_scopes_degrade_gracefully_and_are_not_cached(app, monkeypatch):
@@ -208,3 +213,33 @@ def test_run_real_blocks_a_custom_conversion_that_went_inactive(client, app):
     latest = store.get_job(max(row["id"] for row in store.list_jobs()))
     errors = " ".join(str(item.get("error") or "") for item in (latest.get("items") or []))
     assert "Chuyển đổi tùy chỉnh" in errors + html, (errors, latest["status"])
+
+
+class _FakeApi:
+    def __init__(self, stats):
+        self.stats = stats
+
+    def pixel_list(self, adv, pixel_id=""):
+        return {"pixels": [{"pixel_id": PX, "events": [
+            {"optimization_event": "ON_WEB_DETAIL", "event_type": "ON_WEB_DETAIL", "event_code": "ViewContent", "name": "Xem nội dung"},
+            {"optimization_event": "SHOPPING", "event_type": "SHOPPING", "event_code": "CompletePayment", "name": "Mua hàng"},
+        ]}]}
+
+    def pixel_event_stats(self, adv, ids, start, end):
+        return {"statistics": self.stats}
+
+    def custom_conversion_list(self, adv, pixel):
+        return {"custom_conversions": []}
+
+
+def test_stats_match_by_event_code_style_names():
+    rows = [{"pixel_id": PX, "event_type": "ViewContent", "total_count": 9}, {"pixel_id": PX, "pixel_event_type": "complete_payment", "total_count": "3"}]
+    data = pixelevents._fresh(HN, PX, _FakeApi(rows))
+    status = {row["code"]: row["status"] for row in data["standard"]}
+    assert status == {"ON_WEB_DETAIL": "ACTIVE", "SHOPPING": "ACTIVE"}
+
+
+def test_empty_stats_means_unknown_not_waiting():
+    data = pixelevents._fresh(HN, PX, _FakeApi([]))
+    assert all(row["status"] == "UNKNOWN" for row in data["standard"])
+    assert any("không trả số liệu" in w for w in data["warnings"])
