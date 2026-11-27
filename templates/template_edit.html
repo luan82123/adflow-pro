@@ -691,6 +691,36 @@
 
       <section id="sec-creative" class="af-card af-section" data-hide-if="no_adgroup">
         <div class="af-card-title">Mẫu quảng cáo</div>
+        {#- QL-28 B: định dạng. Ảnh trên TikTok = carousel (ảnh + nhạc), dùng được cả Smart+. -#}
+        {% set fmt = t.ad_format if t.ad_format is defined and t.ad_format else 'SINGLE_VIDEO' %}
+        <fieldset class="mb-3" id="ad-format">
+          <legend class="af-label" title="Gửi lên TikTok: ad_format">Định dạng</legend>
+          <div class="af-seg-radio" role="radiogroup" aria-label="Định dạng quảng cáo">
+            <label><input type="radio" name="ad_format" value="SINGLE_VIDEO" {% if fmt != 'CAROUSEL_ADS' %}checked{% endif %}>Video</label>
+            <label><input type="radio" name="ad_format" value="CAROUSEL_ADS" {% if fmt == 'CAROUSEL_ADS' %}checked{% endif %}>Ảnh (carousel + nhạc)</label>
+          </div>
+        </fieldset>
+        <div id="carousel-block" class="space-y-2 mb-3" {% if fmt != 'CAROUSEL_ADS' %}hidden{% endif %}>
+          <span class="af-label">Ảnh carousel (1–35 ảnh, JPG/PNG)</span>
+          {% set chosen_imgs = t.carousel_media if t.carousel_media is defined and t.carousel_media else [] %}
+          <div class="grid sm:grid-cols-2 gap-1 max-h-48 overflow-auto" id="carousel-library">
+            {% for img in (image_library if image_library is defined else []) %}
+            <label class="flex items-center gap-2 text-sm p-1.5 rounded border border-gray-200"><input type="checkbox" class="af-check" name="carousel_media" value="{{ img.id }}" {% if img.id|string in chosen_imgs %}checked{% endif %}><span class="truncate">{{ img.filename }}</span></label>
+            {% else %}<p class="af-hint">Thư viện chưa có ảnh. Tải ảnh lên ở ô dưới.</p>{% endfor %}
+          </div>
+          <input type="file" class="af-input !py-1.5" name="new_carousel_images" multiple accept="image/jpeg,image/png" aria-label="Tải ảnh carousel lên">
+          <p class="af-hint">Ảnh được tải lên từng tài khoản ngay trước khi tạo quảng cáo (TikTok cần image_id riêng cho mỗi tài khoản).</p>
+          <div class="flex flex-wrap items-end gap-2">
+            <div class="flex-1 min-w-[10rem]"><label class="af-label" for="music-id" title="Gửi lên TikTok: music_id">Nhạc</label>
+              <select class="af-select" name="music_id" id="music-id" data-endpoint="{{ url_for('music_api') if ui.has_ep('music_api') else '' }}">
+                <option value="">— Chọn nhạc —</option>
+                {% if t.music_id is defined and t.music_id %}<option value="{{ t.music_id }}" selected>{{ t.music_id }}</option>{% endif %}
+              </select></div>
+            <button type="button" class="af-btn af-btn-ghost af-btn-sm" id="music-load">Tải danh sách nhạc</button>
+          </div>
+          <p class="af-hint" id="music-note">Nhạc lấy từ thư viện nhạc thương mại của TikTok cho carousel.</p>
+        </div>
+        <div id="video-block">
         <span class="af-label" title="Gửi lên TikTok: video_id">Video</span>
         <div class="space-y-1.5 mb-2">
         {% for mid in t.videos %}{% set m = media.get(mid) %}
@@ -727,6 +757,7 @@
           {% if t.cover_media and media.get(t.cover_media) %}<div class="af-hint flex items-center gap-2">Đang dùng: {{ media[t.cover_media].filename }}
             <label class="ml-2 inline-flex items-center gap-1"><input type="checkbox" class="af-check" name="remove_cover" value="1"> gỡ ảnh bìa</label></div>
           {% else %}<div class="af-hint">Để trống: AdFlow lấy ảnh bìa tự động của TikTok cho từng video.</div>{% endif %}</div>
+      </div>{# /#video-block #}
       </section>
 
       <section id="sec-text" class="af-card af-section" data-hide-if="no_adgroup">
@@ -1262,6 +1293,31 @@
   sel.addEventListener('change', () => { if (ccInput.value && data) { const cc = (data.custom || []).find(c => c.custom_conversion_id === ccInput.value); if (!cc || cc.optimization_event !== sel.value) { ccInput.value = ''; render(); } } });
   document.addEventListener('change', e => { if (['pixel_id', 'pixel_mode', 'objective', 'optimization_goal'].includes(e.target.name)) { if (e.target.name !== 'objective' && e.target.name !== 'optimization_goal') ccInput.value = ccInput.value && e.target.name === 'pixel_id' ? '' : ccInput.value; load(false); } });
   load(false);
+})();
+
+/* QL-28 B: đổi định dạng Video / Carousel; tải danh sách nhạc từ TikTok (chỉ đọc). */
+(function () {
+  const box = document.getElementById('ad-format');
+  if (!box) return;
+  const car = document.getElementById('carousel-block'), vid = document.getElementById('video-block');
+  function sync() {
+    const r = box.querySelector('input[name=ad_format]:checked');
+    const on = r && r.value === 'CAROUSEL_ADS';
+    if (car) car.hidden = !on;
+    if (vid) vid.hidden = on;
+  }
+  box.addEventListener('change', sync); sync();
+  const btn = document.getElementById('music-load'), sel = document.getElementById('music-id'), note = document.getElementById('music-note');
+  if (!btn || !sel || !sel.getAttribute('data-endpoint')) return;
+  btn.addEventListener('click', function () {
+    note.textContent = 'Đang tải danh sách nhạc…';
+    fetch(sel.getAttribute('data-endpoint'), {headers: {Accept: 'application/json'}, credentials: 'same-origin'}).then(r => r.json()).then(d => {
+      if (!d.ok) { note.textContent = d.error || 'Không tải được nhạc.'; return; }
+      const cur = sel.value;
+      (d.musics || []).forEach(m => { if (![...sel.options].some(o => o.value === m.music_id)) { const o = document.createElement('option'); o.value = m.music_id; o.textContent = (m.file_name || m.music_id) + (m.duration ? ' · ' + Math.round(m.duration) + 's' : ''); sel.appendChild(o); } });
+      sel.value = cur; note.textContent = (d.musics || []).length + ' bản nhạc.';
+    }).catch(() => { note.textContent = 'Không tải được nhạc.'; });
+  });
 })();
 </script>
 {% endblock %}

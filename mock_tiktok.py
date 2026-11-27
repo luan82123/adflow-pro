@@ -488,6 +488,16 @@ def create_mock_app() -> Flask:
                     out.append({"pixel_id": str(pid), "pixel_event_type": code, "total_count": week if days <= 7 else month})
         return _ok({"statistics": out})
 
+    @app.get("/open_api/v1.3/file/music/get/")
+    def music_get():
+        if request.args.get("music_scene") not in ("CAROUSEL_ADS", "CREATIVE_ASSET"):
+            return _err("music_scene is required", 40002)
+        musics = [
+            {"music_id": "MUSIC_1", "file_name": "Nhạc vui 1", "duration": 30.0, "style": "Pop"},
+            {"music_id": "MUSIC_2", "file_name": "Nhạc nhẹ 2", "duration": 25.0, "style": "Chill"},
+        ]
+        return _ok({"musics": musics, "page_info": {"page": 1, "page_size": 50, "total_number": len(musics), "total_page": 1}})
+
     @app.get("/open_api/v1.3/custom_conversion/list/")
     def custom_conversion_list():
         if env("ADFLOW_MOCK_CC_FAIL", "") == "1":
@@ -674,6 +684,22 @@ def create_mock_app() -> Flask:
 
     def _create(kind: str, smart: bool = False):
         body = request.get_json(force=True, silent=True) or {}
+        if kind == "ad":
+            # QL-28 B: luật định dạng ảnh của /ad/create/ (v1.3).
+            for creative in body.get("creatives") or []:
+                fmt = creative.get("ad_format")
+                images = [str(x) for x in creative.get("image_ids") or [] if str(x)]
+                if fmt == "CAROUSEL_ADS":
+                    if not 1 <= len(images) <= 35:
+                        return _err("CAROUSEL_ADS requires 1-35 image_ids", 40002)
+                    if not creative.get("music_id"):
+                        return _err("CAROUSEL_ADS requires music_id", 40002)
+                    if creative.get("video_id"):
+                        return _err("CAROUSEL_ADS does not accept video_id", 40002)
+                    with _lock:
+                        STATE.setdefault("carousel_creates", []).append({"advertiser_id": str(body.get("advertiser_id") or ""), "image_ids": images, "music_id": creative.get("music_id")})
+                if fmt == "SINGLE_IMAGE" and len(images) != 1:
+                    return _err("SINGLE_IMAGE requires exactly one image_id", 40002)
         if kind == "adgroup" and body.get("custom_conversion_id"):
             # QL-28: luật custom_conversion_id của /adgroup/create/ (v1.3).
             cc_id = str(body.get("custom_conversion_id"))

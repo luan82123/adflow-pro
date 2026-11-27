@@ -466,6 +466,40 @@ def _upload_local_cover(api: TikTokAPI, spec: dict, advertiser_id: str, path: st
     return file_upload_id(uploaded, "image_id")
 
 
+def ensure_carousel_images(store, api: TikTokAPI, spec: dict, advertiser_id: str) -> str | None:
+    """QL-28 B: ảnh carousel phải là image_id của ĐÚNG tài khoản. Tải từng ảnh thư viện lên TK, nhớ theo TK.
+
+    Lỗi một ảnh thì dừng tài khoản đó (không tạo carousel thiếu ảnh). Trả câu lỗi hoặc None.
+    """
+    ad = spec.setdefault("ad", {})
+    if str(ad.get("ad_format") or "") != "CAROUSEL_ADS":
+        return None
+    media = [str(item) for item in (ad.get("carousel_media") or []) if str(item).strip()]
+    if not media:
+        return None if ad.get("image_ids") else "Quảng cáo carousel chưa có ảnh."
+    found: list[str] = []
+    for media_id in media:
+        if not media_id.isdigit():
+            return f"Ảnh carousel {media_id} không có trong thư viện."
+        cache_key = _cover_cache_key(api, f"carousel:{media_id}")
+        cached = store.get_media_cover(cache_key, advertiser_id)
+        if cached:
+            found.append(cached)
+            continue
+        row = store.get_media(int(media_id))
+        path = str((row or {}).get("path") or "")
+        if not row or not path or not os.path.exists(path):
+            return f"Không thấy file ảnh carousel #{media_id} trên máy."
+        try:
+            image_id = _upload_local_cover(api, spec, advertiser_id, path, False)
+        except TikTokError as exc:
+            return f"Không tải được ảnh carousel lên tài khoản: {_redact_token(str(exc), '')}"
+        store.save_media_cover(cache_key, advertiser_id, image_id)
+        found.append(image_id)
+    ad["image_ids"] = found
+    return None
+
+
 def ensure_video_cover(store, api: TikTokAPI, spec: dict, advertiser_id: str) -> str | None:
     """SINGLE_VIDEO cần image_ids khi TikTok đòi. Lỗi bìa không huỷ job: thử khung gợi ý, không có thì bỏ image_ids."""
     ad = spec.setdefault("ad", {})
@@ -1020,6 +1054,9 @@ class ItemRunner:
             if bind_error:
                 return {"ok": False, "errors": [bind_error], "payloads": {}, "created": {"campaign_id": "", "adgroup_id": "", "ad_ids": []}}
             if not dry_run:
+                carousel_error = ensure_carousel_images(self.store, self.api_factory(), merged, advertiser_id)
+                if carousel_error:
+                    return {"ok": False, "errors": [carousel_error], "payloads": {}, "created": {"campaign_id": "", "adgroup_id": "", "ad_ids": []}}
                 ensure_video_cover(self.store, self.api_factory(), merged, advertiser_id)
         cc_id = str(((merged.get("adgroup") or {}).get("custom_conversion_id")) or "").strip()
         if cc_id and not errors and not dry_run:

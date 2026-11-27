@@ -839,6 +839,13 @@ class TikTokAPI:
                     "date_range": {"start_date": start_date, "end_date": end_date}},
         )
 
+    def music_list(self, advertiser_id: str, page: int = 1, page_size: int = 50, keyword: str = "") -> dict:
+        """QL-28 B: nhạc thương mại dùng được cho carousel (/file/music/get/, music_scene=CAROUSEL_ADS). Chỉ đọc."""
+        params = {"advertiser_id": advertiser_id, "music_scene": "CAROUSEL_ADS", "page": int(page), "page_size": int(page_size)}
+        if keyword:
+            params["filtering"] = {"keyword": keyword}
+        return self._request("GET", "/file/music/get/", params=params)
+
     def custom_conversion_list(self, advertiser_id: str, pixel_id: str) -> dict:
         """QL-28: chuyển đổi tùy chỉnh gắn với một pixel. Chỉ đọc."""
         return self._request(

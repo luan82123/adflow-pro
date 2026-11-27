@@ -863,6 +863,28 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         template.video_id = video_id
         return errors
 
+    def _apply_carousel_uploads(current) -> list[str]:
+        """QL-28 B: ảnh carousel mới tải lên → thư viện (kind=image) → thêm vào carousel_media."""
+        files = [item for item in request.files.getlist("new_carousel_images") if item and item.filename]
+        if not files:
+            return []
+        errors = []
+        chosen = list(getattr(current, "carousel_media", None) or [])
+        for upload in files:
+            safe_name = _safe_filename(upload.filename)
+            blob = upload.read()
+            if not safe_name.lower().endswith((".jpg", ".jpeg", ".png")) or not _magic_ok(safe_name, blob):
+                errors.append(f"Ảnh {safe_name} không phải jpg hoặc png hợp lệ.")
+                continue
+            media_id, _ = _write_image_blob(safe_name, blob)
+            if str(media_id) not in chosen:
+                chosen.append(str(media_id))
+        if len(chosen) > 35:
+            errors.append("Quảng cáo carousel tối đa 35 ảnh.")
+            chosen = chosen[:35]
+        current.carousel_media = chosen
+        return errors
+
     def _apply_budget_input_mode(current, stored_spec: dict, form) -> list[str]:
         """QL-30. Server tự quy đổi; số trên form (client) không được tin.
 
@@ -916,11 +938,18 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         if getattr(template, "mode", None) == "manual":
             template.mode = "legacy"
         media, library = _present_media(template)
+        owner = str(((getattr(g, "user", None) or {}).get("email")) or "").strip().lower()
+        image_library = [
+            {"id": row["id"], "filename": row.get("filename") or f"#{row['id']}"}
+            for row in store.list_media("image")
+            if str(row.get("owner_email") or "") in ("", owner)
+        ]
         import fx
 
         fx_row = fx.load_rates(store)
         fx_ok, fx_note = fx.usable(fx_row)
         return dict(
+            image_library=image_library,
             fx_rates_js={cur: str(fx_row["rates"][cur]) for cur in fx.TARGETS} if fx_row and fx_ok else {},
             fx_note=fx_note,
             fx_ok=fx_ok,
@@ -982,6 +1011,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         if request.method == "POST":
             current = builder.form_to_template(request.form)
             fx_errors = _apply_budget_input_mode(current, (stored or {}).get("spec") or {}, request.form)
+            fx_errors += _apply_carousel_uploads(current)
             blobs, magic_errors = _read_new_videos()
             magic_errors = fx_errors + magic_errors
             cover_error = _apply_posted_cover(current)
@@ -2713,6 +2743,24 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         data["ok"] = True
         data["note"] = "Trạng thái sự kiện tiêu chuẩn suy ra từ số lần bắn 30 ngày qua API; Ads Manager dùng 90 ngày nên đôi khi khác."
         return jsonify(data)
+
+    @app.get("/api/music")
+    @feature_required("wizard")
+    def music_api():
+        accounts = store.list_accounts()
+        adv = str(request.args.get("adv") or (accounts[0]["advertiser_id"] if accounts else ""))
+        if not adv:
+            return jsonify({"ok": False, "error": "Chưa có tài khoản quảng cáo."}), 400
+        try:
+            data = client().music_list(adv) or {}
+        except TikTokError as exc:
+            return jsonify({"ok": False, "error": redact(str(exc))}), 502
+        musics = [
+            {"music_id": str(row.get("music_id") or ""), "file_name": row.get("file_name") or row.get("name") or "", "duration": row.get("duration")}
+            for row in (data.get("musics") or data.get("list") or [])
+            if row.get("music_id")
+        ]
+        return jsonify({"ok": True, "musics": musics})
 
     # ---------------- QL-29: Báo cáo ----------------
     def _report_scope(args) -> tuple[list[dict], dict, list[dict]]:

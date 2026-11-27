@@ -741,6 +741,9 @@ def empty_spec() -> dict:
             "display_name": "",
             "auth_code": "",
             "ad_format": "SINGLE_VIDEO",
+            "image_ids": [],
+            "carousel_media": [],
+            "music_id": "",
             "video_id": "",
             "image_id": "",
             "ad_texts": [""],
@@ -1256,6 +1259,20 @@ def validate(spec: dict) -> list[str]:
         errors.append("Cần chọn hoặc tải lên ít nhất 1 video.")
     if ad.get("ad_format") == "SINGLE_IMAGE" and not ad.get("image_id"):
         errors.append("Thiếu image_id.")
+    if ad.get("ad_format") == "SINGLE_IMAGE":
+        places = set(_as_list(adgroup.get("placements")))
+        if adgroup.get("placement_type") != "PLACEMENT_TYPE_NORMAL" or places != {"PLACEMENT_PANGLE"}:
+            errors.append("Ảnh đơn chỉ chạy trên Pangle. Trên TikTok hãy dùng quảng cáo ảnh dạng carousel.")
+    if ad.get("ad_format") == "CAROUSEL_ADS":
+        count = len([x for x in _as_list(ad.get("image_ids")) if str(x).strip()]) or len([x for x in _as_list(ad.get("carousel_media")) if str(x).strip()])
+        if count < 1:
+            errors.append("Quảng cáo carousel cần ít nhất 1 ảnh.")
+        elif count > 35:
+            errors.append("Quảng cáo carousel tối đa 35 ảnh.")
+        if not str(ad.get("music_id") or "").strip():
+            errors.append("Quảng cáo carousel cần chọn nhạc (music_id).")
+        if ad.get("video_id"):
+            errors.append("Quảng cáo carousel không gửi kèm video.")
     if ad.get("identity_type") == "AUTH_CODE" and not ad.get("auth_code") and not ad.get("identity_id"):
         errors.append("Spark Ads cần auth_code hoặc identity_id.")
     if ad.get("identity_type") == "CUSTOMIZED_USER" and not ad.get("display_name") and not ad.get("identity_id"):
@@ -1590,9 +1607,14 @@ def payloads(advertiser_id: str, spec: dict, bc_id: str = "", run_key: str = "")
         creative["identity_authorized_bc_id"] = str(ad["identity_authorized_bc_id"])
     if ad.get("display_name"):
         creative["display_name"] = ad["display_name"]
-    if ad.get("video_id"):
+    carousel = creative["ad_format"] == "CAROUSEL_ADS"
+    if ad.get("video_id") and not carousel:
         creative["video_id"] = ad["video_id"]
-    if ad.get("image_id"):
+    if carousel:
+        creative["image_ids"] = [str(x) for x in _as_list(ad.get("image_ids")) if str(x).strip()]
+        if ad.get("music_id"):
+            creative["music_id"] = str(ad["music_id"])
+    elif ad.get("image_id"):
         creative["image_ids"] = [ad["image_id"]]
     if ad.get("auth_code"):
         creative["auth_code"] = ad["auth_code"]
@@ -1620,8 +1642,13 @@ def payloads(advertiser_id: str, spec: dict, bc_id: str = "", run_key: str = "")
                     "identity_type": creative["identity_type"],
                     "identity_id": creative.get("identity_id", ""),
                     **({"identity_authorized_bc_id": creative["identity_authorized_bc_id"]} if creative.get("identity_authorized_bc_id") else {}),
-                    "video_info": {"video_id": ad.get("video_id")} if ad.get("video_id") else {},
-                    "image_info": [{"web_uri": ad.get("image_id")}] if ad.get("image_id") else [],
+                    "video_info": {"video_id": ad.get("video_id")} if ad.get("video_id") and not carousel else {},
+                    "image_info": (
+                        [{"web_uri": str(x)} for x in creative.get("image_ids") or []]
+                        if carousel
+                        else ([{"web_uri": ad.get("image_id")}] if ad.get("image_id") else [])
+                    ),
+                    **({"music_info": {"music_id": str(ad["music_id"])}} if carousel and ad.get("music_id") else {}),
                 }
             }
         ],
@@ -1952,6 +1979,9 @@ class TemplateData:
             "video_id": "",
             "identity_id": "",
             "custom_conversion_id": "",
+            "ad_format": "SINGLE_VIDEO",
+            "carousel_media": [],
+            "music_id": "",
             "deep_bid_type": "VO_MIN_ROAS",
             "product_specific_type": "ALL",
             "catalog_id": "",
@@ -2213,6 +2243,15 @@ def template_to_spec(template) -> dict:
     ad["video_id"] = data.get("video_id") or (videos[0] if videos else "")
     if data.get("cover_media"):
         ad["cover_media"] = str(data["cover_media"])
+    # QL-28 B: quảng cáo ảnh = carousel (ảnh + nhạc), chạy được cả thủ công lẫn Smart+ (user chốt B1).
+    if str(data.get("ad_format") or "") == "CAROUSEL_ADS":
+        ad["ad_format"] = "CAROUSEL_ADS"
+        ad["carousel_media"] = [str(item) for item in (data.get("carousel_media") or []) if str(item).strip()]
+        ad["image_ids"] = [str(item) for item in (data.get("image_ids") or []) if str(item).strip()]
+        ad["music_id"] = str(data.get("music_id") or "").strip()
+        ad["media_id"] = ""
+        ad["video_id"] = ""
+        ad.pop("cover_media", None)
     ad["operation_status"] = data.get("status") or campaign.get("operation_status") or "DISABLE"
     if data.get("identity_mode") == "custom":
         ad["identity_type"] = "CUSTOMIZED_USER"
@@ -2330,6 +2369,10 @@ def form_to_template(form) -> TemplateData:
         if str(key).startswith("pixel_map[") and str(key).endswith("]") and value:
             pixel_map[str(key)[10:-1]] = value
     data["pixel_map"] = pixel_map
+    data["ad_format"] = "CAROUSEL_ADS" if form.get("ad_format") == "CAROUSEL_ADS" else "SINGLE_VIDEO"
+    raw_media = form.getlist("carousel_media") if hasattr(form, "getlist") else _as_list(form.get("carousel_media"))
+    data["carousel_media"] = [str(item) for item in raw_media if str(item).strip()][:35]
+    data["music_id"] = str(form.get("music_id") or "").strip()
     drop_unused_optimization_event(data)
     data["explicit_fields"] = _explicit_template_fields(form, data)
     return TemplateData(data)
