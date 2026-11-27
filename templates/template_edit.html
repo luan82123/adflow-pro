@@ -373,16 +373,35 @@
                 <option value="lifetime" title="BUDGET_MODE_TOTAL" {% if t.budget_type=='lifetime' %}selected{% endif %}>Ngân sách toàn thời gian</option>
               </select><div class="af-hint af-lock-hint" id="budget-lock" hidden></div></div>
           </div>
+          {#- QL-30: nhập theo USD (mặc định tắt). Server quy đổi lại, số hiển thị ở đây chỉ để xem. -#}
+          {% set usd_mode = (t.budget_input_mode if t.budget_input_mode is defined else '') == 'usd' %}
+          {% set src = t.budget_source if t.budget_source is defined and t.budget_source else {} %}
+          <fieldset class="mt-4" id="budget-input-mode" data-fx-rates='{{ (fx_rates_js if fx_rates_js is defined else {})|tojson }}'>
+            <legend class="af-label">Cách nhập ngân sách</legend>
+            <div class="af-seg-radio" role="radiogroup" aria-label="Cách nhập ngân sách">
+              <label><input type="radio" name="budget_input_mode" value="currency" {% if not usd_mode %}checked{% endif %}>Theo từng tiền tệ</label>
+              <label {% if not (fx_ok is defined and fx_ok) and not usd_mode %}title="{{ fx_note }}"{% endif %}><input type="radio" name="budget_input_mode" value="usd" {% if usd_mode %}checked{% endif %} {% if not (fx_ok is defined and fx_ok) and not usd_mode %}disabled{% endif %}>Nhập theo USD, tự quy đổi</label>
+            </div>
+            {% if fx_note is defined and fx_note %}<p class="af-hint text-amber-800" id="fx-note">{{ fx_note }}</p>{% endif %}
+          </fieldset>
+          {% if fx_drift is defined and fx_drift %}<div class="af-callout af-callout-warn mt-2" role="note" id="fx-drift">{{ fx_drift }}
+            <label class="inline-flex items-center gap-1 ml-1"><input type="checkbox" class="af-check" name="budget_reconvert" value="1" id="budget-reconvert">Quy đổi lại khi lưu</label></div>{% endif %}
+          <div id="budget-usd-block" class="mt-3" {% if not usd_mode %}hidden{% endif %}>
+            <label class="af-label" for="budget-usd">Ngân sách (USD)</label>
+            <div class="af-input-affix max-w-xs"><input class="af-input tabular-nums" id="budget-usd" name="budget_usd" inputmode="decimal" autocomplete="off" value="{{ src.get('usd') or ('%.12g' % (t.budgets['USD'] or 0)) }}" aria-describedby="budget-usd-readback"><span class="af-affix" aria-hidden="true">USD</span></div>
+            <p class="af-readback" id="budget-usd-readback" aria-live="polite">{% if src %}Đã lưu: {% for c in ['VND', 'GBP', 'EUR'] %}{{ src.converted.get(c) }} {{ c }}{% if not loop.last %} · {% endif %}{% endfor %} (tỷ giá v{{ src.rate_version }}, làm tròn xuống){% endif %}</p>
+            <p class="af-hint">Tỷ giá {% if fx_updated_vn is defined and fx_updated_vn %}cập nhật lúc {{ fx_updated_vn }} (bản v{{ fx_version }}){% else %}chưa có{% endif %}. Số gửi lên TikTok là số theo tiền tệ của từng tài khoản ở bảng dưới, vẫn qua Budget Guard như thường.</p>
+          </div>
           <div class="af-table-wrap mt-4">
           <table class="af-table">
             <thead><tr><th class="w-24">Tiền tệ</th><th>Số tiền</th></tr></thead>
             <tbody>{% for c in B.CURRENCIES %}
               <tr><td><b>{{ c }}</b></td>
-                <td><input class="af-input af-input-sm tabular-nums" name="budget_{{ c }}" aria-label="Ngân sách {{ c }}" inputmode="decimal" value="{{ '%.12g' % (t.budgets[c] or 0) }}"></td></tr>
+                <td><input class="af-input af-input-sm tabular-nums" name="budget_{{ c }}" id="budget-cur-{{ c }}" aria-label="Ngân sách {{ c }}" inputmode="decimal" value="{{ '%.12g' % (t.budgets[c] or 0) }}" {% if usd_mode %}readonly{% endif %}></td></tr>
             {% endfor %}</tbody>
           </table>
           </div>
-          <div class="af-hint">Mỗi tài khoản dùng đúng số tiền theo tiền tệ của nó (VND / USD / GBP).</div>
+          <div class="af-hint">Mỗi tài khoản dùng đúng số tiền theo tiền tệ của nó (VND / USD / GBP / EUR).</div>
         </div>
         </div>
         <p class="af-hint" id="budget-moved-note" hidden>Đang tắt Tối ưu hóa ngân sách chiến dịch — đặt ngân sách ở <a href="#sec-schedule" class="text-tiktok">Nhóm quảng cáo › Ngân sách và lịch trình</a>.</p>
@@ -1124,5 +1143,45 @@
   window.AFTemplateForm = {update: () => update(), render: () => render()};
 })();
 </script>
-<script src="{{ url_for('static', filename='js/af-form.js') }}"></script>
+<script src="{{ url_for('static', filename='js/af-form.js') }}">
+/* QL-30: xem trước quy đổi USD (chỉ hiển thị; server tự tính lại khi lưu, làm tròn xuống). */
+(function () {
+  const box = document.getElementById('budget-input-mode');
+  if (!box) return;
+  let rates = {};
+  try { rates = JSON.parse(box.getAttribute('data-fx-rates') || '{}'); } catch (e) { rates = {}; }
+  const usdBlock = document.getElementById('budget-usd-block');
+  const usd = document.getElementById('budget-usd');
+  const out = document.getElementById('budget-usd-readback');
+  const cells = { VND: 'budget-cur-VND', USD: 'budget-cur-USD', GBP: 'budget-cur-GBP', EUR: 'budget-cur-EUR' };
+  const down = (n, cur) => cur === 'VND' ? Math.floor(n + 1e-9) : Math.floor(n * 100 + 1e-9) / 100;
+  function mode() { const r = box.querySelector('input[name=budget_input_mode]:checked'); return r ? r.value : 'currency'; }
+  function render() {
+    const on = mode() === 'usd';
+    if (usdBlock) usdBlock.hidden = !on;
+    Object.values(cells).forEach(id => { const el = document.getElementById(id); if (el) el.readOnly = on; });
+    if (!on || !usd) return;
+    const keep = document.getElementById('budget-reconvert');
+    if (keep && !keep.checked && usd.value === usd.defaultValue) {
+      if (out) out.textContent = 'Giữ số đã lưu theo tỷ giá cũ. Tích «Quy đổi lại khi lưu» để dùng tỷ giá mới.';
+      Object.values(cells).forEach(id => { const el = document.getElementById(id); if (el) el.value = el.defaultValue; });
+      return;
+    }
+    const v = Number(String(usd.value || '').replace(',', '.'));
+    if (!isFinite(v) || v <= 0 || !rates.VND) { if (out && usd.value) out.textContent = 'Nhập số USD dương.'; return; }
+    const parts = [];
+    ['VND', 'GBP', 'EUR'].forEach(c => {
+      const amt = down(v * Number(rates[c]), c);
+      const el = document.getElementById(cells[c]); if (el) el.value = String(amt);
+      parts.push(amt.toLocaleString('vi-VN') + ' ' + c);
+    });
+    const u = document.getElementById(cells.USD); if (u) u.value = String(down(v, 'USD'));
+    if (out) out.textContent = v.toLocaleString('vi-VN') + ' USD → ' + parts.join(' · ') + ' (làm tròn xuống, xem trước)';
+  }
+  box.addEventListener('change', render);
+  if (usd) usd.addEventListener('input', render);
+  const rc = document.getElementById('budget-reconvert'); if (rc) rc.addEventListener('change', render);
+  render();
+})();
+</script>
 {% endblock %}

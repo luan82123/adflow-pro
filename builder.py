@@ -803,9 +803,11 @@ def merge(spec: dict, overrides: dict | None) -> dict:
         merged["campaign"]["campaign_name"] = overrides["campaign_name"]
     budget_blocked = any("chưa có ngân sách" in str(item) for item in (merged.get("_errors") or []))
     if overrides.get("budget") not in (None, "") and not budget_blocked:
-        try:
-            amount = float(overrides["budget"])
-        except (TypeError, ValueError):
+        # Vá nợ RC (adflow-pro-rc-check-budget-merge.md): chỉ nhận số hữu hạn > 0.
+        # 0 / âm / NaN / inf / chữ thành _errors để runner dừng trước POST (fail-closed),
+        # thay vì gửi số khác số Guard đã xét.
+        amount = _num(overrides["budget"], default=-1.0)
+        if amount <= 0:
             merged.setdefault("_errors", []).append("Ngân sách không hợp lệ.")
             amount = None
         if amount is not None:

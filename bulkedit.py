@@ -203,6 +203,17 @@ def _guard_limits(store) -> dict:
 ROW_CAP = 1000
 
 
+def _fx_dialog(store) -> dict:
+    import fx
+
+    row = fx.load_rates(store)
+    ok, note = fx.usable(row)
+    return {
+        "fx_rates_js": {cur: str(row["rates"][cur]) for cur in fx.TARGETS} if row and ok else {},
+        "fx_note": note,
+    }
+
+
 def campaigns_context(store, api, args: dict) -> dict:
     import accstatus
     import readjob
@@ -373,6 +384,7 @@ def campaigns_context(store, api, args: dict) -> dict:
         ],
         "include_inactive": include_inactive,
         "read_job": readjob.summary(store.running_read_job()) if hasattr(store, "running_read_job") else {},
+        **_fx_dialog(store),
         "filters": filters,
         "counts": store.count_campaign_cache(),
         "cache": {"synced_at": synced, "error": cache_error},
@@ -487,6 +499,22 @@ def build_preview(store, api, form, actor: str) -> tuple[dict, int]:
     if not pairs:
         return {"plan_error": "Chưa chọn dòng nào.", "write_block": block, "plan": {}}, 400
     selected = _lookup(store, api, level, pairs)
+    fx_row = None
+    fx_warning = ""
+    usd_amount = None
+    if action == "budget" and op == "set_usd":
+        # QL-30: quy đổi TRƯỚC Guard. Số quy đổi được đóng băng trong bản xem trước;
+        # đổi tỷ giá sau đó không đổi số sẽ gửi (execute đọc đúng item["new"] đã ký digest).
+        import fx
+
+        fx_row = fx.load_rates(store)
+        ok, message = fx.usable(fx_row)
+        if not ok:
+            return {"plan_error": message, "write_block": block, "plan": {}}, 400
+        usd_amount = fx.parse_decimal(form.get("budget_value"))
+        if usd_amount is None or usd_amount <= 0 or usd_amount > fx.MAX_USD:
+            return {"plan_error": "Số USD không hợp lệ.", "write_block": block, "plan": {}}, 400
+        fx_warning = message
     if action == "budget" and op == "set":
         currencies = {row["currency"] for row in selected}
         if len(currencies) > 1:
@@ -513,9 +541,13 @@ def build_preview(store, api, form, actor: str) -> tuple[dict, int]:
             notes.append("Đã kẹp mức giảm về −99%.")
         if pct < 0:
             pct = 0
+    if action == "budget" and op == "set_usd" and fx_warning:
+        notes.append(fx_warning)
     op_label = {"enable": "Bật", "disable": "Tắt"}.get(action, "")
     if action == "budget" and op == "set":
         op_label = "Đặt số cố định"
+    elif action == "budget" and op == "set_usd":
+        op_label = f"Đặt theo USD: {usd_amount:f} USD"
     elif op == "inc_pct":
         op_label = f"Tăng {pct:g}%"
     elif op == "dec_pct":
@@ -547,6 +579,27 @@ def build_preview(store, api, form, actor: str) -> tuple[dict, int]:
                     new = old
                 else:
                     new = parsed
+            elif op == "set_usd":
+                import fx
+
+                cur = str(row["currency"] or "").upper()
+                if cur not in ("USD",) + fx.TARGETS:
+                    preblocked.append(f"Chưa có tỷ giá cho {cur or 'tài khoản này'}. Không quy đổi.")
+                    new = old
+                else:
+                    converted = fx.convert(usd_amount, cur, fx_row)
+                    if converted <= 0:
+                        preblocked.append(f"{usd_amount:f} USD quy đổi ra 0 {cur}.")
+                        new = old
+                    else:
+                        new = float(converted)
+                        if cur == "USD":
+                            note_parts.append(f"{usd_amount:f} USD (không quy đổi).")
+                        else:
+                            rate = fx_row["rates"][cur]
+                            note_parts.append(
+                                f"{usd_amount:f} USD → {converted:f} {cur} (tỷ giá {rate.normalize():f}, bản v{fx_row['version']}, làm tròn xuống)."
+                            )
             elif op in ("inc_pct", "dec_pct") and old:
                 factor = (100 + pct) / 100 if op == "inc_pct" else (100 - pct) / 100
                 new = _round_money(float(old) * factor, row["currency"])
@@ -574,6 +627,7 @@ def build_preview(store, api, form, actor: str) -> tuple[dict, int]:
                 "action": action,
                 "budget_op": op,
                 "budget_value": form.get("budget_value") or "",
+                "fx_version": (fx_row or {}).get("version") if op == "set_usd" else None,
                 "op_label": op_label,
                 "note": " ".join(part for part in note_parts if part),
                 "preblocked": bool(preblocked),

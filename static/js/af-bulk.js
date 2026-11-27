@@ -129,15 +129,25 @@
       var curList = Object.keys(curs);
       var cur = curList[0] || 'VND';
       var o = op(), raw = input.value, v = o === 'set' ? parseAmount(raw, cur) : parseAmount(raw, 'USD');
+      var fx = {}; try { fx = JSON.parse((dlg && dlg.getAttribute('data-fx-rates')) || '{}'); } catch (e) { fx = {}; }
+      fx.USD = '1';
       var res = { sel: sel, editable: editable, skip: sel.length - editable.length, curList: curList, cur: cur, op: o, v: v, error: '', warn: 0, block: 0, maxRatio: 0, sample: null };
       if (!raw.trim()) { res.error = ''; res.empty = true; return res; }
-      if (!isFinite(v) || v <= 0) { res.error = o === 'set' ? 'Nhập số tiền lớn hơn 0.' : 'Nhập phần trăm lớn hơn 0.'; return res; }
+      if (!isFinite(v) || v <= 0) { res.error = (o === 'set' || o === 'set_usd') ? 'Nhập số tiền lớn hơn 0.' : 'Nhập phần trăm lớn hơn 0.'; return res; }
+      if (o === 'set_usd' && !fx.VND) { res.error = 'Chưa có tỷ giá dùng được. Cập nhật ở Cài đặt → Tỷ giá quy đổi.'; return res; }
       if (o === 'set' && curList.length > 1) { res.error = 'Các dòng đã chọn dùng nhiều tiền tệ (' + curList.join(', ') + '). Đặt số cố định chỉ áp cho một tiền tệ: dùng % hoặc lọc theo một TKQC.'; return res; }
       if (o === 'dec_pct' && v >= 100) { res.error = 'Chỉ giảm tối đa 99%.'; return res; }
       if (o === 'inc_pct' && v > 1000) { res.error = 'Chỉ tăng tối đa 1000% mỗi lần.'; return res; }
       editable.forEach(function (tr) {
         var c = tr.getAttribute('data-currency'), old = parseFloat(tr.getAttribute('data-budget') || '0');
-        var nv = o === 'set' ? v : round(old * (o === 'inc_pct' ? (1 + v / 100) : (1 - v / 100)), c);
+        var nv;
+        if (o === 'set') nv = v;
+        else if (o === 'set_usd') {
+          if (!fx[c]) { res.block++; return; }
+          var raw2 = v * Number(fx[c]);
+          nv = INT_CUR[c] ? Math.floor(raw2 + 1e-9) : Math.floor(raw2 * 100 + 1e-9) / 100; /* làm tròn xuống như server */
+        }
+        else nv = round(old * (o === 'inc_pct' ? (1 + v / 100) : (1 - v / 100)), c);
         if (!res.sample) res.sample = { name: tr.getAttribute('data-name'), old: old, nv: nv, cur: c };
         if (old > 0) { var ratio = nv / old; if (ratio > res.maxRatio) res.maxRatio = ratio; if (ratio >= ZERO_FACTOR) res.warn++; }
         var mx = parseFloat(tr.getAttribute('data-guard-max') || ''), mn = parseFloat(tr.getAttribute('data-guard-min') || '');
@@ -148,12 +158,13 @@
     function show(el, text) { el.textContent = text || ''; el.classList.toggle('hidden', !text); }
     function budgetUpdate() {
       var s = budgetState(), o = s.op;
-      $('#budget-affix').textContent = o === 'set' ? (s.curList.length === 1 ? s.cur : (s.curList.length ? 'Nhiều tiền tệ' : 'VND')) : '%';
-      $('#budget-value-label').textContent = o === 'set' ? 'Ngân sách mới' : (o === 'inc_pct' ? 'Tăng thêm (%)' : 'Giảm bớt (%)');
+      $('#budget-affix').textContent = o === 'set_usd' ? 'USD' : (o === 'set' ? (s.curList.length === 1 ? s.cur : (s.curList.length ? 'Nhiều tiền tệ' : 'VND')) : '%');
+      $('#budget-value-label').textContent = o === 'set_usd' ? 'Ngân sách mới (USD, tự quy đổi theo tiền tệ từng TK)' : (o === 'set' ? 'Ngân sách mới' : (o === 'inc_pct' ? 'Tăng thêm (%)' : 'Giảm bớt (%)'));
       input.placeholder = o === 'set' ? (s.cur === 'VND' ? 'vd: 500.000' : 'vd: 50') : 'vd: 20';
       var rb = $('#budget-readback');
       if (s.empty || s.error) rb.textContent = '';
       else if (o === 'set') rb.innerHTML = 'Bạn nhập: <strong>' + fmt(s.v, s.cur) + ' ' + s.cur + '</strong>' + (words(s.v) ? ' (' + words(s.v) + ')' : '');
+      else if (o === 'set_usd' && s.sample) rb.innerHTML = 'Ví dụ “' + s.sample.name.replace(/</g, '&lt;') + '”: ' + fmt(s.v, 'USD') + ' USD → <strong>' + fmt(s.sample.nv, s.sample.cur) + ' ' + s.sample.cur + '</strong> (làm tròn xuống). Số thật sẽ hiện ở bước xem trước.';
       else if (s.sample) rb.innerHTML = 'Ví dụ “' + s.sample.name.replace(/</g, '&lt;') + '”: ' + fmt(s.sample.old, s.sample.cur) + ' → <strong>' + fmt(s.sample.nv, s.sample.cur) + ' ' + s.sample.cur + '</strong>';
       else rb.textContent = '';
       var err = $('#budget-error'); show(err, s.error); input.classList.toggle('is-error', !!s.error); input.setAttribute('aria-invalid', s.error ? 'true' : 'false');

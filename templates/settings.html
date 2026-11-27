@@ -207,6 +207,38 @@
 {% endif %}
 
 {% if current_user and current_user.role == 'admin' %}
+{#- QL-30: tỷ giá quy đổi USD. POST /settings action=fx_rates fx_VND fx_GBP fx_EUR [fx_confirm=1]. Không lấy tỷ giá online. -#}
+<div class="af-card" id="fx-rates">
+  <div class="af-card-title">Tỷ giá quy đổi (cho «Nhập theo USD»)</div>
+  {% if fx_row is defined and fx_row %}
+    <p class="text-sm" id="fx-current">1 USD = {% for c in fx_targets %}<b class="tabular-nums">{{ '{:,}'.format(fx_row.rates[c]).replace(',', '.') if c == 'VND' else fx_row.rates[c] }}</b> {{ c }}{% if not loop.last %} · {% endif %}{% endfor %}</p>
+    <p class="af-hint !mt-0.5" id="fx-updated">Cập nhật bởi {{ fx_row.actor or '—' }} lúc {{ fx_updated_vn }} · bản v{{ fx_row.version }}</p>
+  {% else %}
+    <p class="text-sm text-gray-600" id="fx-current">Chưa có tỷ giá. Ngân sách vẫn nhập theo từng tiền tệ như cũ.</p>
+  {% endif %}
+  {% if fx_message %}<div class="af-callout {{ 'af-callout-block' if fx_state in ['block'] else 'af-callout-warn' if fx_state == 'warn' else 'af-callout-info' }} mt-2" role="note" id="fx-fresh">{{ fx_message }}</div>{% endif %}
+  {% if current_user and current_user.role == 'admin' %}
+  <form method="post" class="grid sm:grid-cols-4 gap-3 mt-3 items-end" id="fx-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="fx_rates">
+    {% for c in fx_targets %}
+    <div><label class="af-label" for="fx-{{ c }}">1 USD = ? {{ c }}</label>
+      <input class="af-input tabular-nums" id="fx-{{ c }}" name="fx_{{ c }}" inputmode="decimal" autocomplete="off" required
+             value="{{ fx_pending.get(c) if fx_pending and fx_pending.get(c) else (fx_row.rates[c] if fx_row else '') }}" placeholder="{{ '25400' if c == 'VND' else '0.79' if c == 'GBP' else '0.92' }}"></div>
+    {% endfor %}
+    <div class="flex flex-col gap-1">
+      {% if fx_pending %}<label class="text-xs text-amber-800 inline-flex items-center gap-1"><input type="checkbox" class="af-check" name="fx_confirm" value="1">Tôi đã kiểm tra, số này đúng</label>{% endif %}
+      <button class="af-btn af-btn-secondary w-fit">Lưu tỷ giá</button>
+    </div>
+  </form>
+  <p class="af-hint">Số quy đổi luôn được làm tròn XUỐNG (VND tới 1 đồng, GBP/EUR tới 0,01). Đổi tỷ giá không tự đổi ngân sách của mẫu đã lưu. Tỷ giá cũ hơn {{ 7 }} ngày sẽ được nhắc; cũ hơn 30 ngày thì không quy đổi.</p>
+  {% endif %}
+  {% if fx_history is defined and fx_history|length > 1 %}
+  <details class="mt-2"><summary class="text-xs text-gray-600 cursor-pointer">Lịch sử tỷ giá</summary>
+    <ul class="text-xs text-gray-600 mt-1">{% for h in fx_history %}<li>v{{ h.version }} · {{ h.created_at }} UTC · {{ h.actor or '—' }} · {{ h.rates_json }}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+</div>
+
 <div class="af-card" id="budget-guard">
   <div class="af-card-title">Budget Guard</div>
   <p class="af-hint">Trần ngân sách ngày theo tiền tệ và cấp. Mức tối thiểu lấy từ ngưỡng đã lưu. Trần phải lớn hơn hoặc bằng mức tối thiểu.</p>

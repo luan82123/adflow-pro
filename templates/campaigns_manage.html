@@ -253,7 +253,7 @@
   {% endif %}
 
   {# ---------- Hộp nhập ngân sách (dialog). Nằm trong form nên các ô được gửi cùng items[] ---------- #}
-  <dialog class="af-dialog" id="budget-dialog" aria-labelledby="budget-title" aria-describedby="budget-desc">
+  <dialog class="af-dialog" id="budget-dialog" aria-labelledby="budget-title" aria-describedby="budget-desc" data-fx-rates='{{ (fx_rates_js if fx_rates_js is defined else {})|tojson }}'>
     <div class="af-dialog-head">
       <div>
         <h2 class="af-dialog-title" id="budget-title">Sửa ngân sách</h2>
@@ -268,6 +268,7 @@
           <label><input type="radio" name="budget_op" value="set" checked>Đặt số cố định</label>
           <label><input type="radio" name="budget_op" value="inc_pct">Tăng theo %</label>
           <label><input type="radio" name="budget_op" value="dec_pct">Giảm theo %</label>
+          {% if fx_rates_js is defined and fx_rates_js %}<label title="Quy đổi theo tỷ giá ở Cài đặt, làm tròn xuống"><input type="radio" name="budget_op" value="set_usd">Đặt theo USD</label>{% endif %}
         </div>
       </fieldset>
       <div>

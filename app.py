@@ -863,6 +863,45 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         template.video_id = video_id
         return errors
 
+    def _apply_budget_input_mode(current, stored_spec: dict, form) -> list[str]:
+        """QL-30. Server tự quy đổi; số trên form (client) không được tin.
+
+        - «Theo từng tiền tệ» (mặc định): giữ số nhập tay, bỏ budget_source.
+        - «Theo USD»: quy đổi bằng tỷ giá hiện tại và ghi cứng số theo tiền tệ vào mẫu.
+          Nếu mẫu đã lưu cùng số USD với bản tỷ giá cũ và người dùng KHÔNG bấm «Quy đổi lại»,
+          giữ nguyên số đã lưu (tỷ giá đổi không làm đổi tiền âm thầm).
+        """
+        import fx
+
+        mode = "usd" if form.get("budget_input_mode") == "usd" else "currency"
+        if mode == "currency":
+            current.budget_input_mode = "currency"
+            if hasattr(current, "budget_source"):
+                current.budget_source = None
+            return []
+        posted = fx.parse_decimal(form.get("budget_usd"))
+        old_source = (stored_spec or {}).get("budget_source") if isinstance(stored_spec, dict) else None
+        reconvert = form.get("budget_reconvert") == "1"
+        if (
+            isinstance(old_source, dict)
+            and posted is not None
+            and fx.parse_decimal(old_source.get("usd")) == fx.round_for(posted, "USD")
+            and not reconvert
+            and isinstance(stored_spec.get("budgets"), dict)
+        ):
+            current.budgets = dict(stored_spec["budgets"])
+            current.budget_input_mode = "usd"
+            current.budget_source = dict(old_source)
+            return []
+        data = {"budgets": dict(current.budgets or {})}
+        errors = fx.apply_usd_budget(data, store, form.get("budget_usd"))
+        if errors:
+            return errors
+        current.budgets = data["budgets"]
+        current.budget_input_mode = "usd"
+        current.budget_source = data["budget_source"]
+        return []
+
     def _template_context(template, errors=None, name="", tid=None):
         selected = session.get("selected") or []
         chosen = [row for row in store.list_accounts() if not selected or row["advertiser_id"] in selected]
@@ -877,7 +916,17 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         if getattr(template, "mode", None) == "manual":
             template.mode = "legacy"
         media, library = _present_media(template)
+        import fx
+
+        fx_row = fx.load_rates(store)
+        fx_ok, fx_note = fx.usable(fx_row)
         return dict(
+            fx_rates_js={cur: str(fx_row["rates"][cur]) for cur in fx.TARGETS} if fx_row and fx_ok else {},
+            fx_note=fx_note,
+            fx_ok=fx_ok,
+            fx_version=fx_row["version"] if fx_row else 0,
+            fx_updated_vn=_vn_clock(fx_row["created_at"]) if fx_row else "",
+            fx_drift=fx.template_rate_drift(template.as_dict() if hasattr(template, "as_dict") else {}, store),
             t=template,
             name=name,
             tid=tid,
@@ -926,7 +975,9 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         errors = []
         if request.method == "POST":
             current = builder.form_to_template(request.form)
+            fx_errors = _apply_budget_input_mode(current, (stored or {}).get("spec") or {}, request.form)
             blobs, magic_errors = _read_new_videos()
+            magic_errors = fx_errors + magic_errors
             cover_error = _apply_posted_cover(current)
             if cover_error:
                 magic_errors.append(cover_error)
@@ -2201,11 +2252,48 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             target = url_for("settings")
         return redirect(target)
 
+    def _fx_context() -> dict:
+        import fx
+
+        row = fx.load_rates(store)
+        return {
+            "fx_row": row,
+            "fx_state": fx.freshness(row),
+            "fx_message": fx.freshness_message(row),
+            "fx_history": store.list_fx_rates(5),
+            "fx_targets": fx.TARGETS,
+            "fx_pending": session.get("fx_pending") or {},
+            "fx_updated_vn": _vn_clock(row["created_at"]) if row else "",
+        }
+
+    def _vn_clock(text: str) -> str:
+        import bulkedit
+
+        return bulkedit.vn_text(text) + " (UTC+7)" if text else ""
+
     @app.route("/settings", methods=["GET", "POST"])
     def settings():
         if request.method == "POST":
             action = request.form.get("action") or ""
             minimum_fields = [key for key in request.form if str(key).startswith("min_")]
+            if action == "fx_rates":
+                # QL-30: chỉ quản trị viên. Tỷ giá đổi số tiền quy đổi nên coi như cài đặt tiền.
+                if not g.user or g.user.get("role") != "admin":
+                    abort(403)
+                import fx
+
+                values = {cur: request.form.get(f"fx_{cur}") for cur in fx.TARGETS}
+                confirmed = request.form.get("fx_confirm") == "1"
+                saved, fx_errors, odd = fx.save_rates(store, values, _actor(), confirmed=confirmed)
+                if fx_errors:
+                    for message in fx_errors:
+                        flash(message, "error")
+                    if odd and not confirmed:
+                        session["fx_pending"] = {cur: str(values.get(cur) or "") for cur in fx.TARGETS}
+                    return redirect(url_for("settings") + "#fx-rates")
+                session.pop("fx_pending", None)
+                flash(f"Đã lưu tỷ giá (bản v{saved['version']}). Mẫu đã lưu theo USD giữ nguyên số tiền cho tới khi bạn quy đổi lại.", "success")
+                return redirect(url_for("settings") + "#fx-rates")
             if action == "budget_guard":
                 if not g.user or g.user.get("role") != "admin":
                     abort(403)
@@ -2350,6 +2438,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
                         otpauth_uri=otpauth_uri(g.user["email"], pending) if pending and g.user else "",
                         totp_qr=qr_svg(otpauth_uri(g.user["email"], pending)) if pending and g.user else "",
                         audit=store.recent_audit(20),
+                        **_fx_context(),
                         oauth_mode=_oauth_is_broker() and "broker" or "byo",
                         broker_ready=broker_ready(),
                         oauth_confirm=requested,
@@ -2486,6 +2575,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             otpauth_uri=otpauth_uri(g.user["email"], pending) if pending and g.user else "",
             totp_qr=qr_svg(otpauth_uri(g.user["email"], pending)) if pending and g.user else "",
             audit=store.recent_audit(20),
+            **_fx_context(),
             oauth_mode=mode_name,
             broker_ready=broker_ready(),
             oauth_confirm="",
@@ -3813,10 +3903,31 @@ def _display_job_name(job: dict, store: Storage) -> str:
     return spec["campaign"]["campaign_name"] or raw
 
 
+_CSV_FORMULA_LEADS = set("=+-@|") | {"\uff1d", "\uff0b", "\uff0d", "\uff20", "\uff5c"}
+
+
 def csv_cell(value) -> str:
+    """Chặn công thức khi mở CSV bằng Excel/LibreOffice/Sheets.
+
+    Bỏ qua mọi khoảng trắng Unicode, ký tự điều khiển và ký tự vô hình ở đầu (NBSP, zero-width,
+    BOM, xuống dòng…) rồi mới xét ký tự đầu, kể cả dạng toàn-độ-rộng (＝＋－＠). Có nguy cơ thì
+    thêm dấu nháy đơn ở đầu để ô được hiểu là chữ.
+    """
+    import unicodedata
+
     text = "" if value is None else str(value)
-    probe = text.lstrip(" \t")
-    if text[:1] in ("\t", "\r") or probe[:1] in ("=", "+", "-", "@"):
+    if not text:
+        return text
+    index = 0
+    while index < len(text):
+        ch = text[index]
+        if ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf", "Zs", "Zl", "Zp"):
+            index += 1
+            continue
+        break
+    leading_control = index > 0 and any(unicodedata.category(c) in ("Cc", "Cf") for c in text[:index])
+    first = text[index] if index < len(text) else ""
+    if leading_control or first in _CSV_FORMULA_LEADS:
         return "'" + text
     return text
 

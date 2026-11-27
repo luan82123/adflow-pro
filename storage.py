@@ -290,6 +290,12 @@ CREATE TABLE IF NOT EXISTS account_status_meta (
     error TEXT NOT NULL DEFAULT '',
     error_at TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS fx_rates (
+    version INTEGER PRIMARY KEY AUTOINCREMENT,
+    rates_json TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS account_sync_meta (
     advertiser_id TEXT NOT NULL,
     level TEXT NOT NULL,
@@ -606,6 +612,19 @@ class Storage:
     def account_sync_meta(self, level: str) -> dict[str, dict]:
         rows = self._all("SELECT * FROM account_sync_meta WHERE level = ?", (level,))
         return {str(row["advertiser_id"]): row for row in rows}
+
+    # ---- QL-30: tỷ giá quy đổi (bản ghi chỉ thêm, không sửa) ----
+    def add_fx_rates(self, rates_json: str, actor: str) -> int:
+        return self._write(
+            "INSERT INTO fx_rates (rates_json, actor, created_at) VALUES (?,?,?)",
+            (rates_json, actor or "", _utc_now()),
+        )
+
+    def latest_fx_rates(self) -> dict | None:
+        return self._one("SELECT * FROM fx_rates ORDER BY version DESC LIMIT 1")
+
+    def list_fx_rates(self, limit: int = 10) -> list[dict]:
+        return self._all("SELECT * FROM fx_rates ORDER BY version DESC LIMIT ?", (int(limit),))
 
     # ---- QL-32: trạng thái tài khoản ----
     def update_account_status(self, statuses: dict[str, str], checked_at: str) -> int:
