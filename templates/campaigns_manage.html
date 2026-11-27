@@ -121,7 +121,6 @@
 {% endif %}
 <form class="af-filterbar" method="get" action="{{ url_for('campaigns_manage') if ui.has_ep('campaigns_manage') else '' }}" role="search" aria-label="Lọc {{ lvl_name }}">
   <input type="hidden" name="level" value="{{ level }}">
-  {% if f.get('acc_status') %}<input type="hidden" name="acc_status" value="{{ f.get('acc_status') }}">{% endif %}
   <div class="af-field">
     <label class="af-label" for="f-adv">Tài khoản QC</label>
     <select class="af-select af-input-sm" id="f-adv" name="advertiser_id">
@@ -138,8 +137,19 @@
     </select>
   </div>
   {% endif %}
+  {% if acc_status_order is defined and acc_status_order %}
   <div class="af-field">
-    <label class="af-label" for="f-status">Trạng thái</label>
+    <label class="af-label" for="f-acc-status">Trạng thái TK</label>
+    <select class="af-select af-input-sm" id="f-acc-status" name="acc_status" onchange="this.form.requestSubmit()">
+      <option value="">Tất cả TK{% if accounts is defined %} ({{ accounts|length }}){% endif %}</option>
+      {% for key in acc_status_order %}
+      <option value="{{ key }}" {% if f.get('acc_status') == key %}selected{% endif %}{% if not sc.get(key) and f.get('acc_status') != key %} disabled{% endif %}>{{ acc_status_labels[key] }} ({{ sc.get(key) or 0 }})</option>
+      {% endfor %}
+    </select>
+  </div>
+  {% endif %}
+  <div class="af-field">
+    <label class="af-label" for="f-status">Trạng thái chiến dịch</label>
     <select class="af-select af-input-sm" id="f-status" name="status">
       <option value="">Tất cả</option>
       <option value="ENABLE" {% if f.get('status') == 'ENABLE' %}selected{% endif %}>Đang bật</option>
