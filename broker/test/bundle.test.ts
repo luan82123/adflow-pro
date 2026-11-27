@@ -69,11 +69,14 @@ describe("upload metadata", () => {
       "RL_REVOKE",
       "RL_IP_START",
       "RL_IP_REVOKE",
+      "RL_ACTIVATE",
     ]);
+    expect(metadata.bindings.find((binding) => binding.name === "LICENSE_DB")).toMatchObject({ type: "d1" });
     const blob = JSON.stringify(metadata);
     expect(blob).not.toContain("TIKTOK_APP_SECRET");
     expect(blob).not.toContain("STATE_HMAC_KEY");
     expect(blob).not.toContain("BROKER_SIGNING_KEY");
+    expect(blob).not.toContain("LICENSE_SIGNING_KEY");
     expect(blob).not.toContain("BEGIN PRIVATE");
   });
 });
