@@ -809,8 +809,44 @@ class TikTokAPI:
     def advertiser_info(self, advertiser_ids: list[str]) -> dict:
         return self._request("GET", "/advertiser/info/", params={"advertiser_ids": advertiser_ids})
 
-    def pixel_list(self, advertiser_id: str) -> dict:
-        return self._request("GET", "/pixel/list/", params={"advertiser_id": advertiser_id, "page": 1, "page_size": 20})
+    def pixel_list(self, advertiser_id: str, pixel_id: str = "") -> dict:
+        """Mọi trang pixel (TikTok cho tối đa 20/trang). Bản RC chỉ đọc trang 1 nên TK >20 pixel mất pixel."""
+        rows: list[dict] = []
+        page = 1
+        info: dict = {}
+        while page <= 50:
+            params = {"advertiser_id": advertiser_id, "page": page, "page_size": 20}
+            if pixel_id:
+                params["filtering"] = {"pixel_id": str(pixel_id)}
+            data = self._request("GET", "/pixel/list/", params=params) or {}
+            rows.extend(data.get("pixels") or data.get("list") or [])
+            info = data.get("page_info") if isinstance(data.get("page_info"), dict) else {}
+            try:
+                total = int(info.get("total_page") or 1)
+            except (TypeError, ValueError):
+                total = 1
+            if page >= total:
+                break
+            page += 1
+        return {"pixels": rows, "page_info": info}
+
+    def pixel_event_stats(self, advertiser_id: str, pixel_ids: list[str], start_date: str, end_date: str) -> dict:
+        """QL-28: số lần bắn theo sự kiện (tối đa 10 pixel, 30 ngày, giờ UTC). Chỉ đọc."""
+        return self._request(
+            "GET",
+            "/pixel/event/stats/",
+            params={"advertiser_id": advertiser_id, "pixel_ids": [str(item) for item in pixel_ids][:10],
+                    "date_range": {"start_date": start_date, "end_date": end_date}},
+        )
+
+    def custom_conversion_list(self, advertiser_id: str, pixel_id: str) -> dict:
+        """QL-28: chuyển đổi tùy chỉnh gắn với một pixel. Chỉ đọc."""
+        return self._request(
+            "GET",
+            "/custom_conversion/list/",
+            params={"advertiser_id": advertiser_id, "event_source_type": "PIXEL", "event_source_id": str(pixel_id),
+                    "page": 1, "page_size": 1000},
+        )
 
     def identity_get(self, advertiser_id: str) -> dict:
         return self._request("GET", "/identity/get/", params={"advertiser_id": advertiser_id, "page": 1, "page_size": 20})

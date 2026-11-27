@@ -1021,6 +1021,18 @@ class ItemRunner:
                 return {"ok": False, "errors": [bind_error], "payloads": {}, "created": {"campaign_id": "", "adgroup_id": "", "ad_ids": []}}
             if not dry_run:
                 ensure_video_cover(self.store, self.api_factory(), merged, advertiser_id)
+        cc_id = str(((merged.get("adgroup") or {}).get("custom_conversion_id")) or "").strip()
+        if cc_id and not errors and not dry_run:
+            # QL-28: kiểm lại chuyển đổi tùy chỉnh bằng lần đọc mới ngay trước khi tạo, để bộ chọn cũ
+            # (cache 2 giờ) không gửi CC đã hết hoạt động hoặc sai sự kiện. Lỗi thì không POST.
+            import pixelevents
+
+            group = merged.get("adgroup") or {}
+            cc_error = pixelevents.check_custom_conversion(
+                self.api_factory(), advertiser_id, str(group.get("pixel_id") or ""), cc_id, str(group.get("optimization_event") or "")
+            )
+            if cc_error:
+                return {"ok": False, "errors": [cc_error], "payloads": {}, "created": {"campaign_id": "", "adgroup_id": "", "ad_ids": []}}
         index = (item.get("overrides") or {}).get("_item_index", 0)
         if launch_version:
             run_key = f"{launch_version}:{advertiser_id}:{index}"

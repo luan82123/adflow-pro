@@ -302,6 +302,13 @@ CREATE TABLE IF NOT EXISTS user_prefs (
     value TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (email, pref_key)
 );
+CREATE TABLE IF NOT EXISTS pixel_event_cache (
+    advertiser_id TEXT NOT NULL,
+    pixel_id TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    PRIMARY KEY (advertiser_id, pixel_id)
+);
 CREATE TABLE IF NOT EXISTS fx_rates (
     version INTEGER PRIMARY KEY AUTOINCREMENT,
     rates_json TEXT NOT NULL,
@@ -656,6 +663,26 @@ class Storage:
             "INSERT INTO user_prefs (email, pref_key, value) VALUES (?,?,?) ON CONFLICT(email, pref_key) DO UPDATE SET value = excluded.value",
             (email or "", key, value),
         )
+
+    # ---- QL-28: sự kiện theo pixel ----
+    def get_pixel_events(self, advertiser_id: str, pixel_id: str) -> dict | None:
+        row = self._one("SELECT * FROM pixel_event_cache WHERE advertiser_id = ? AND pixel_id = ?", (str(advertiser_id), str(pixel_id)))
+        if not row:
+            return None
+        try:
+            row["payload"] = json.loads(row.get("payload") or "null")
+        except (TypeError, ValueError):
+            return None
+        return row
+
+    def put_pixel_events(self, advertiser_id: str, pixel_id: str, payload: dict) -> str:
+        fetched = _utc_now()
+        self._exec(
+            "INSERT INTO pixel_event_cache (advertiser_id, pixel_id, payload, fetched_at) VALUES (?,?,?,?) "
+            "ON CONFLICT(advertiser_id, pixel_id) DO UPDATE SET payload = excluded.payload, fetched_at = excluded.fetched_at",
+            (str(advertiser_id), str(pixel_id), json.dumps(payload, ensure_ascii=False), fetched),
+        )
+        return fetched
 
     # ---- QL-30: tỷ giá quy đổi (bản ghi chỉ thêm, không sửa) ----
     def add_fx_rates(self, rates_json: str, actor: str) -> int:

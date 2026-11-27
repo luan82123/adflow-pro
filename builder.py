@@ -730,6 +730,7 @@ def empty_spec() -> dict:
             "pixel_by_account": {},
             "promotion_target_type": "",
             "optimization_event": "",
+            "custom_conversion_id": "",
             "pacing": "PACING_MODE_SMOOTH",
             "targeting_optimization_mode": "MANUAL",
         },
@@ -1229,6 +1230,14 @@ def validate(spec: dict) -> list[str]:
             errors.append("Mục tiêu này cần sự kiện tối ưu gắn với pixel.")
         elif allowed and event not in allowed:
             errors.append(f"Sự kiện tối ưu {event} không hợp với mục tiêu này.")
+    if str(adgroup.get("custom_conversion_id") or "").strip():
+        # QL-28 v1: chuyển đổi tùy chỉnh gắn với MỘT pixel, nên chỉ cho chế độ dùng chung một pixel.
+        if adgroup.get("pixel_mode") != "all" or not str(adgroup.get("pixel_id") or "").strip():
+            errors.append("Chuyển đổi tùy chỉnh chỉ dùng khi chọn một pixel chung cho mọi tài khoản.")
+        if goal != "CONVERT":
+            errors.append("Chuyển đổi tùy chỉnh chỉ dùng với mục đích tối ưu Chuyển đổi.")
+        if not event:
+            errors.append("Chuyển đổi tùy chỉnh cần sự kiện tối ưu khớp sự kiện gốc.")
     if adgroup.get("schedule_type") == "SCHEDULE_START_END" and not adgroup.get("schedule_end_time"):
         errors.append("Lịch có ngày kết thúc cần schedule_end_time.")
     dayparting = adgroup.get("dayparting") or ""
@@ -1543,6 +1552,10 @@ def payloads(advertiser_id: str, spec: dict, bc_id: str = "", run_key: str = "")
     goal = str(adgroup.get("optimization_goal") or "")
     if optimization_event_required(objective, goal, _has_pixel(adgroup)) and adgroup.get("optimization_event"):
         adgroup_body["optimization_event"] = adgroup["optimization_event"]
+        cc_id = str(adgroup.get("custom_conversion_id") or "").strip()
+        if cc_id and goal == "CONVERT" and adgroup_body.get("pixel_id"):
+            # v1.3 adgroup/create: hợp lệ khi có pixel_id, goal CONVERT, optimization_event = sự kiện gốc của CC.
+            adgroup_body["custom_conversion_id"] = cc_id
     if campaign.get("objective_type") == "WEB_CONVERSIONS":
         dest = campaign.get("sales_destination") or "WEBSITE"
         app_id = str(adgroup.get("app_id") or campaign.get("app_id") or "")
@@ -1938,6 +1951,7 @@ class TemplateData:
             "roas_bid": "",
             "video_id": "",
             "identity_id": "",
+            "custom_conversion_id": "",
             "deep_bid_type": "VO_MIN_ROAS",
             "product_specific_type": "ALL",
             "catalog_id": "",
@@ -2126,6 +2140,7 @@ def template_to_spec(template) -> dict:
     adgroup["pixel_by_account"] = data.get("pixel_map") or {}
     adgroup["pixel_match"] = data.get("pixel_match") or ""
     adgroup["optimization_event"] = data.get("optimization_event") or ""
+    adgroup["custom_conversion_id"] = str(data.get("custom_conversion_id") or "").strip()
     raw_locations = str(data.get("locations") or "VN")
     codes = []
     for piece in raw_locations.replace(";", ",").split(","):
@@ -2168,6 +2183,7 @@ def template_to_spec(template) -> dict:
         adgroup["interest_category_ids"] = interests
     if str(adgroup.get("optimization_goal") or "") in GOALS_WITHOUT_EVENT:
         adgroup["optimization_event"] = ""
+        adgroup["custom_conversion_id"] = ""
     ad = spec["ad"]
     ad["ad_name"] = data.get("ad_name") or campaign["campaign_name"]
     ad["ad_texts"] = [text for text in (data.get("ad_texts") or []) if str(text).strip()] or ["Quang cao"]
@@ -2243,6 +2259,7 @@ def form_to_template(form) -> TemplateData:
         "daypart_from",
         "daypart_to",
         "optimization_event",
+        "custom_conversion_id",
         "pixel_match",
         "pixel_mode",
         "pixel_id",
@@ -2366,6 +2383,7 @@ def drop_unused_optimization_event(data: dict) -> None:
     )
     if goal in GOALS_WITHOUT_EVENT:
         data["optimization_event"] = ""
+        data["custom_conversion_id"] = ""
 
 
 def validate_template(template) -> list[str]:
@@ -2430,6 +2448,7 @@ def spec_from_form(form) -> dict:
             pixel_by[str(key)[len("pixel_for_") :]] = form.get(key)
     adgroup["pixel_by_account"] = pixel_by
     adgroup["optimization_event"] = form.get("optimization_event") or ""
+    adgroup["custom_conversion_id"] = str(form.get("custom_conversion_id") or "").strip()
     adgroup["pacing"] = form.get("pacing") or "PACING_MODE_SMOOTH"
     adgroup["targeting_optimization_mode"] = form.get("targeting_optimization_mode") or "MANUAL"
     ad = spec["ad"]

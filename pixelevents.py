@@ -1,0 +1,188 @@
+"""QL-28 phần A: sự kiện tối ưu theo từng pixel, giống Ads Manager.
+
+Nguồn (chỉ đọc):
+- /pixel/list/ (lọc pixel_id): sự kiện tiêu chuẩn. optimization_event = null (vd PAGE_VIEW) thì không tối ưu được.
+- /pixel/event/stats/: số lần bắn 7 / 30 ngày để suy trạng thái. TikTok không có trường trạng thái cho
+  sự kiện tiêu chuẩn; Ads Manager dùng cửa sổ 90 ngày, API chỉ cho 30 ngày → vài sự kiện có thể hiện
+  «Đang chờ» trong khi Ads Manager ghi «Không có hoạt động gần đây». UI có giải thích.
+- /custom_conversion/list/: chuyển đổi tùy chỉnh, có activity_status chính thức.
+
+Thiếu quyền (scope) cho stats hoặc custom conversion KHÔNG làm hỏng danh sách: trả cảnh báo, trạng thái «Chưa rõ».
+Cache 2 giờ (TikTok làm mới sự kiện 2–4 giờ/lần). «Làm mới» bỏ qua cache.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+from redact import redact
+
+TTL_SECONDS = 2 * 3600
+ACTIVE = "ACTIVE"
+QUIET = "NO_RECENT_ACTIVITY"
+WAITING = "WAITING_FOR_ACTIVITY"
+UNKNOWN = "UNKNOWN"
+STATUS_LABELS = {
+    ACTIVE: "Đang hoạt động",
+    QUIET: "Không có hoạt động gần đây",
+    WAITING: "Đang chờ hoạt động",
+    UNKNOWN: "Chưa rõ",
+}
+# TikTok: custom_conversion_id chỉ hợp lệ khi CC ở trạng thái ACTIVE hoặc NO_RECENT_ACTIVITY.
+CC_ELIGIBLE = {ACTIVE, QUIET}
+
+
+def _utc_date(days_ago: int) -> str:
+    return (datetime.now(timezone.utc) - timedelta(days=days_ago)).strftime("%Y-%m-%d")
+
+
+def _counts(api, adv: str, pixel_id: str, days: int) -> dict[str, int]:
+    data = api.pixel_event_stats(adv, [pixel_id], _utc_date(days - 1), _utc_date(0)) or {}
+    found: dict[str, int] = {}
+    for row in data.get("statistics") or []:
+        if not isinstance(row, dict):
+            continue
+        code = str(row.get("pixel_event_type") or row.get("custom_event_type") or "")
+        try:
+            found[code] = found.get(code, 0) + int(float(row.get("total_count") or 0))
+        except (TypeError, ValueError):
+            continue
+    return found
+
+
+def derive_status(week: int | None, month: int | None) -> str:
+    if week is None or month is None:
+        return UNKNOWN
+    if week > 0:
+        return ACTIVE
+    if month > 0:
+        return QUIET
+    return WAITING
+
+
+def _fresh(adv: str, pixel_id: str, api) -> dict:
+    from tiktok_api import TikTokError
+
+    warnings: list[str] = []
+    listing = api.pixel_list(adv, pixel_id=pixel_id) or {}
+    pixel = next((p for p in listing.get("pixels") or [] if str(p.get("pixel_id")) == str(pixel_id)), None)
+    if not pixel:
+        raise TikTokError("Không thấy pixel này trên tài khoản. Đồng bộ lại tài khoản.")
+    week = month = None
+    try:
+        week = _counts(api, adv, pixel_id, 7)
+        month = _counts(api, adv, pixel_id, 30)
+    except TikTokError as exc:
+        warnings.append("Không đọc được số lần bắn sự kiện (có thể App TikTok thiếu quyền Pixel). Trạng thái hiện «Chưa rõ». " + (redact(str(exc)) or ""))
+    standard = []
+    for event in pixel.get("events") or []:
+        code = str(event.get("optimization_event") or "")
+        etype = str(event.get("event_type") or event.get("custom_event_type") or code)
+        status = derive_status(None if week is None else week.get(etype, week.get(code, 0)), None if month is None else month.get(etype, month.get(code, 0)))
+        standard.append(
+            {
+                "code": code,
+                "event_type": etype,
+                "name": event.get("name") or etype,
+                "optimizable": bool(code),
+                "deprecated": bool(event.get("deprecated")),
+                "status": status,
+            }
+        )
+    custom = []
+    try:
+        data = api.custom_conversion_list(adv, pixel_id) or {}
+        for row in data.get("custom_conversions") or data.get("list") or []:
+            info = row.get("activity_info") or {}
+            status = str(info.get("activity_status") or UNKNOWN)
+            custom.append(
+                {
+                    "custom_conversion_id": str(row.get("custom_conversion_id") or ""),
+                    "name": row.get("name") or "",
+                    "optimization_event": str(row.get("optimization_event") or ""),
+                    "status": status if status in STATUS_LABELS else UNKNOWN,
+                    "last_record_time": info.get("last_record_time") or "",
+                }
+            )
+    except TikTokError as exc:
+        warnings.append("Không đọc được chuyển đổi tùy chỉnh (có thể App TikTok thiếu quyền Custom Conversion). " + (redact(str(exc)) or ""))
+    return {"pixel_id": str(pixel_id), "pixel_name": pixel.get("pixel_name") or pixel.get("name") or "", "standard": standard, "custom": custom, "warnings": warnings}
+
+
+def load(store, api, adv: str, pixel_id: str, *, refresh: bool = False) -> dict:
+    if not refresh:
+        hit = store.get_pixel_events(adv, pixel_id)
+        if hit:
+            try:
+                fetched = datetime.strptime(hit["fetched_at"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+            except (TypeError, ValueError):
+                fetched = datetime(1970, 1, 1, tzinfo=timezone.utc)
+            if (datetime.now(timezone.utc) - fetched).total_seconds() < TTL_SECONDS:
+                payload = hit["payload"]
+                payload["cached"] = True
+                payload["fetched_at"] = hit["fetched_at"]
+                return payload
+    payload = _fresh(adv, pixel_id, api)
+    payload["fetched_at"] = store.put_pixel_events(adv, pixel_id, {k: v for k, v in payload.items() if k != "cached"}) if not payload["warnings"] else datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    payload["cached"] = False
+    return payload
+
+
+def annotate(payload: dict, objective: str, goal: str) -> dict:
+    """Thêm allowed + lý do mờ cho từng dòng theo mục tiêu/mục đích tối ưu của mẫu."""
+    from builder import EVENT_LABELS, allowed_optimization_events
+
+    allowed = allowed_optimization_events(objective, goal)
+    out = dict(payload)
+    std = []
+    for item in payload.get("standard") or []:
+        row = dict(item)
+        row["label"] = EVENT_LABELS.get(row["code"], row["name"])
+        row["status_label"] = STATUS_LABELS.get(row["status"], STATUS_LABELS[UNKNOWN])
+        reason = ""
+        if not row["optimizable"]:
+            reason = "TikTok không cho tối ưu theo sự kiện này."
+        elif row["deprecated"]:
+            reason = "Sự kiện đã ngừng dùng."
+        elif allowed and row["code"] not in allowed:
+            reason = "Không dùng được với mục tiêu này."
+        row["allowed"] = not reason
+        row["reason"] = reason
+        std.append(row)
+    cc = []
+    for item in payload.get("custom") or []:
+        row = dict(item)
+        row["status_label"] = STATUS_LABELS.get(row["status"], STATUS_LABELS[UNKNOWN])
+        reason = ""
+        if goal != "CONVERT":
+            reason = "Chuyển đổi tùy chỉnh chỉ dùng với mục đích tối ưu Chuyển đổi."
+        elif row["status"] not in CC_ELIGIBLE:
+            reason = "TikTok chỉ nhận chuyển đổi tùy chỉnh đang hoạt động hoặc không có hoạt động gần đây."
+        elif allowed and row["optimization_event"] not in allowed:
+            reason = "Sự kiện gốc không dùng được với mục tiêu này."
+        row["allowed"] = not reason
+        row["reason"] = reason
+        cc.append(row)
+    out["standard"] = std
+    out["custom"] = cc
+    return out
+
+
+def check_custom_conversion(api, adv: str, pixel_id: str, cc_id: str, event: str) -> str:
+    """Kiểm lại lúc gửi (đọc mới, không dùng cache). Trả câu lỗi hoặc ''."""
+    from tiktok_api import TikTokError
+
+    try:
+        data = api.custom_conversion_list(adv, pixel_id) or {}
+    except TikTokError as exc:
+        return "Không kiểm tra được chuyển đổi tùy chỉnh trước khi gửi: " + (redact(str(exc)) or "lỗi TikTok") + ". Không tạo."
+    for row in data.get("custom_conversions") or data.get("list") or []:
+        if str(row.get("custom_conversion_id")) != str(cc_id):
+            continue
+        status = str((row.get("activity_info") or {}).get("activity_status") or "")
+        if status not in CC_ELIGIBLE:
+            return f"Chuyển đổi tùy chỉnh đang ở trạng thái {STATUS_LABELS.get(status, status)}. TikTok sẽ từ chối. Không tạo."
+        if str(row.get("optimization_event") or "") != str(event or ""):
+            return "Sự kiện tối ưu không khớp sự kiện gốc của chuyển đổi tùy chỉnh. Không tạo."
+        return ""
+    return "Chuyển đổi tùy chỉnh không còn thuộc pixel đã chọn. Không tạo."

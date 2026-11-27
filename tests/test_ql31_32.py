@@ -163,7 +163,7 @@ def test_failed_account_keeps_old_cache_and_is_named(client, app, monkeypatch):
 def test_slow_account_times_out_without_holding_the_others(app, monkeypatch):
     store, api = _store_api(app)
     monkeypatch.setenv("ADFLOW_MOCK_SLOW_ADV", HN2)
-    monkeypatch.setenv("ADFLOW_MOCK_SLOW_SECONDS", "4")
+    monkeypatch.setenv("ADFLOW_MOCK_SLOW_ADV_SECONDS", "4")
     accounts = [row for row in store.list_accounts() if row["advertiser_id"] in (HN1, HN2, VND)]
     started = time.monotonic()
     result = readjob.run(store, api, accounts, account_deadline=1, job_deadline=2.5, max_workers=3)

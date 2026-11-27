@@ -938,7 +938,13 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             accounts_scope="selected" if selected else "connected",
             pixels_by_account=by_account,
             bc_pixels=[
-                {"pixel_id": item["pixel_id"], "name": item.get("name"), "events": [builder.event_code(ev) for ev in item.get("events") or []]}
+                {
+                    "pixel_id": item["pixel_id"],
+                    "name": item.get("name"),
+                    "events": [builder.event_code(ev) for ev in item.get("events") or []],
+                    # QL-28: TK dùng để đọc sự kiện/chuyển đổi tùy chỉnh của pixel (TK sở hữu hoặc TK đầu tiên được liên kết).
+                    "adv": str(item.get("advertiser_id") or (sorted(builder.pixel_links(item)) or [""])[0]),
+                }
                 for item in pixels
             ],
             apps=[{"app_id": "app-demo-android", "name": "Demo Android", "platform": "ANDROID"}, {"app_id": "app-demo-ios", "name": "Demo iOS", "platform": "IOS"}],
@@ -2689,6 +2695,24 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         else:
             flash(f"Đã cập nhật trạng thái {result['updated']} tài khoản.", "success")
         return redirect(url_for("campaigns_manage", level=level))
+
+    # ---------------- QL-28: sự kiện theo pixel ----------------
+    @app.get("/api/pixels/<adv>/<pixel_id>/events")
+    @feature_required("wizard")
+    def pixel_events_api(adv: str, pixel_id: str):
+        import pixelevents
+
+        owned = {str(item.get("pixel_id")) for item in builder.pixels_for_account(store.list_pixels(), adv)}
+        if str(pixel_id) not in owned:
+            return jsonify({"ok": False, "error": "Pixel không thuộc tài khoản này. Đồng bộ lại tài khoản."}), 404
+        try:
+            data = pixelevents.load(store, client(), adv, pixel_id, refresh=request.args.get("refresh") == "1")
+        except TikTokError as exc:
+            return jsonify({"ok": False, "error": redact(str(exc))}), 502
+        data = pixelevents.annotate(data, request.args.get("objective") or "", request.args.get("goal") or "")
+        data["ok"] = True
+        data["note"] = "Trạng thái sự kiện tiêu chuẩn suy ra từ số lần bắn 30 ngày qua API; Ads Manager dùng 90 ngày nên đôi khi khác."
+        return jsonify(data)
 
     # ---------------- QL-29: Báo cáo ----------------
     def _report_scope(args) -> tuple[list[dict], dict, list[dict]]:

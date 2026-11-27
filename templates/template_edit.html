@@ -513,7 +513,23 @@
           <div><label class="af-label" for="opt-event" title="Gửi lên TikTok: optimization_event">Sự kiện tối ưu hóa</label>
             <select class="af-select" name="optimization_event" id="opt-event"><option value="">— Không dùng —</option>{% for v, l in B.OPT_EVENTS %}<option value="{{ v }}" title="{{ v }}" {% if t.optimization_event==v %}selected{% endif %}>{{ ev_labels.get(v) or l }}</option>{% endfor %}</select>
             <div class="af-hint" id="opt-event-hint"></div>
-            <div class="af-alert af-alert-warning mt-2" id="opt-event-changed" hidden></div></div>
+            <div class="af-alert af-alert-warning mt-2" id="opt-event-changed" hidden></div>
+            {#- QL-28: bảng sự kiện theo pixel (2 tab, trạng thái, tìm, làm mới). Không có JS / lỗi API thì dùng danh sách tĩnh ở trên. -#}
+            <input type="hidden" name="custom_conversion_id" id="cc-id" value="{{ t.custom_conversion_id if t.custom_conversion_id is defined else '' }}">
+            <div class="af-card mt-2 p-2" id="px-events" hidden data-endpoint="{{ url_for('pixel_events_api', adv='__ADV__', pixel_id='__PX__') }}">
+              <div class="flex flex-wrap items-center gap-2">
+                <div class="af-seg-radio" role="tablist" aria-label="Loại sự kiện">
+                  <label><input type="radio" name="_px_tab" value="standard" checked>Sự kiện tiêu chuẩn</label>
+                  <label><input type="radio" name="_px_tab" value="custom">Chuyển đổi tùy chỉnh</label>
+                </div>
+                <input class="af-input af-input-sm flex-1 min-w-[8rem]" type="search" id="px-search" placeholder="Tìm sự kiện" aria-label="Tìm sự kiện">
+                <button type="button" class="af-btn af-btn-ghost af-btn-sm" id="px-refresh" title="Đọc lại từ TikTok, bỏ qua bản lưu 2 giờ">Làm mới</button>
+              </div>
+              <ul class="mt-2 max-h-60 overflow-auto text-sm" id="px-list" role="listbox" aria-label="Sự kiện của pixel"></ul>
+              <p class="af-hint" id="px-note"></p>
+              <p class="af-hint text-amber-800" id="px-warn" hidden></p>
+              <p class="af-hint" id="px-cc-chosen" hidden></p>
+            </div></div>
           <div data-adv><label class="af-label" for="f-pixel-match">Tự chọn Pixel có tên chứa <span class="af-adv-tag">Nâng cao</span></label><input class="af-input" id="f-pixel-match" name="pixel_match" value="{{ t.pixel_match }}" placeholder="để trống = Pixel đầu tiên">
             <div class="af-hint">Mặc định của mẫu khi chưa chọn Pixel cụ thể.</div></div>
         </div>
@@ -1182,6 +1198,70 @@
   if (usd) usd.addEventListener('input', render);
   const rc = document.getElementById('budget-reconvert'); if (rc) rc.addEventListener('change', render);
   render();
+})();
+
+/* QL-28: bảng sự kiện theo pixel. Dữ liệu từ /api/pixels/<adv>/<pixel>/events. Server kiểm lại khi lưu và khi gửi. */
+(function () {
+  const box = document.getElementById('px-events');
+  const sel = document.getElementById('opt-event');
+  const ccInput = document.getElementById('cc-id');
+  if (!box || !sel || !ccInput) return;
+  let data = null, tab = 'standard';
+  const $ = id => document.getElementById(id);
+  function field(name) { const el = document.querySelector('[name="' + name + '"]:checked') || document.querySelector('[name="' + name + '"]'); return el ? el.value : ''; }
+  function chosenPixel() {
+    if (field('pixel_mode') !== 'single') return null;
+    const pid = ($('pixel-id') || {}).value || '';
+    const raw = document.getElementById('pixel-data');
+    let px = {}; try { px = JSON.parse(raw ? raw.textContent : '{}'); } catch (e) { px = {}; }
+    const p = (px.bc_pixels || []).find(x => String(x.pixel_id) === String(pid));
+    return p && p.adv ? p : null;
+  }
+  function chip(s, label) { const cls = s === 'ACTIVE' ? 'af-pill-ok' : s === 'NO_RECENT_ACTIVITY' ? 'af-pill-warn' : 'af-pill-muted'; return '<span class="af-pill ' + cls + '">' + label + '</span>'; }
+  function esc(t) { return String(t || '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c])); }
+  function render() {
+    const ul = $('px-list'); if (!ul || !data) return;
+    const q = ($('px-search').value || '').toLowerCase();
+    const rows = (tab === 'standard' ? data.standard : data.custom) || [];
+    ul.innerHTML = rows.filter(r => !q || (String(r.label || r.name) + ' ' + (r.code || r.optimization_event || '')).toLowerCase().includes(q)).map(r => {
+      const id = tab === 'standard' ? r.code : r.custom_conversion_id;
+      const picked = tab === 'standard' ? (!ccInput.value && sel.value === r.code) : ccInput.value === r.custom_conversion_id;
+      return '<li class="flex items-center justify-between gap-2 py-1 px-1 rounded ' + (r.allowed ? 'cursor-pointer hover:bg-gray-50' : 'opacity-50') + (picked ? ' bg-tiktok/10' : '') + '" role="option" aria-selected="' + picked + '" aria-disabled="' + (!r.allowed) + '" data-kind="' + tab + '" data-id="' + esc(id) + '" data-event="' + esc(r.code || r.optimization_event) + '" title="' + esc(r.reason || '') + '">'
+        + '<span>' + esc(r.label || r.name) + (tab === 'custom' ? ' <span class="af-sub">' + esc(r.optimization_event) + '</span>' : '') + (r.reason ? '<span class="af-sub">' + esc(r.reason) + '</span>' : '') + '</span>' + chip(r.status, r.status_label) + '</li>';
+    }).join('') || '<li class="af-hint">Không có mục nào.</li>';
+  }
+  function pick(li) {
+    if (!li || li.getAttribute('aria-disabled') === 'true') return;
+    const ev = li.getAttribute('data-event');
+    if (![...sel.options].some(o => o.value === ev)) { const o = document.createElement('option'); o.value = ev; o.textContent = ev; sel.appendChild(o); }
+    sel.value = ev;
+    ccInput.value = li.getAttribute('data-kind') === 'custom' ? li.getAttribute('data-id') : '';
+    const note = $('px-cc-chosen');
+    if (note) { note.hidden = !ccInput.value; note.textContent = ccInput.value ? ('Đang dùng chuyển đổi tùy chỉnh ' + li.textContent.trim() + '. Sự kiện tối ưu khóa theo sự kiện gốc.') : ''; }
+    sel.dispatchEvent(new Event('change', {bubbles: true}));
+    render();
+  }
+  function load(refresh) {
+    const p = chosenPixel();
+    if (!p) { box.hidden = true; return; }
+    box.hidden = false;
+    const url = box.getAttribute('data-endpoint').replace('__ADV__', encodeURIComponent(p.adv)).replace('__PX__', encodeURIComponent(p.pixel_id))
+      + '?objective=' + encodeURIComponent(field('objective')) + '&goal=' + encodeURIComponent(field('optimization_goal')) + (refresh ? '&refresh=1' : '');
+    $('px-note').textContent = 'Đang đọc sự kiện của pixel…';
+    fetch(url, {headers: {Accept: 'application/json'}, credentials: 'same-origin'}).then(r => r.json()).then(d => {
+      if (!d.ok) { $('px-note').textContent = (d.error || 'Không đọc được sự kiện.') + ' Đang dùng danh sách mặc định.'; data = null; $('px-list').innerHTML = ''; return; }
+      data = d; $('px-note').textContent = d.note || '';
+      const w = $('px-warn'); w.hidden = !(d.warnings && d.warnings.length); w.textContent = (d.warnings || []).join(' ');
+      render();
+    }).catch(() => { $('px-note').textContent = 'Không đọc được sự kiện. Đang dùng danh sách mặc định.'; });
+  }
+  $('px-list').addEventListener('click', e => pick(e.target.closest('li[data-id]')));
+  $('px-search').addEventListener('input', render);
+  $('px-refresh').addEventListener('click', () => load(true));
+  box.addEventListener('change', e => { if (e.target.name === '_px_tab') { tab = e.target.value; render(); } });
+  sel.addEventListener('change', () => { if (ccInput.value && data) { const cc = (data.custom || []).find(c => c.custom_conversion_id === ccInput.value); if (!cc || cc.optimization_event !== sel.value) { ccInput.value = ''; render(); } } });
+  document.addEventListener('change', e => { if (['pixel_id', 'pixel_mode', 'objective', 'optimization_goal'].includes(e.target.name)) { if (e.target.name !== 'objective' && e.target.name !== 'optimization_goal') ccInput.value = ccInput.value && e.target.name === 'pixel_id' ? '' : ccInput.value; load(false); } });
+  load(false);
 })();
 </script>
 {% endblock %}

@@ -166,6 +166,15 @@ def _seed() -> dict:
         "status_calls": [],
         "campaign_budget_calls": [],
         "fail_ids": {},
+        # QL-28: số lần bắn (7 ngày, 30 ngày) và chuyển đổi tùy chỉnh của Pixel Thời trang HN.
+        "pixel_stats": {
+            "7300000000000003001": {"COMPLETE_PAYMENT": (12, 40), "ADD_TO_CART": (0, 5), "ON_WEB_DETAIL": (0, 0)},
+        },
+        "custom_conversions": [
+            {"custom_conversion_id": "CC_ACTIVE_1", "name": "Mua đơn > 500k", "event_source_id": "7300000000000003001", "optimization_event": "COMPLETE_PAYMENT", "activity_info": {"activity_status": "ACTIVE", "last_record_time": "2026-11-26 10:00:00"}},
+            {"custom_conversion_id": "CC_QUIET_1", "name": "Thêm giỏ áo khoác", "event_source_id": "7300000000000003001", "optimization_event": "ADD_TO_CART", "activity_info": {"activity_status": "NO_RECENT_ACTIVITY", "last_record_time": "2026-10-01 10:00:00"}},
+            {"custom_conversion_id": "CC_WAIT_1", "name": "Xem trang sale", "event_source_id": "7300000000000003001", "optimization_event": "ON_WEB_DETAIL", "activity_info": {"activity_status": "WAITING_FOR_ACTIVITY"}},
+        ],
     }
 
 
@@ -434,7 +443,61 @@ def create_mock_app() -> Flask:
                 if advertiser_id in link["advertiser_ids"] and link["relation_status"] == "LINK"
             }
             rows = [row for row in STATE["pixels"] if row["advertiser_id"] == advertiser_id or row["pixel_id"] in linked]
-        return _ok({"pixels": rows, "page_info": {"page": 1, "page_size": 20, "total_number": len(rows), "total_page": 1}})
+        try:
+            page = int(request.args.get("page") or 1)
+            size = int(request.args.get("page_size") or 20)
+        except ValueError:
+            return _err("page_size is invalid", 40002)
+        if page < 1 or not 1 <= size <= 20:
+            return _err("page_size must be between 1 and 20", 40002)
+        wanted = request.args.get("filtering")
+        if wanted:
+            try:
+                pid = str((json.loads(wanted) or {}).get("pixel_id") or "")
+            except ValueError:
+                return _err("filtering must be JSON", 40002)
+            if pid:
+                rows = [row for row in rows if str(row["pixel_id"]) == pid]
+        total_page = max(1, (len(rows) + size - 1) // size)
+        return _ok({"pixels": rows[(page - 1) * size : page * size], "page_info": {"page": page, "page_size": size, "total_number": len(rows), "total_page": total_page}})
+
+    @app.get("/open_api/v1.3/pixel/event/stats/")
+    def pixel_event_stats():
+        """QL-28: số lần bắn xác định theo mã sự kiện. STATE['pixel_stats'][pixel_id][code] = (7 ngày, 30 ngày)."""
+        if env("ADFLOW_MOCK_PIXEL_STATS_FAIL", "") == "1":
+            return _err("Permission denied: Pixel read scope missing (mock)", 40001)
+        try:
+            ids = json.loads(request.args.get("pixel_ids") or "[]")
+            rng = json.loads(request.args.get("date_range") or "{}")
+        except ValueError:
+            return _err("pixel_ids/date_range must be JSON", 40002)
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 10:
+            return _err("pixel_ids accepts 1-10 ids", 40002)
+        from datetime import date
+
+        try:
+            days = (date.fromisoformat(rng.get("end_date")) - date.fromisoformat(rng.get("start_date"))).days + 1
+        except (TypeError, ValueError):
+            return _err("date_range is invalid", 40002)
+        if days > 30 or days < 1:
+            return _err("date_range exceeds 30 days", 40002)
+        out = []
+        with _lock:
+            for pid in ids:
+                for code, (week, month) in (STATE.get("pixel_stats", {}).get(str(pid)) or {}).items():
+                    out.append({"pixel_id": str(pid), "pixel_event_type": code, "total_count": week if days <= 7 else month})
+        return _ok({"statistics": out})
+
+    @app.get("/open_api/v1.3/custom_conversion/list/")
+    def custom_conversion_list():
+        if env("ADFLOW_MOCK_CC_FAIL", "") == "1":
+            return _err("Permission denied: Custom Conversion scope missing (mock)", 40001)
+        if request.args.get("event_source_type") != "PIXEL" or not request.args.get("event_source_id"):
+            return _err("event_source_type and event_source_id are required", 40002)
+        pid = str(request.args.get("event_source_id"))
+        with _lock:
+            rows = [dict(row) for row in STATE.get("custom_conversions", []) if str(row.get("event_source_id")) == pid]
+        return _ok({"custom_conversions": rows, "page_info": {"page": 1, "page_size": 1000, "total_number": len(rows), "total_page": 1}})
 
     @app.get("/open_api/v1.3/identity/get/")
     def identity_get():
@@ -611,6 +674,21 @@ def create_mock_app() -> Flask:
 
     def _create(kind: str, smart: bool = False):
         body = request.get_json(force=True, silent=True) or {}
+        if kind == "adgroup" and body.get("custom_conversion_id"):
+            # QL-28: luật custom_conversion_id của /adgroup/create/ (v1.3).
+            cc_id = str(body.get("custom_conversion_id"))
+            with _lock:
+                cc = next((row for row in STATE.get("custom_conversions", []) if str(row.get("custom_conversion_id")) == cc_id), None)
+            if not body.get("pixel_id") or body.get("optimization_goal") != "CONVERT":
+                return _err("custom_conversion_id requires pixel_id and optimization_goal CONVERT", 40002)
+            if not cc or str(cc.get("event_source_id")) != str(body.get("pixel_id")):
+                return _err("custom_conversion_id does not belong to pixel_id", 40002)
+            if str(cc.get("optimization_event")) != str(body.get("optimization_event") or ""):
+                return _err("optimization_event must equal the custom conversion's optimization_event", 40002)
+            if (cc.get("activity_info") or {}).get("activity_status") not in ("ACTIVE", "NO_RECENT_ACTIVITY"):
+                return _err("custom conversion is not active", 40002)
+            with _lock:
+                STATE.setdefault("cc_creates", []).append({"custom_conversion_id": cc_id, "advertiser_id": str(body.get("advertiser_id") or "")})
         name = str(body.get("campaign_name") or body.get("adgroup_name") or body.get("ad_name") or "")
         advertiser_id = str(body.get("advertiser_id") or "")
         raw_slow = (env("ADFLOW_MOCK_SLOW_SECONDS", "") or "").strip()
@@ -779,7 +857,7 @@ def create_mock_app() -> Flask:
         except ValueError:
             delay = 0.0
         if advertiser_id in slow:
-            delay = max(delay, float(env("ADFLOW_MOCK_SLOW_SECONDS", "3") or 3))
+            delay = max(delay, float(env("ADFLOW_MOCK_SLOW_ADV_SECONDS", "3") or 3))
         if delay:
             time.sleep(min(delay, 60.0))
         failing = {item.strip() for item in env("ADFLOW_MOCK_FAIL_ADV", "").split(",") if item.strip()}
