@@ -1,0 +1,211 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{% block title %}Tài khoản quảng cáo{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-end gap-3 mb-5">
+  <div>
+    <h1 class="text-xl font-semibold tracking-tight">Tài khoản quảng cáo</h1>
+    <p class="text-sm text-gray-500 mt-0.5">Kết nối Business Center, đồng bộ TKQC rồi chọn tài khoản để tạo quảng cáo hàng loạt.</p>
+  </div>
+  <div class="ml-auto flex gap-2">
+    <a class="af-btn af-btn-secondary" href="{{ url_for('templates_list') }}">Mẫu chiến dịch</a>
+    <a class="af-btn af-btn-primary" href="{{ url_for('template_edit') }}">+ Tạo mẫu mới</a>
+  </div>
+</div>
+
+{% if not config_ready %}
+  <div class="af-alert af-alert-danger mb-4">Bản AdFlow này chưa được cấu hình đầy đủ nên chưa đăng nhập được. Vui lòng liên hệ người bán.</div>
+{% endif %}
+
+{# KPI strip #}
+<div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
+  <div class="af-card !p-4"><div class="text-xs text-gray-500">Kết nối</div><div class="text-2xl font-semibold mt-1">{{ connections|length }}</div></div>
+  <div class="af-card !p-4"><div class="text-xs text-gray-500">Business Center</div><div class="text-2xl font-semibold mt-1">{{ bcs|length }}</div></div>
+  <div class="af-card !p-4"><div class="text-xs text-gray-500">Tài khoản QC</div><div class="text-2xl font-semibold mt-1">{{ advertisers|length }}</div></div>
+  <div class="af-card !p-4"><div class="text-xs text-gray-500">Đang hoạt động</div><div class="text-2xl font-semibold mt-1 text-green-600">{{ advertisers|selectattr('status', 'equalto', 'STATUS_ENABLE')|list|length }}</div></div>
+</div>
+
+<div class="grid lg:grid-cols-12 gap-4 mb-4">
+  <div class="lg:col-span-4 min-w-0">
+    <div class="af-card h-full">
+      <div class="af-card-title">Kết nối Business Center</div>
+      <form action="{{ url_for('login') }}" method="get" class="flex flex-col gap-2 mb-3">
+        <input class="af-input" name="label" aria-label="Tên gợi nhớ" placeholder="Tên gợi nhớ (tuỳ chọn), vd: BC chính">
+        <button class="af-btn af-btn-primary w-full" {% if not config_ready %}disabled{% endif %}>
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor"><path d="M16.6 5.8a4.3 4.3 0 0 1-1-2.8h-3.1v12.4a2.6 2.6 0 1 1-1.8-2.5V9.7a5.7 5.7 0 1 0 4.9 5.7V9a7.3 7.3 0 0 0 4.3 1.4V7.3a4.3 4.3 0 0 1-3.3-1.5z"/></svg>
+          Đăng nhập TikTok for Business</button>
+      </form>
+      {% if mode == 'sandbox' %}
+      <a class="af-btn af-btn-secondary w-full" href="{{ url_for('sandbox_token') }}">Dán token Sandbox</a>
+      <p class="af-hint !mt-2">Sandbox không đổi mã OAuth. Tạo access token ở developer portal, mục Sandbox Ad Account.</p>
+      {% endif %}
+      <p class="af-hint !mt-0">Đăng nhập bằng Gmail của Business Center, chọn các tài khoản/BC rồi bấm Xác nhận.
+        Muốn thêm BC khác thì đăng xuất TikTok trên trình duyệt và đăng nhập Gmail khác.</p>
+    </div>
+  </div>
+  <div class="lg:col-span-8">
+    <div class="af-card h-full">
+      <div class="flex items-center justify-between mb-3">
+        <div class="af-card-title !mb-0">Các kết nối ({{ connections|length }})</div>
+        {% if connections %}
+        <form method="post" action="{{ url_for('refresh_all') }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn af-btn-secondary af-btn-sm">↻ Làm mới tất cả</button></form>
+        {% endif %}
+      </div>
+      {% if not connections %}<p class="text-sm text-gray-500">Chưa có kết nối nào.</p>{% else %}
+      <div class="af-table-wrap">
+      <table class="af-table af-table-compact">
+        <thead><tr><th>Tên</th><th>BC</th><th>TKQC</th><th>Tạo lúc</th><th>Làm mới lúc</th><th></th></tr></thead>
+        <tbody>
+        {% for c in connections %}
+          <tr>
+            <td>
+              <form method="post" action="{{ url_for('rename', cid=c.id) }}" class="flex gap-1 items-center">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+                <input class="af-input af-input-sm" name="label" value="{{ c.label }}" style="min-width:120px;max-width:180px">
+                <button class="af-btn af-btn-ghost af-btn-sm" title="Lưu tên">Lưu</button>
+              </form>
+              {% if c.last_error %}<div class="text-xs text-red-600 mt-1 whitespace-normal max-w-xs" title="{{ c.last_error }}">⚠ {{ c.last_error[:90] }}</div>{% endif %}
+            </td>
+            <td>{{ c.bc_count }}</td><td>{{ c.adv_count }}</td>
+            <td class="text-xs text-gray-500 !whitespace-normal">{{ c.created_at }}</td><td class="text-xs text-gray-500 !whitespace-normal">{{ c.last_sync_at or '-' }}</td>
+            <td class="text-right !whitespace-nowrap">
+              <form method="post" action="{{ url_for('refresh', cid=c.id) }}" class="inline">
+<input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn af-btn-secondary af-btn-sm">Làm mới</button></form>
+              <form method="post" action="{{ url_for('delete', cid=c.id) }}" class="inline" data-confirm-name="{{ c.label }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn af-btn-danger-outline af-btn-sm">Xoá</button></form>
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+{% if bcs %}
+<div class="af-card !py-3 mb-4 flex flex-wrap items-center gap-2">
+  <span class="text-sm font-semibold mr-1">Business Center ({{ bcs|length }}):</span>
+  {% for b in bcs %}
+    <span class="af-badge af-badge-muted !py-1" title="ID {{ b.bc_id }} · {{ b.user_role or '' }} · {{ b.status or '' }}">
+      {{ b.name or b.bc_id }} <span class="text-gray-400">({{ b.advertiser_count or 0 }})</span></span>
+  {% endfor %}
+</div>
+{% endif %}
+
+<div class="af-card !p-0">
+  <div class="flex flex-wrap gap-2 items-center p-4 border-b border-gray-200">
+    <div class="font-semibold mr-2">Tài khoản quảng cáo (<span id="cnt-visible">{{ advertisers|length }}</span>/{{ advertisers|length }})</div>
+    <input id="q" class="af-input af-input-sm" style="max-width:220px" aria-label="Tìm tài khoản theo tên, ID, công ty" placeholder="Tìm theo tên, ID, công ty...">
+    <select id="f-bc" class="af-select af-input-sm" style="max-width:180px">
+      <option value="">Tất cả BC</option>
+      {% for b in bcs %}<option value="{{ b.bc_id }}">{{ b.name or b.bc_id }}</option>{% endfor %}
+      <option value="__none">Không thuộc BC</option>
+    </select>
+    <select id="f-status" class="af-select af-input-sm" style="max-width:170px">
+      <option value="">Tất cả trạng thái</option>
+      {% for s in advertisers|map(attribute='status')|reject('none')|unique|sort %}<option>{{ s }}</option>{% endfor %}
+    </select>
+    <select id="f-cur" class="af-select af-input-sm" style="max-width:120px">
+      <option value="">Mọi tiền tệ</option>
+      {% for s in advertisers|map(attribute='currency')|reject('none')|unique|sort %}<option>{{ s }}</option>{% endfor %}
+    </select>
+  </div>
+  {# Selection action bar #}
+  <div class="flex flex-wrap gap-2 items-center px-4 py-3 bg-gray-50 border-b border-gray-200">
+    <span class="text-sm text-gray-600">Đã chọn: <b id="cnt-sel" class="text-tiktok-dark">0</b> tài khoản</span>
+    <div class="ml-auto flex flex-wrap gap-2 items-center">
+      <form id="export-form" method="post" action="{{ url_for('export_csv') }}" class="sel-form">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+        <button type="submit" class="af-btn af-btn-secondary af-btn-sm" id="btn-export">Xuất CSV</button>
+      </form>
+      <form id="bulk-form" method="post" action="{{ url_for('bulk_prepare') }}" class="sel-form flex gap-2">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+        <select name="template_id" class="af-select af-input-sm" style="max-width:240px" required>
+          <option value="">— Chọn mẫu chiến dịch —</option>
+          {% for tp in templates %}<option value="{{ tp.id }}">{{ tp.name }}</option>{% endfor %}
+        </select>
+        <button type="submit" class="af-btn af-btn-primary af-btn-sm whitespace-nowrap">Tạo QC hàng loạt cho TK đã chọn →</button>
+      </form>
+    </div>
+  </div>
+  <div class="overflow-x-auto" style="max-height:65vh">
+  <table class="af-table af-table-compact">
+    <thead>
+      <tr>
+        <th class="w-8"><label class="af-hit"><input type="checkbox" id="chk-all" class="af-check" title="Chọn tất cả đang hiển thị" aria-label="Chọn tất cả tài khoản đang hiển thị"></label></th>
+        <th>Tên tài khoản</th><th>Advertiser ID</th><th>Trạng thái</th><th>Tiền tệ</th>
+        <th>Múi giờ</th><th class="!text-right">Số dư</th><th>Business Center</th><th>Vai trò</th><th>Kết nối</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for a in advertisers %}
+      <tr data-bc="{{ a.bc_id_list|join(' ') }}" data-status="{{ a.status or '' }}" data-cur="{{ a.currency or '' }}"
+          data-text="{{ (a.name or '')|lower }} {{ a.advertiser_id }} {{ (a.company or '')|lower }} {{ (a.bc_names or '')|lower }}">
+        <td><label class="af-hit"><input type="checkbox" class="af-check row-chk" value="{{ a.advertiser_id }}" aria-label="Chọn tài khoản {{ a.name or a.advertiser_id }}"></label></td>
+        <td class="font-medium">{{ a.name or '—' }}{% if a.authorized %} <span class="af-badge af-badge-info" title="Đã ủy quyền trực tiếp cho app">app</span>{% endif %}</td>
+        <td><code>{{ a.advertiser_id }}</code></td>
+        <td>{{ ui.adv_status(a.status) }}</td>
+        <td>{{ a.currency or '' }}</td>
+        <td class="text-xs text-gray-500">{{ a.timezone or '' }}</td>
+        <td class="text-right tabular-nums">{% if a.balance is not none %}{{ "{:,.2f}".format(a.balance) }}{% endif %}</td>
+        <td>{{ a.bc_names or '' }}</td>
+        <td class="text-xs">{{ a.role or '' }}</td>
+        <td class="text-xs text-gray-500">{{ a.connections|join(', ') }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="10" class="!text-center text-gray-500 !py-10">Chưa có dữ liệu. Hãy bấm “Đăng nhập TikTok for Business”.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function(){
+  const rows = Array.from(document.querySelectorAll('tbody tr[data-text]'));
+  const q = document.getElementById('q'), fbc = document.getElementById('f-bc'),
+        fst = document.getElementById('f-status'), fcur = document.getElementById('f-cur');
+  function apply(){
+    const t = q.value.trim().toLowerCase(); let n = 0;
+    rows.forEach(r => {
+      const bcs = r.dataset.bc.split(' ').filter(Boolean);
+      let ok = (!t || r.dataset.text.includes(t))
+        && (!fst.value || r.dataset.status === fst.value)
+        && (!fcur.value || r.dataset.cur === fcur.value)
+        && (!fbc.value || (fbc.value === '__none' ? bcs.length === 0 : bcs.includes(fbc.value)));
+      r.style.display = ok ? '' : 'none'; if (ok) n++;
+    });
+    document.getElementById('cnt-visible').textContent = n;
+  }
+  [q, fbc, fst, fcur].forEach(el => { if (el) { el.addEventListener('input', apply); el.addEventListener('change', apply); } });
+  function updSel(){
+    const n = document.querySelectorAll('.row-chk:checked').length;
+    document.getElementById('cnt-sel').textContent = n;
+    document.getElementById('btn-export').textContent = n ? `Xuất CSV (${n} đã chọn)` : 'Xuất CSV';
+    rows.forEach(r => r.classList.toggle('bg-rose-50', r.querySelector('.row-chk').checked));
+  }
+  document.getElementById('chk-all').addEventListener('change', e => {
+    rows.forEach(r => { if (r.style.display !== 'none') r.querySelector('.row-chk').checked = e.target.checked; });
+    updSel();
+  });
+  document.querySelectorAll('.row-chk').forEach(c => c.addEventListener('change', updSel));
+  document.querySelectorAll('.sel-form').forEach(form => form.addEventListener('submit', e => {
+    const f = e.target; f.querySelectorAll('input[name=ids]').forEach(x => x.remove());
+    const sel = document.querySelectorAll('.row-chk:checked');
+    if (f.id === 'bulk-form' && !sel.length) { e.preventDefault(); alert('Hãy tick chọn tài khoản quảng cáo trước.'); return; }
+    sel.forEach(c => {
+      const i = document.createElement('input'); i.type='hidden'; i.name='ids'; i.value=c.value; f.appendChild(i);
+    });
+  }));
+  document.querySelectorAll('form[data-confirm-name]').forEach(form => {
+    form.addEventListener('submit', event => {
+      if (!confirm('Xoá kết nối ' + (form.dataset.confirmName || '') + ' khỏi máy?')) event.preventDefault();
+    });
+  });
+})();
+</script>
+{% endblock %}

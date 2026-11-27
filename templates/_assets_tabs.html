@@ -1,0 +1,11 @@
+{# Tabs shared by assets_users.html / assets_pixels.html. Needs `ui` imported with context in caller. #}
+{% set _ep = request.endpoint if request else '' %}
+<div class="flex gap-1 text-sm bg-white border border-gray-200 rounded-lg p-1">
+  {% for e, lbl in [('assets_users','Người dùng'), ('assets_pixels','Pixel')] %}
+    {% if ui.has_ep(e) %}
+      <a class="px-3 py-1.5 rounded-md {{ 'bg-tiktok/10 text-tiktok font-medium' if _ep == e else 'text-gray-600 hover:bg-canvas' }}" href="{{ url_for(e) }}">{{ lbl }}</a>
+    {% else %}
+      <span class="px-3 py-1.5 rounded-md text-gray-400">{{ lbl }}</span>
+    {% endif %}
+  {% endfor %}
+</div>

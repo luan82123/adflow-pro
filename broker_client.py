@@ -1,0 +1,200 @@
+"""Máy khách cho token broker. Không ghi token, auth_code, secret hay khoá ra log.
+
+Gói seal (cùng broker/src/seal.ts):
+
+- ECDH P-256, shared secret là toạ độ X 32 byte.
+- HKDF-SHA256, salt UTF-8 ``adflow-broker-v1``, info = AAD.
+- AES-256-GCM, IV 12 byte, tag 128 bit nối sau ciphertext.
+- AAD = UTF-8 ``nonce + "|" + installation_id`` (nonce là chuỗi b64u).
+- Blob canonical ``{ct, epk, iv, v}`` rồi b64u. ``epk`` là điểm P-256 uncompressed.
+- Chữ ký Ed25519 trên UTF-8 ``r + "." + nonce``.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import socket
+import urllib.error
+import urllib.request
+from typing import Any
+
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    NoEncryption,
+    PrivateFormat,
+    PublicFormat,
+    load_der_private_key,
+    load_pem_public_key,
+)
+
+from license import b64u_decode, b64u_encode, canonical_payload
+
+SEAL_SALT = b"adflow-broker-v1"
+START_TIMEOUT = 15.0
+_SEALED = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$")
+
+
+class BrokerError(Exception):
+    """Lỗi đã redact. Message không chứa token, secret hay URL."""
+
+    def __init__(self, message: str, code: str = "broker") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def aad_bytes(nonce: str, installation_id: str) -> bytes:
+    return f"{nonce}|{installation_id}".encode("utf-8")
+
+
+def new_exe_key() -> tuple[bytes, bytes, str]:
+    """Khoá ECDH tạm. Trả (PKCS8 DER, điểm uncompressed, nonce b64u ≥ 16 byte)."""
+    private = ec.generate_private_key(ec.SECP256R1())
+    der = private.private_bytes(Encoding.DER, PrivateFormat.PKCS8, NoEncryption())
+    pub = private.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+    nonce = b64u_encode(os.urandom(32))
+    return der, pub, nonce
+
+
+def _shared(private, peer_uncompressed: bytes) -> bytes:
+    peer = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), peer_uncompressed)
+    return private.exchange(ec.ECDH(), peer)
+
+
+def _hkdf(shared: bytes, info: bytes) -> bytes:
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=SEAL_SALT, info=info).derive(shared)
+
+
+def seal(
+    payload: dict,
+    exe_pub: bytes,
+    signing_key: Ed25519PrivateKey,
+    *,
+    iv: bytes | None = None,
+    ephemeral: ec.EllipticCurvePrivateKey | None = None,
+    aad_iid: str | None = None,
+) -> tuple[str, str, str]:
+    if len(exe_pub) != 65 or exe_pub[0] != 4:
+        raise BrokerError("Khoá máy không hợp lệ.")
+    if ephemeral is None:
+        ephemeral = ec.generate_private_key(ec.SECP256R1())
+    if iv is None:
+        iv = os.urandom(12)
+    if len(iv) != 12:
+        raise BrokerError("Không tạo được gói token.")
+    nonce = str(payload.get("nonce") or "")
+    iid = aad_iid if aad_iid is not None else str(payload.get("iid") or "")
+    info = aad_bytes(nonce, iid)
+    key = _hkdf(_shared(ephemeral, exe_pub), info)
+    ciphertext = AESGCM(key).encrypt(iv, canonical_payload(payload), info)
+    epk = ephemeral.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+    blob = {"ct": b64u_encode(ciphertext), "epk": b64u_encode(epk), "iv": b64u_encode(iv), "v": 1}
+    token_r = b64u_encode(canonical_payload(blob))
+    signature = signing_key.sign(f"{token_r}.{nonce}".encode("utf-8"))
+    return token_r, b64u_encode(signature), nonce
+
+
+def signature_ok(token_r: str, signature: str, nonce: str, public_pem: str) -> bool:
+    try:
+        public = load_pem_public_key(public_pem.encode("utf-8"))
+        if not isinstance(public, Ed25519PublicKey):
+            return False
+        public.verify(b64u_decode(signature), f"{token_r}.{nonce}".encode("utf-8"))
+    except Exception:
+        return False
+    return True
+
+
+def open_sealed(token_r: str, signature: str, nonce: str, public_pem: str, exe_pkcs8: bytes, installation_id: str) -> dict:
+    try:
+        public = load_pem_public_key(public_pem.encode("utf-8"))
+    except ValueError as exc:
+        raise BrokerError("Chữ ký không hợp lệ.") from exc
+    if not isinstance(public, Ed25519PublicKey):
+        raise BrokerError("Chữ ký không hợp lệ.")
+    try:
+        public.verify(b64u_decode(signature), f"{token_r}.{nonce}".encode("utf-8"))
+    except Exception as exc:
+        raise BrokerError("Chữ ký không hợp lệ.") from exc
+    try:
+        blob = json.loads(b64u_decode(token_r))
+        epk = b64u_decode(str(blob["epk"]))
+        iv = b64u_decode(str(blob["iv"]))
+        ciphertext = b64u_decode(str(blob["ct"]))
+        private = load_der_private_key(exe_pkcs8, password=None)
+        info = aad_bytes(nonce, installation_id)
+        key = _hkdf(_shared(private, epk), info)
+        payload = json.loads(AESGCM(key).decrypt(iv, ciphertext, info))
+    except BrokerError:
+        raise
+    except Exception as exc:
+        raise BrokerError("Không giải được token.") from exc
+    if not isinstance(payload, dict):
+        raise BrokerError("Không giải được token.")
+    if str(payload.get("nonce") or "") != nonce:
+        raise BrokerError("Không giải được token.")
+    if str(payload.get("iid") or "") != installation_id:
+        raise BrokerError("Phiên không khớp máy này.", "install")
+    return payload
+
+
+def split_sealed(text: str) -> tuple[str, str, str] | None:
+    raw = (text or "").strip()
+    if not _SEALED.match(raw):
+        return None
+    left, sig, nonce = raw.split(".")
+    return left, sig, nonce
+
+
+def _read_json(url: str, body: dict, timeout: float) -> dict:
+    data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+            status = resp.status
+    except urllib.error.HTTPError as exc:
+        raw = exc.read()
+        status = exc.code
+    except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
+        raise BrokerError("Không kết nối được máy chủ AdFlow. Thử lại sau.") from exc
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise BrokerError("Máy chủ AdFlow trả về dữ liệu không đọc được.") from exc
+    if status == 429:
+        raise BrokerError("AdFlow đang bận. Thử lại sau một phút.")
+    if status >= 400 or not isinstance(payload, dict):
+        raise BrokerError("Máy chủ AdFlow từ chối yêu cầu kết nối.")
+    return payload
+
+
+def broker_start(base: str, body: dict, timeout: float = START_TIMEOUT) -> str:
+    payload = _read_json(base.rstrip("/") + "/oauth/start", body, timeout)
+    url = str(payload.get("authorize_url") or "")
+    if not url.startswith(("https://", "http://127.0.0.1:", "http://localhost:")):
+        raise BrokerError("Máy chủ AdFlow không trả địa chỉ đăng nhập.")
+    return url
+
+
+def broker_revoke(base: str, body: dict, timeout: float = START_TIMEOUT) -> dict[str, Any]:
+    payload = _read_json(base.rstrip("/") + "/token/revoke", body, timeout)
+    if not payload.get("ok"):
+        raise BrokerError("Thu hồi token chưa thành công.")
+    return payload
+
+
+def pkcs8_b64(der: bytes) -> str:
+    return base64.b64encode(der).decode("ascii")

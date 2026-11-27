@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Token Sandbox{% endblock %}
+{% block content %}
+<div class="max-w-xl">
+  <h1 class="text-xl font-semibold tracking-tight">Token Sandbox</h1>
+  <p class="text-sm text-gray-500 mt-1 mb-4">Sandbox không đổi OAuth. Tạo access token ở developer portal: My Apps → Sandbox Ad Account → Generate Access Token. TikTok ngừng sandbox vào 2026-12-01.</p>
+  <form method="post" class="af-card space-y-3" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div>
+      <label class="af-label" for="sandbox-access-token">Access token</label>
+      <input id="sandbox-access-token" class="af-input" type="password" name="access_token" autocomplete="new-password" required>
+    </div>
+    <div>
+      <label class="af-label" for="sandbox-advertiser-ids">Advertiser ID</label>
+      <textarea id="sandbox-advertiser-ids" class="af-input" name="advertiser_ids" rows="3" placeholder="Một hoặc nhiều ID, cách nhau bởi dấu phẩy" required>{{ advertiser_ids or '' }}</textarea>
+    </div>
+    <p class="af-hint !mt-0">Token được mã hoá cùng cách với token OAuth và không ghi vào log.</p>
+    <button class="af-btn af-btn-primary">Lưu token Sandbox</button>
+  </form>
+</div>
+{% endblock %}

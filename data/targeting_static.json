@@ -1,0 +1,231 @@
+{
+ "countries": [
+  {
+   "id": "VN",
+   "name": "Việt Nam",
+   "location_id": "1562822"
+  },
+  {
+   "id": "TH",
+   "name": "Thái Lan",
+   "location_id": "1605651"
+  },
+  {
+   "id": "ID",
+   "name": "Indonesia",
+   "location_id": "1643084"
+  },
+  {
+   "id": "MY",
+   "name": "Malaysia",
+   "location_id": "1733045"
+  },
+  {
+   "id": "PH",
+   "name": "Philippines",
+   "location_id": "1694008"
+  },
+  {
+   "id": "SG",
+   "name": "Singapore",
+   "location_id": "1880251"
+  },
+  {
+   "id": "JP",
+   "name": "Nhật Bản",
+   "location_id": "1861060"
+  },
+  {
+   "id": "KR",
+   "name": "Hàn Quốc",
+   "location_id": "1835841"
+  },
+  {
+   "id": "US",
+   "name": "Hoa Kỳ",
+   "location_id": "6252001"
+  },
+  {
+   "id": "GB",
+   "name": "Vương quốc Anh",
+   "location_id": "2635167"
+  },
+  {
+   "id": "KH",
+   "name": "Campuchia",
+   "location_id": ""
+  },
+  {
+   "id": "LA",
+   "name": "Lào",
+   "location_id": ""
+  },
+  {
+   "id": "MM",
+   "name": "Myanmar",
+   "location_id": ""
+  },
+  {
+   "id": "TW",
+   "name": "Đài Loan",
+   "location_id": ""
+  },
+  {
+   "id": "HK",
+   "name": "Hồng Kông",
+   "location_id": ""
+  },
+  {
+   "id": "AU",
+   "name": "Úc",
+   "location_id": ""
+  },
+  {
+   "id": "NZ",
+   "name": "New Zealand",
+   "location_id": ""
+  },
+  {
+   "id": "CA",
+   "name": "Canada",
+   "location_id": ""
+  },
+  {
+   "id": "DE",
+   "name": "Đức",
+   "location_id": ""
+  },
+  {
+   "id": "FR",
+   "name": "Pháp",
+   "location_id": ""
+  },
+  {
+   "id": "IT",
+   "name": "Ý",
+   "location_id": ""
+  },
+  {
+   "id": "ES",
+   "name": "Tây Ban Nha",
+   "location_id": ""
+  },
+  {
+   "id": "NL",
+   "name": "Hà Lan",
+   "location_id": ""
+  },
+  {
+   "id": "IE",
+   "name": "Ireland",
+   "location_id": ""
+  },
+  {
+   "id": "BR",
+   "name": "Brazil",
+   "location_id": ""
+  },
+  {
+   "id": "MX",
+   "name": "Mexico",
+   "location_id": ""
+  },
+  {
+   "id": "SA",
+   "name": "Ả Rập Xê Út",
+   "location_id": ""
+  },
+  {
+   "id": "AE",
+   "name": "Các Tiểu vương quốc Ả Rập Thống nhất",
+   "location_id": ""
+  },
+  {
+   "id": "TR",
+   "name": "Thổ Nhĩ Kỳ",
+   "location_id": ""
+  }
+ ],
+ "languages": [
+  {
+   "id": "vi",
+   "name": "Tiếng Việt",
+   "verified": true
+  },
+  {
+   "id": "en",
+   "name": "Tiếng Anh",
+   "verified": true
+  },
+  {
+   "id": "th",
+   "name": "Tiếng Thái",
+   "verified": true
+  },
+  {
+   "id": "id",
+   "name": "Tiếng Indonesia",
+   "verified": true
+  },
+  {
+   "id": "zh",
+   "name": "Tiếng Trung",
+   "verified": true
+  },
+  {
+   "id": "ja",
+   "name": "Tiếng Nhật",
+   "verified": true
+  },
+  {
+   "id": "ko",
+   "name": "Tiếng Hàn",
+   "verified": true
+  },
+  {
+   "id": "ms",
+   "name": "Tiếng Mã Lai",
+   "verified": false
+  },
+  {
+   "id": "km",
+   "name": "Tiếng Khmer",
+   "verified": false
+  },
+  {
+   "id": "fil",
+   "name": "Tiếng Philippines",
+   "verified": false
+  },
+  {
+   "id": "fr",
+   "name": "Tiếng Pháp",
+   "verified": false
+  },
+  {
+   "id": "de",
+   "name": "Tiếng Đức",
+   "verified": false
+  },
+  {
+   "id": "es",
+   "name": "Tiếng Tây Ban Nha",
+   "verified": false
+  },
+  {
+   "id": "pt",
+   "name": "Tiếng Bồ Đào Nha",
+   "verified": false
+  },
+  {
+   "id": "ar",
+   "name": "Tiếng Ả Rập",
+   "verified": false
+  },
+  {
+   "id": "ru",
+   "name": "Tiếng Nga",
+   "verified": false
+  }
+ ]
+}

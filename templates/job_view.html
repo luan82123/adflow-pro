@@ -1,0 +1,143 @@
+{% extends "base.html" %}
+{% block title %}Lượt chạy #{{ job.id }}{% endblock %}
+{% block content %}
+<div class="text-xs text-gray-500 mb-3"><a class="hover:text-tiktok" href="{{ url_for('jobs_list') }}">← Lịch sử chạy</a></div>
+<div class="flex flex-wrap gap-2 items-center mb-4">
+  <h1 class="text-xl font-semibold tracking-tight mr-2">Lượt chạy #{{ job.id }} — {{ job.template_name }}</h1>
+  <span class="af-badge {{ 'af-badge-info' if job.dry_run else 'af-badge-err' }}">{{ 'Kiểm tra trước' if job.dry_run else 'Tạo thật' }}</span>
+  <span class="af-badge af-badge-muted">{{ 'Smart+' if t.mode == 'smart_plus' else 'Thủ công' }}</span>
+  <span id="job-status" class="af-badge af-badge-muted">…</span>
+  <div class="ml-auto flex flex-wrap gap-2">
+    {% if job.dry_run %}
+      {% if promoted_job_id is defined and promoted_job_id %}
+      <a class="af-btn af-btn-secondary af-btn-sm" href="{{ url_for('job_view', jid=promoted_job_id|int) }}">Đã tạo thật · xem lượt #{{ promoted_job_id }}</a>
+      {% if recheck_count is defined and recheck_count %}
+      <form method="post" action="{{ url_for('job_run_real', jid=job.id) }}" onsubmit="return confirm('Đối soát lại các tài khoản chưa chắc đã tạo xong?')">
+<input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn af-btn-secondary af-btn-sm">Đối soát lại {{ recheck_count }} TK</button></form>
+      {% endif %}
+      {% if followup_count is defined and followup_count %}
+      <form method="post" action="{{ url_for('job_run_real', jid=job.id) }}" onsubmit="return confirm('Tạo thật cho các tài khoản chưa có chiến dịch?')">
+<input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn af-btn-primary af-btn-sm">Tạo thật</button></form>
+      {% endif %}
+      {% elif launch_pending is defined and launch_pending %}
+      <span class="af-badge af-badge-muted">Đang tạo thật</span>
+      {% if current_user and current_user.role == 'admin' %}
+      <form method="post" action="{{ url_for('job_unstick', jid=job.id) }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn af-btn-secondary af-btn-sm">Gỡ kẹt</button></form>
+      {% endif %}
+      {% else %}
+      <form method="post" action="{{ url_for('job_run_real', jid=job.id) }}" onsubmit="return confirm('Tạo thật cho các tài khoản đạt kiểm tra?')">
+<input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn af-btn-primary af-btn-sm">Tạo thật</button></form>
+      {% endif %}
+    {% endif %}
+    {% if not job.dry_run and job.status == 'cancelled' and current_user and current_user.role == 'admin' and not launch_halted %}
+    <form method="post" action="{{ url_for('job_reenable', jid=job.id) }}" onsubmit="return confirm('Bật lại chiến dịch, nhóm và quảng cáo của lượt đã huỷ?')">
+<input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn af-btn-secondary af-btn-sm">Bật lại</button></form>
+    {% endif %}
+    {% if not job.dry_run and job.status == 'cancelled' %}
+    <p class="w-full basis-full text-xs text-gray-500">Bật lại chỉ hiện với quản trị, trên lượt đã huỷ, khi không đang dừng khẩn cấp.</p>
+    {% endif %}
+    {% if job.status in ('queued', 'running', 'stopped') %}
+    <form method="post" action="{{ url_for('job_cancel', jid=job.id) }}" onsubmit="return confirm('Huỷ lượt này? Phần chưa tạo sẽ không tự chạy lại.')">
+<input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn af-btn-secondary af-btn-sm">Huỷ</button></form>
+    {% endif %}
+    <form method="post" action="{{ url_for('job_retry', jid=job.id) }}" onsubmit="return confirm('Chạy lại các tài khoản lỗi? Tài khoản đã có chiến dịch sẽ được bỏ qua.')">
+<input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn af-btn-warning af-btn-sm" id="btn-retry">↻ Chạy lại các tài khoản lỗi</button></form>
+    <a class="af-btn af-btn-secondary af-btn-sm" href="{{ url_for('job_export', jid=job.id) }}">Xuất CSV</a>
+    {% for item in job["items"] %}
+    {% set created = (item.result or {}).get("created") or {} %}
+    {% if current_user and current_user.role == 'admin' and created.campaign_id %}
+    <form method="post" action="{{ url_for('job_delete_campaign', jid=job.id) }}" onsubmit="return window.confirm('Xoá chiến dịch {{ created.campaign_id }} trên TikTok? Danh sách có thể còn hiện khoảng 1 phút.')">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="advertiser_id" value="{{ item.advertiser_id }}">
+      <input type="hidden" name="campaign_id" value="{{ created.campaign_id }}">
+      <label class="flex items-center gap-2 text-xs text-gray-600">
+        <input type="checkbox" name="irreversible" value="1" required>
+        Tôi hiểu thao tác này không hoàn tác được
+      </label>
+      <button class="af-btn af-btn-danger-outline af-btn-sm" type="submit">Xoá chiến dịch {{ created.campaign_id }}</button>
+    </form>
+    {% endif %}
+    {% endfor %}
+  </div>
+</div>
+{% if t.mode == 'legacy' %}{% include "_legacy_banner.html" %}{% endif %}
+
+{% if conflicts %}
+<div class="af-card !p-4 mb-4 border border-amber-300">
+  <div class="text-sm font-medium mb-1">Nhiều object trùng dấu</div>
+  <p class="text-sm text-gray-600 mb-3">Xoá hoặc đổi tên bớt trên TikTok, rồi quản trị chọn đúng ID của tài khoản. Bấm chạy lại sẽ không tự hết.</p>
+  {% for row in conflicts %}
+  <p class="text-xs text-gray-500 mb-2">{{ row.advertiser_id }} — {{ row.error }}</p>
+  {% endfor %}
+  {% if current_user and current_user.role == 'admin' %}
+  <form method="post" action="{{ url_for('job_resolve', jid=job.id) }}" class="grid gap-2 md:grid-cols-5">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input class="af-input" name="advertiser_id" placeholder="Tài khoản" value="{{ conflicts[0].advertiser_id }}" required>
+    <input class="af-input" name="campaign_id" placeholder="Campaign ID" required>
+    <input class="af-input" name="adgroup_id" placeholder="Ad group ID">
+    <input class="af-input" name="ad_id" placeholder="Ad ID">
+    <button class="af-btn af-btn-secondary">Ghi nhận ID đã đối soát</button>
+  </form>
+  {% endif %}
+</div>
+{% endif %}
+<div class="af-card !p-4 mb-4">
+  <div class="flex items-center gap-3 mb-2">
+    <div class="text-sm font-medium">Tiến độ</div>
+    <div class="text-xs text-gray-500" id="progress-text"></div>
+  </div>
+  <div class="h-2 rounded-full bg-gray-100 overflow-hidden flex" id="progress-bar"></div>
+  <div class="mt-3 flex flex-wrap gap-1.5 text-sm" id="summary"></div>
+  <p class="mt-2 text-sm text-amber-700 hidden" id="wait-note"></p>
+  <p class="mt-2 text-sm hidden" id="reenable-note"></p>
+</div>
+
+{% for item in job["items"] %}
+  {% set warning = (item.result or {}).get("warning") if item.result else "" %}
+  {% if warning %}<p class="text-sm text-amber-700 mb-2">{{ item.advertiser_id }}: {{ warning }}</p>{% endif %}
+{% endfor %}
+<div class="af-table-wrap">
+<table class="af-table af-table-compact">
+  <thead><tr><th>#</th><th>Tài khoản</th><th>Tiền tệ</th><th>Trạng thái</th><th>Campaign ID</th><th>Ad group ID</th><th>Ad ID</th><th>Ghi chú / lỗi</th></tr></thead>
+  <tbody id="rows"><tr><td colspan="8" class="!text-center text-gray-400 !py-8">Đang tải…</td></tr></tbody>
+</table>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+const LABEL = {pending:'Chờ', checking:'Đang kiểm tra', uploading:'Đang tải video', campaign:'Tạo chiến dịch', adgroup:'Tạo nhóm QC',
+  ad:'Tạo quảng cáo', done:'Đã tạo', ok:'Đạt kiểm tra', failed:'Lỗi', skipped:'Bỏ qua', unconfirmed:'Đã tạo, chưa xác nhận'};
+// Bootstrap text-bg-* -> design-system badge classes
+const CLS = {done:'af-badge-ok', ok:'af-badge-ok', failed:'af-badge-err', skipped:'af-badge-warn', pending:'af-badge-muted', unconfirmed:'af-badge-warn'};
+const BAR = {done:'bg-green-500', ok:'bg-green-500', failed:'bg-red-400', skipped:'bg-amber-400', pending:'bg-gray-300', unconfirmed:'bg-amber-400'};
+const esc = s => (s ?? '').toString().replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function poll(){
+  const r = await fetch('{{ url_for("job_api", jid=job.id) }}'); const d = await r.json();
+  const st = document.getElementById('job-status');
+  const JOB = {queued:'Đang chạy…', running:'Đang chạy…', stopped:'Đã dừng', cancelled:'Đã huỷ', failed:'Lỗi', success:'Đã xong', partial:'Xong một phần'};
+  st.textContent = JOB[d.status] || (d.running ? 'Đang chạy…' : 'Đã xong');
+  const wait = document.getElementById('wait-note');
+  if (wait) { wait.textContent = d.wait_note || ''; wait.classList.toggle('hidden', !d.wait_note); }
+  const again = document.getElementById('reenable-note');
+  if (again) {
+    again.textContent = d.reenable_note || '';
+    again.classList.toggle('hidden', !d.reenable_note);
+    again.className = 'mt-2 text-sm ' + (d.reenable_note ? (d.reenable_state === 'pending' ? 'text-amber-700' : 'text-green-700') : 'hidden');
+  }
+  st.className = 'af-badge ' + (d.running ? 'af-badge-warn' : (d.status === 'failed' || d.status === 'cancelled' ? 'af-badge-err' : 'af-badge-ok'));
+  const total = d.items.length || 1;
+  document.getElementById('summary').innerHTML = Object.entries(d.summary).map(([k,v]) => `<span class="af-badge ${CLS[k]||'af-badge-info'}">${LABEL[k]||k}: ${v}</span>`).join('');
+  document.getElementById('progress-bar').innerHTML = Object.entries(d.summary).map(([k,v]) => `<div class="h-full ${BAR[k]||'bg-blue-400'}" style="width:${v*100/total}%" title="${LABEL[k]||k}: ${v}"></div>`).join('');
+  const fin = (d.summary.done||0)+(d.summary.ok||0)+(d.summary.failed||0)+(d.summary.skipped||0);
+  document.getElementById('progress-text').textContent = `${fin}/${d.items.length} tài khoản đã xử lý`;
+  document.getElementById('rows').innerHTML = d.items.map(i => `<tr>
+    <td>${i.idx}</td><td><div class="font-medium">${esc(i.account_name)}</div><code>${i.advertiser_id}</code></td><td>${esc(i.currency)}</td>
+    <td><span class="af-badge ${CLS[i.status]||'af-badge-info'}">${LABEL[i.status]||i.status}</span></td>
+    <td><code>${esc(i.campaign_id)}</code></td><td><code>${esc(i.adgroup_id)}</code></td><td style="white-space:normal;max-width:150px"><code>${esc((i.ad_ids||[]).join(' '))}</code></td>
+    <td class="text-xs" style="white-space:normal;min-width:220px">${esc(i.error_vi)}${i.warning ? `<div class="text-amber-700 mt-0.5">${esc(i.warning)}</div>` : ''}${i.error_raw ? `<div class="text-gray-500 mt-0.5">TikTok: ${esc(i.error_raw)}</div>` : ''}</td></tr>`).join('');
+  if (d.running || d.reenable_state === 'pending') setTimeout(poll, 2000);
+}
+poll();
+</script>
+{% endblock %}

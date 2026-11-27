@@ -1,0 +1,132 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{% import "_bulk_macros.html" as bm %}
+{#- M2 · Bước 2/3: xem trước cũ → mới + Budget Guard, rồi hộp xác nhận.
+    Endpoint đề xuất: POST /campaigns/bulk/preview → bulk_edit_preview (render template này).
+    Context: plan {plan_id, digest, action enable|disable|budget, level, op_label, rows[..], ok_count, warn_count, blocked_count,
+                   needs_second_confirm, expires_at (giờ VN, chuỗi), confirm_value (số cần gõ lại; mặc định = new lớn nhất của dòng warn)}
+             plan_error str (plan hết hạn / không hợp lệ) · write_block str · back_url
+    Form POST → bulk_edit_execute: csrf, plan_id, digest, second_confirm=1 (khi có warn), second_confirm_value (số đã gõ lại). -#}
+{% set plan = plan if plan is defined and plan else {} %}
+{% set prow = plan.rows if plan.rows else [] %}
+{% set warn_n = plan.warn_count if plan.warn_count is not none and plan.warn_count is defined else prow|selectattr('verdict.status', 'equalto', 'warn')|list|length %}
+{% set block_n = plan.blocked_count if plan.blocked_count is not none and plan.blocked_count is defined else prow|selectattr('verdict.status', 'equalto', 'block')|list|length %}
+{% set run_n = prow|length - block_n %}
+{% set level = plan.level or 'campaign' %}
+{% set lvl_name = bm.level_label(level) %}
+{% set act_label = {'enable': 'Bật', 'disable': 'Tắt', 'budget': 'Sửa ngân sách'}.get(plan.action, 'Thay đổi') %}
+{% set back = back_url if back_url is defined and back_url else (url_for('campaigns_manage', level=level) if ui.has_ep('campaigns_manage') else url_for('index')) %}
+{#- Onboarding pack: công tắc “Cho phép ghi trên tài khoản thật”. Server truyền `live_write_enabled` (bool) và/hoặc write_block.
+    write_block='' (định nghĩa, rỗng) hoặc live_write_enabled=True ⇒ mở ghi; thiếu cả hai ⇒ giữ hành vi M2 (Live chặn ghi). -#}
+{% set wb = write_block if write_block is defined and write_block else ('' if (write_block is defined and write_block is not none) or (live_write_enabled is defined and live_write_enabled) else ('Chế độ Live: AdFlow chưa mở ghi hàng loạt.' if mode == 'live' else '')) %}
+{% set warn_rows = prow|selectattr('verdict.status', 'equalto', 'warn')|list %}
+{% set confirm_value = plan.confirm_value if plan.confirm_value else ((warn_rows|map(attribute='new')|map('float')|max) if warn_rows and warn_rows[0].field == 'budget' else '') %}
+{% set confirm_cur = warn_rows[0].currency if warn_rows else 'VND' %}
+{% block title %}Xem trước thay đổi{% endblock %}
+{% block content %}
+<ol class="flex flex-wrap gap-2 text-xs mb-3" aria-label="Các bước">
+  <li class="af-pill af-pill-muted">1. Chọn</li>
+  <li class="af-pill af-pill-info" aria-current="step">2. Xem trước</li>
+  <li class="af-pill af-pill-muted">3. Kết quả</li>
+</ol>
+<div class="flex flex-wrap items-end gap-3 mb-4">
+  <div>
+    <h1 class="text-xl font-semibold tracking-tight">Xem trước: {{ act_label }}{% if plan.op_label %} · {{ plan.op_label }}{% endif %}</h1>
+    <p class="text-sm text-gray-500 mt-0.5">Chưa có gì được gửi lên TikTok. Kiểm tra cột “Sau khi áp dụng” và Budget Guard rồi bấm áp dụng.</p>
+  </div>
+  <a class="af-btn af-btn-ghost ml-auto" href="{{ back }}">← Quay lại chọn</a>
+</div>
+
+{% if plan_error is defined and plan_error %}
+  <div class="af-card af-empty" role="alert" id="plan-error">
+    <div class="af-empty-title">Không dùng được bản xem trước này</div>
+    <p class="text-sm">{{ plan_error }}</p>
+    <p class="text-sm mt-1">Bản xem trước chỉ dùng được một lần và hết hạn sau 10 phút. Hãy chọn lại và tạo bản xem trước mới.</p>
+    <a class="af-btn af-btn-primary af-btn-sm mt-3" href="{{ back }}">Chọn lại</a>
+  </div>
+{% elif not prow %}
+  <div class="af-card af-empty" id="plan-empty">
+    <div class="af-empty-title">Không có dòng nào để xem trước</div>
+    <p class="text-sm">Có thể bạn chưa chọn {{ lvl_name }} nào, hoặc mọi dòng đã chọn đều không áp được thao tác này.</p>
+    <a class="af-btn af-btn-secondary af-btn-sm mt-3" href="{{ back }}">Quay lại chọn</a>
+  </div>
+{% else %}
+<div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4" id="plan-summary">
+  <div class="af-stat"><div class="af-stat-label">Đã chọn</div><div class="af-stat-value">{{ prow|length }}</div></div>
+  <div class="af-stat is-ok"><div class="af-stat-label">Sẽ áp dụng</div><div class="af-stat-value">{{ run_n }}</div></div>
+  <div class="af-stat is-warn"><div class="af-stat-label">Cần xác nhận lần 2</div><div class="af-stat-value">{{ warn_n }}</div></div>
+  <div class="af-stat is-block"><div class="af-stat-label">Bị chặn, sẽ không chạy</div><div class="af-stat-value">{{ block_n }}</div></div>
+</div>
+{% if wb %}<div class="af-callout af-callout-block mb-3" role="note"><strong>Đang khoá ghi.</strong> {{ wb }}</div>{% endif %}
+{% if warn_n %}<div class="af-callout af-callout-warn mb-3" role="note" id="plan-warn-note"><strong>{{ warn_n }} dòng tăng bất thường</strong> (gấp 5 lần trở lên so với hiện tại hoặc so với mức thường gặp trong TK, có thể nhập thừa số 0). Bạn sẽ phải gõ lại số và tick xác nhận riêng.</div>{% endif %}
+{% if block_n %}<div class="af-callout af-callout-block mb-3" role="note" id="plan-block-note"><strong>{{ block_n }} dòng bị Budget Guard chặn</strong> và sẽ không được gửi. Không có nút bỏ qua. Sửa mức tối đa ở Cài đặt → Budget Guard nếu thật sự cần.</div>{% endif %}
+
+{% with plan=plan %}{% include "_confirm_plan.html" %}{% endwith %}
+
+<div class="af-footer-bar mt-4 rounded-b-xl" id="plan-actions">
+  <p class="text-xs text-gray-500">
+    {% if plan.expires_at %}Bản xem trước hết hạn lúc <strong>{{ plan.expires_at }}</strong> (giờ Việt Nam). {% endif %}
+    Giá trị hiện tại được đọc lại ngay trước khi gửi; nếu đã khác, bản xem trước sẽ bị huỷ.
+  </p>
+  <a class="af-btn af-btn-secondary ml-auto" href="{{ back }}">Huỷ</a>
+  <button type="button" class="af-btn af-btn-primary" id="plan-apply" data-open-dialog="confirm-dialog" {% if not run_n or wb or not ui.has_ep('bulk_edit_execute') %}disabled aria-disabled="true"{% endif %}>Áp dụng {{ run_n }} thay đổi</button>
+</div>
+{% if not run_n %}<p class="af-error mt-2" id="plan-none">Không còn dòng nào được phép chạy.</p>{% endif %}
+
+<dialog class="af-dialog" id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-desc">
+  <form method="post" action="{{ url_for('bulk_edit_execute') if ui.has_ep('bulk_edit_execute') else '' }}" id="plan-confirm-form" data-busy-form data-confirm-form
+        data-needs-second="{{ '1' if (plan.needs_second_confirm or warn_n) else '0' }}" data-confirm-value="{{ confirm_value }}" data-confirm-currency="{{ confirm_cur }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="plan_id" value="{{ plan.plan_id }}">
+    <input type="hidden" name="digest" value="{{ plan.digest }}">
+    <div class="af-dialog-head">
+      <div>
+        <h2 class="af-dialog-title" id="confirm-title">Xác nhận {{ act_label|lower }} {{ run_n }} {{ lvl_name }}?</h2>
+        <p class="text-sm text-gray-500" id="confirm-desc">AdFlow sẽ gửi lên TikTok theo lô 20 đối tượng. {% if block_n %}{{ block_n }} dòng bị chặn sẽ không chạy. {% endif %}Không thể hoàn tác tự động.</p>
+      </div>
+      <button type="button" class="af-dialog-x" data-close-dialog aria-label="Đóng">&times;</button>
+    </div>
+    <div class="af-dialog-body space-y-3">
+      <dl class="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
+        <dt class="text-gray-500">Chế độ</dt><dd class="font-medium">{{ app_mode if app_mode is defined else mode }}</dd>
+        <dt class="text-gray-500">Thao tác</dt><dd class="font-medium">{{ act_label }}{% if plan.op_label %} · {{ plan.op_label }}{% endif %}</dd>
+        <dt class="text-gray-500">Sẽ gửi</dt><dd class="font-medium">{{ run_n }} dòng</dd>
+        <dt class="text-gray-500">Bị chặn</dt><dd class="font-medium">{{ block_n }} dòng</dd>
+      </dl>
+      {% if plan.needs_second_confirm or warn_n %}
+      <div class="af-callout af-callout-warn space-y-2" id="second-confirm-box">
+        <p><strong>Xác nhận lần 2:</strong> {{ warn_n }} dòng tăng gấp 5 lần trở lên.</p>
+        <ul class="text-xs list-disc pl-4">
+          {% for r in warn_rows[:5] %}<li>{{ r.object_name or r.object_id }}: {{ bm.field_value(r.field, r.old, r.currency) }} → <strong>{{ bm.field_value(r.field, r.new, r.currency) }}</strong></li>{% endfor %}
+          {% if warn_rows|length > 5 %}<li>… và {{ warn_rows|length - 5 }} dòng khác</li>{% endif %}
+        </ul>
+        {% if plan.confirm_by_currency is defined and plan.confirm_by_currency|length > 1 %}
+          {% for item in plan.confirm_by_currency %}
+          <div>
+            <label class="af-label !text-amber-900" for="second-confirm-{{ item.currency }}">Gõ lại ngân sách mới lớn nhất: <span class="af-num">{{ bm.money(item.amount, item.currency) }}</span></label>
+            <input class="af-input" id="second-confirm-{{ item.currency }}" name="second_confirm_{{ item.currency }}" data-confirm-amount="{{ item.amount }}" data-confirm-currency="{{ item.currency }}" inputmode="decimal" autocomplete="off">
+          </div>
+          {% endfor %}
+          <p class="af-hint" id="second-confirm-msg" aria-live="polite">Gõ đúng số tiền của từng loại tiền.</p>
+        {% elif confirm_value %}
+        <div>
+          <label class="af-label !text-amber-900" for="second-confirm-value">Gõ lại ngân sách mới lớn nhất: <span class="af-num">{{ bm.money(confirm_value, confirm_cur) }}</span></label>
+          <input class="af-input" id="second-confirm-value" name="second_confirm_value" inputmode="decimal" autocomplete="off" aria-describedby="second-confirm-msg">
+          <p class="af-hint" id="second-confirm-msg" aria-live="polite">Gõ đúng số tiền (có hoặc không có dấu chấm).</p>
+        </div>
+        {% endif %}
+        <label class="flex items-start gap-2 text-sm"><input type="checkbox" class="af-check mt-0.5" name="second_confirm" value="1" id="second-confirm">
+          <span>Tôi đã kiểm tra, các mức tăng này là đúng ý tôi.</span></label>
+      </div>
+      {% endif %}
+    </div>
+    <div class="af-dialog-foot">
+      <button type="button" class="af-btn af-btn-secondary" data-close-dialog>Quay lại xem trước</button>
+      <button type="submit" class="af-btn af-btn-primary" id="confirm-submit" {% if plan.needs_second_confirm or warn_n %}disabled aria-disabled="true"{% endif %}>
+        <span class="af-btn-label-idle">Áp dụng {{ run_n }} thay đổi</span><span class="af-btn-label-busy"><span class="af-spinner" aria-hidden="true"></span>Đang gửi lên TikTok… đừng đóng trang</span></button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/af-bulk.js') }}" defer></script>{% endblock %}

@@ -1,0 +1,301 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{% block title %}Cài đặt{% endblock %}
+{% block content %}
+{% if oauth_confirm is defined and oauth_confirm %}
+<div class="af-alert af-alert-warning mb-4" role="status" id="oauth-confirm">
+  <p class="mb-3">Đổi cách kết nối TikTok sang {% if oauth_confirm == 'broker' %}AdFlow{% else %}App riêng{% endif %}? Token đang lưu trên máy không bị xoá cho đến khi bạn ngắt kết nối.</p>
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="action" value="oauth_mode">
+    <input type="hidden" name="oauth_mode" value="{{ oauth_confirm }}">
+    <input type="hidden" name="confirm" value="1">
+    <button class="af-btn af-btn-primary">Xác nhận đổi cách kết nối</button>
+  </form>
+</div>
+{% endif %}
+{% if telegram_warning is defined and telegram_warning %}
+<div class="af-alert af-alert-warning mb-4" role="status">{{ telegram_warning }}</div>
+{% endif %}
+{% if telegram_last_error is defined and telegram_last_error %}
+<div class="af-alert af-alert-warning mb-4" role="status">{{ telegram_last_error }}</div>
+{% endif %}
+<div class="mb-5">
+  <h1 class="text-xl font-semibold tracking-tight">Cài đặt</h1>
+  <p class="text-sm text-gray-500 mt-0.5">Kết nối TikTok, nơi lưu dữ liệu và ngưỡng kiểm tra ngân sách.</p>
+</div>
+<div class="grid xl:grid-cols-3 gap-4 max-w-6xl">
+<div class="xl:col-span-2 space-y-4">
+
+{#- Onboarding pack: thẻ Kết nối TikTok. Context optional:
+    connection = {id, connected (bool), account_count, connected_at (giờ VN), oauth_mode 'broker'|'byo'}
+    (thiếu → dùng `connected` của context_processor). Ô App ID/Secret cũ chuyển vào mục “Nâng cao: dùng App riêng”, giữ nguyên name/id. -#}
+{% set CN = connection if connection is defined and connection else {} %}
+{% set cn_on = CN.connected if CN.connected is defined else (connected if connected is defined else false) %}
+{% set o_mode = CN.oauth_mode or (oauth_mode if oauth_mode is defined and oauth_mode else ('broker' if ui.has_ep('broker_finish') else 'byo')) %}
+<div class="af-card" id="tiktok-connection">
+  <div class="af-card-title">Kết nối TikTok API for Business</div>
+  <div class="af-onb-conn">
+    <div class="flex flex-wrap items-center gap-2 text-sm" id="conn-status" role="status">
+      {% if cn_on %}<span class="af-badge af-badge-ok">● Đã kết nối</span>{% else %}<span class="af-badge af-badge-muted">Chưa kết nối</span>{% endif %}
+      <span class="text-gray-500">{{ 'Đăng nhập qua AdFlow (dùng chung)' if o_mode == 'broker' else 'App TikTok riêng' }}</span>
+      {% if cn_on and CN.account_count is defined and CN.account_count is not none %}<span class="text-gray-500">· {{ CN.account_count }} tài khoản quảng cáo</span>{% endif %}
+      {% if cn_on and CN.connected_at %}<span class="text-gray-500">· từ {{ CN.connected_at }}</span>{% endif %}
+    </div>
+    <div class="flex flex-wrap gap-2 mt-3">
+      {% if mode != 'sandbox' and ui.has_ep('auth_start') %}
+      <a class="af-btn {{ 'af-btn-secondary' if cn_on else 'af-btn-primary' }}" href="{{ url_for('auth_start') }}">{{ 'Đăng nhập lại' if cn_on else 'Đăng nhập bằng TikTok' }}</a>
+      {% endif %}
+      {% if cn_on and current_user and current_user.role == 'admin' %}
+      <form method="post" action="{{ url_for('delete', cid=CN.id or 1) }}" id="disconnect-form" data-confirm-dialog="disconnect-dialog">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="af-btn af-btn-danger-outline" type="submit" aria-haspopup="dialog">Ngắt kết nối</button>
+      </form>
+      {% endif %}
+    </div>
+    {% if cn_on and current_user and current_user.role == 'admin' %}
+    <dialog class="af-dialog" id="disconnect-dialog" aria-labelledby="disconnect-title" aria-describedby="disconnect-desc">
+      <div class="af-dialog-head"><h2 class="af-dialog-title" id="disconnect-title">Ngắt kết nối TikTok?</h2>
+        <button type="button" class="af-dialog-x" data-dialog-close aria-label="Đóng">&times;</button></div>
+      <div class="af-dialog-body text-sm" id="disconnect-desc">
+        <p>AdFlow sẽ thu hồi quyền truy cập trên TikTok và xoá token trên máy này.</p>
+        <ul class="list-disc pl-5 mt-2 space-y-1 text-gray-600">
+          <li>Quảng cáo đang chạy trên TikTok <b>không</b> bị dừng.</li>
+          <li>Đồng bộ và sửa hàng loạt sẽ tạm ngừng tới khi bạn đăng nhập lại.</li>
+          <li>Nếu không thu hồi được trên TikTok (ví dụ mất mạng), token trên máy vẫn bị xoá và AdFlow sẽ báo cho bạn.</li>
+        </ul>
+      </div>
+      <div class="af-dialog-foot">
+        <button type="button" class="af-btn af-btn-secondary" data-dialog-close autofocus>Giữ kết nối</button>
+        <button type="button" class="af-btn af-btn-danger" data-dialog-confirm>Ngắt kết nối</button>
+      </div>
+    </dialog>
+    {% endif %}
+  </div>
+  <details class="af-onb-details mt-4" id="settings-advanced" {% if o_mode == 'byo' %}open{% endif %}>
+  <summary>Nâng cao: dùng App TikTok riêng{% if o_mode == 'byo' %} <span class="af-badge af-badge-info ml-1">Đang dùng</span>{% endif %}</summary>
+  <div class="flex items-center gap-2 mb-3 mt-3 text-sm">Trạng thái đăng nhập TikTok:
+    {% if ready %}<span class="af-badge af-badge-ok">● Sẵn sàng</span>{% else %}<span class="af-badge af-badge-err">Chưa có token</span>{% endif %}</div>
+  <form method="post" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="action" value="save">
+    {% if ui.has_ep('broker_finish') %}<input type="hidden" name="oauth_mode" value="byo">{% endif %}
+    <div class="grid sm:grid-cols-2 gap-4">
+      <div><label class="af-label" for="settings-app-id">App ID</label><input id="settings-app-id" class="af-input" name="app_id" value="{{ app_id if app_id is defined else '' }}" {% if current_user and current_user.role != 'admin' %}readonly{% endif %}></div>
+      {% if current_user and current_user.role == 'admin' %}<div><label class="af-label" for="settings-app-secret">App Secret</label><input id="settings-app-secret" class="af-input" name="app_secret" type="password" placeholder="{% if settings is defined and settings.has_secret %}Đã lưu · nhập để thay{% else %}Dán secret{% endif %}" autocomplete="new-password"></div>{% endif %}
+      <div class="sm:col-span-2">
+        <label class="af-label" for="settings-redirect-uri">Redirect URL</label>
+        <div class="flex gap-2">
+          <input id="settings-redirect-uri" class="af-input bg-gray-50" value="{{ redirect_uri if redirect_uri is defined else '' }}" readonly>
+          <button type="button" class="af-btn af-btn-secondary shrink-0" id="copy-redirect" data-copy="{{ redirect_uri if redirect_uri is defined else '' }}">Sao chép</button>
+        </div>
+        <p class="af-hint">Dán đúng URL này vào TikTok for Business. Cổng chấp nhận localhost, không chấp nhận 127.0.0.1.</p>
+      </div>
+      <script>
+        document.getElementById("copy-redirect").addEventListener("click", function () {
+          var text = this.getAttribute("data-copy") || "";
+          var done = function () { document.getElementById("copy-redirect").textContent = "Đã chép"; };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(done);
+          } else {
+            var input = document.getElementById("settings-redirect-uri");
+            input.focus();
+            input.select();
+            document.execCommand("copy");
+            done();
+          }
+        });
+      </script>
+    </div>
+    <p class="af-hint">Secret không nhúng trong bản build. Ô để trống khi lưu sẽ giữ secret hiện tại. App ID trống sẽ không xoá App ID đã lưu.</p>
+    {% if current_user and current_user.role == 'admin' %}<button class="af-btn af-btn-primary mt-3">Lưu kết nối</button>{% endif %}
+  </form>
+  {% if o_mode == 'byo' and ui.has_ep('broker_finish') and current_user and current_user.role == 'admin' %}
+  <form method="post" class="mt-2"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="oauth_mode"><input type="hidden" name="oauth_mode" value="broker">
+    <button class="af-btn af-btn-ghost af-btn-sm">Quay về đăng nhập qua AdFlow</button></form>
+  {% endif %}
+  </details>
+  {% if mode == 'sandbox' and current_user and current_user.role == 'admin' %}
+  <p class="af-hint">Sandbox không hỗ trợ đổi token OAuth. <a class="text-tiktok" href="{{ url_for('sandbox_token') }}">Dán access token Sandbox</a> tạo ở developer portal.</p>
+  {% endif %}
+</div>
+
+<div class="af-card">
+  <div class="af-card-title">Ngân sách tối thiểu hằng ngày</div>
+  <p class="text-sm text-gray-500 -mt-1 mb-3">Dùng cho bước “Kiểm tra trước”: TKQC có ngân sách thấp hơn mức này sẽ bị chặn trước khi gọi API.</p>
+  <form method="post" autocomplete="off">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="action" value="minimums">
+    <div class="af-table-wrap mb-2">
+    <table class="af-table">
+      <thead><tr><th>Cấp</th>{% for c in B.CURRENCIES %}<th>{{ c }}</th>{% endfor %}</tr></thead>
+      <tbody>
+      {% for lvl, label in [('campaign_daily','Cấp chiến dịch (CBO)'), ('adgroup_daily','Cấp nhóm quảng cáo')] %}
+        <tr><td class="font-medium whitespace-nowrap">{{ label }}</td>{% for c in B.CURRENCIES %}<td><input class="af-input af-input-sm tabular-nums" style="width:130px" name="min_{{ lvl }}_{{ c }}" min="0" value="{{ (minimums[lvl][c] or 0)|plainnum }}" aria-label="Ngân sách tối thiểu {{ label }} {{ c }}" {% if not current_user or current_user.role != 'admin' %}readonly{% endif %}></td>{% endfor %}</tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    <div class="af-hint mb-4">Mặc định theo bảng tiền tệ của TikTok (USD/GBP: 50 chiến dịch, 20 nhóm; VND: 500.000 / 200.000). Ngân sách trọn đời được so với mức này × số ngày.</div>
+    {% if current_user and current_user.role == 'admin' %}<button class="af-btn af-btn-primary">Lưu cài đặt</button>{% endif %}
+  </form>
+</div>
+
+<div class="af-card">
+  <div class="flex items-center gap-2 mb-1">
+    <div class="af-card-title !mb-0">Chế độ chạy</div>
+    {% if app_mode is not defined %}<span class="af-soon">Sắp có</span>{% endif %}
+  </div>
+  <p class="text-sm text-gray-500 mb-3">{% if sandbox_offered %}MOCK: dữ liệu giả, không gọi TikTok · Sandbox: tài khoản thử của TikTok · Live: tạo quảng cáo thật.{% else %}MOCK: dữ liệu giả, không gọi TikTok · Live: tạo quảng cáo thật. TikTok không còn hỗ trợ Sandbox.{% endif %}</p>
+  {% set cur_mode = app_mode if app_mode is defined else 'MOCK' %}
+  <form method="post" action="/mode" class="flex flex-wrap gap-2 items-center" data-mode="{{ mode }}" onsubmit="var cur=String(this.getAttribute('data-mode')||'').trim().toLowerCase(); var next=String((event.submitter&&event.submitter.value)||'').trim().toLowerCase(); if((cur==='sandbox'&&next==='live')||(cur==='live'&&next==='sandbox')){ if(!window.confirm('Token Sandbox và token Live được lưu riêng. Chuyển chế độ sẽ không dùng token của chế độ kia, và không gửi request khi token không khớp. Tiếp tục?')) return false; this.querySelector('[name=confirm]').value='1'; } return true;">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="confirm" value="">
+    {% for m, lbl in [('mock','MOCK'), ('sandbox','Sandbox'), ('live','Live')] if sandbox_offered or m != 'sandbox' %}
+      <button class="af-btn {{ 'af-btn-primary' if cur_mode == lbl else 'af-btn-secondary' }}" name="app_mode" value="{{ m }}" {% if not current_user or current_user.role != 'admin' %}disabled{% endif %}>{{ lbl }}</button>
+    {% endfor %}
+  </form>
+</div>
+
+<div class="af-card">
+  <div class="af-card-title">Đổi mật khẩu</div>
+  <form method="post" class="grid sm:grid-cols-2 gap-3">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="password">
+    <div>
+      <label class="af-label" for="settings-old-password">Mật khẩu hiện tại</label>
+      <input id="settings-old-password" class="af-input" type="password" name="old_password" autocomplete="current-password" required>
+    </div>
+    <div>
+      <label class="af-label" for="settings-new-password">Mật khẩu mới</label>
+      <input id="settings-new-password" class="af-input" type="password" name="new_password" autocomplete="new-password" placeholder="Ít nhất 10 ký tự, có chữ và số" required>
+    </div>
+    <button class="af-btn af-btn-secondary sm:col-span-2 w-fit">Đổi mật khẩu</button>
+  </form>
+</div>
+
+{% if current_user and current_user.role == 'admin' %}
+{#- Onboarding pack: công tắc ghi trên tài khoản thật. Context: live_write_enabled (bool; thiếu ⇒ coi là Tắt).
+    POST /settings  action=live_write  allow_live_write=1|0  confirm=1 (bắt buộc khi bật). Mặc định server: chờ user chốt (mock: Tắt). -#}
+{% set lw_on = live_write_enabled if live_write_enabled is defined and live_write_enabled else false %}
+<div class="af-card" id="live-write">
+  <div class="af-card-title">Ghi trên tài khoản thật</div>
+  <form method="post" id="live-write-form" data-live-write="{{ 'on' if lw_on else 'off' }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="live_write">
+    <input type="hidden" name="allow_live_write" value="{{ '0' if lw_on else '1' }}"><input type="hidden" name="confirm" value="">
+    <div class="af-switch-row !mb-0">
+      <div><div class="text-sm font-medium" id="live-write-label">Cho phép ghi trên tài khoản thật (bật/tắt, ngân sách hàng loạt)</div>
+        <p class="af-hint !mt-0.5" id="live-write-desc">{{ 'Đang bật: AdFlow được bật/tắt và đổi ngân sách hàng loạt trên TikTok, luôn qua xem trước và Budget Guard.' if lw_on else 'Đang tắt: trang Chiến dịch chỉ xem, mọi nút ghi bị khoá.' }}</p></div>
+      <button type="submit" class="af-switch" role="switch" id="live-write-switch" aria-checked="{{ 'true' if lw_on else 'false' }}" aria-labelledby="live-write-label" aria-describedby="live-write-desc"><span class="af-switch-knob" aria-hidden="true"></span></button>
+    </div>
+  </form>
+  <dialog class="af-dialog" id="live-write-dialog" aria-labelledby="live-write-title" aria-describedby="live-write-dlg-desc">
+    <div class="af-dialog-head"><h2 class="af-dialog-title" id="live-write-title">Cho phép ghi trên tài khoản thật?</h2>
+      <button type="button" class="af-dialog-x" data-dialog-close aria-label="Đóng">&times;</button></div>
+    <div class="af-dialog-body text-sm" id="live-write-dlg-desc">
+      <p>Sau khi bật, người dùng có quyền sẽ bật/tắt và đổi ngân sách chiến dịch, nhóm quảng cáo <b>thật</b> trên TikTok. Thay đổi ngân sách có thể làm tăng chi tiêu.</p>
+      <ul class="list-disc pl-5 mt-2 space-y-1 text-gray-600">
+        <li>Mọi thao tác vẫn qua bước xem trước cũ → mới và Budget Guard.</li>
+        <li>Bạn tắt lại được bất cứ lúc nào ở đây.</li>
+      </ul>
+    </div>
+    <div class="af-dialog-foot">
+      <button type="button" class="af-btn af-btn-secondary" data-dialog-close autofocus>Để tắt</button>
+      <button type="button" class="af-btn af-btn-primary" data-dialog-confirm>Bật ghi trên tài khoản thật</button>
+    </div>
+  </dialog>
+</div>
+{% endif %}
+
+{% if current_user and current_user.role == 'admin' %}
+<div class="af-card" id="budget-guard">
+  <div class="af-card-title">Budget Guard</div>
+  <p class="af-hint">Trần ngân sách ngày theo tiền tệ và cấp. Mức tối thiểu lấy từ ngưỡng đã lưu. Trần phải lớn hơn hoặc bằng mức tối thiểu.</p>
+  <form method="post" class="space-y-3">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="action" value="budget_guard">
+    <label class="af-label" for="zero-factor">Hệ số cảnh báo (zero factor)</label>
+    <input id="zero-factor" class="af-input !w-32" name="zero_factor" value="{{ guard.zero_factor if guard is defined else 5 }}">
+    <div class="af-table-wrap">
+      <table class="af-table">
+        <thead><tr><th>Cấp</th><th>VND</th><th>USD</th><th>GBP</th><th>EUR</th></tr></thead>
+        <tbody>
+        {% for level in ['campaign', 'adgroup'] %}
+        <tr>
+          <td>{{ 'Chiến dịch' if level == 'campaign' else 'Nhóm quảng cáo' }}</td>
+          {% for currency in ['VND', 'USD', 'GBP', 'EUR'] %}
+          <td><input class="af-input af-input-sm" name="guard_{{ level }}_{{ currency }}" aria-label="Trần {{ level }} {{ currency }}" value="{{ (guard.max_daily[level][currency] if guard is defined else '')|plainnum }}"></td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <button class="af-btn af-btn-primary">Lưu Budget Guard</button>
+  </form>
+</div>
+{% endif %}
+
+<div class="af-card">
+  <div class="af-card-title">Xác thực hai lớp</div>
+  {% if pending_totp %}
+  <p class="text-sm mb-2">Quét QR hoặc nhập secret vào ứng dụng xác thực, rồi nhập OTP. 2FA chỉ bật sau khi mã đúng.</p>
+  <div class="mb-3">{{ totp_qr|safe }}</div>
+  <p class="text-sm mb-2">Secret: <code id="totp-secret">{{ pending_totp }}</code></p>
+  <input class="af-input mb-3" readonly value="{{ otpauth_uri }}">
+  {% endif %}
+  <form method="post" class="flex flex-wrap gap-2">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="totp">
+    {% if not current_user or not current_user.totp_secret %}
+      <button class="af-btn af-btn-secondary" name="enable" value="1">Bật 2FA</button>
+      <label class="af-sr-only" for="settings-otp">Mã OTP</label>
+      <input id="settings-otp" class="af-input !w-32" name="code" placeholder="OTP" inputmode="numeric" autocomplete="one-time-code">
+      <button class="af-btn af-btn-primary" name="confirm" value="1">Xác nhận</button>
+    {% else %}
+      <label class="af-sr-only" for="settings-totp-password">Mật khẩu hiện tại</label>
+      <input id="settings-totp-password" class="af-input !w-40" type="password" name="password" autocomplete="current-password" placeholder="Mật khẩu">
+      <label class="af-sr-only" for="settings-otp-off">Mã OTP</label>
+      <input id="settings-otp-off" class="af-input !w-32" name="code" placeholder="OTP" inputmode="numeric" autocomplete="one-time-code">
+      <button class="af-btn af-btn-danger">Tắt 2FA</button>
+    {% endif %}
+  </form>
+</div>
+
+{% if current_user and current_user.role == 'admin' %}
+<div class="af-card">
+  <div class="af-card-title">Người dùng nội bộ</div>
+  <form method="post" class="grid sm:grid-cols-3 gap-3 mb-4">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="user">
+    <div>
+      <label class="af-label" for="settings-user-email">Email</label>
+      <input id="settings-user-email" class="af-input" name="email" type="email" autocomplete="off" aria-label="Email" required>
+    </div>
+    <div>
+      <label class="af-label" for="settings-user-role">Vai trò</label>
+      <select id="settings-user-role" class="af-select" name="role"><option value="staff">Nhân viên</option><option value="approver">Người duyệt</option><option value="admin">Quản trị</option></select>
+    </div>
+    <div>
+      <label class="af-label" for="settings-user-password">Mật khẩu</label>
+      <input id="settings-user-password" class="af-input" name="password" type="password" autocomplete="new-password" placeholder="Ít nhất 10 ký tự, có chữ và số" required>
+    </div>
+    <button class="af-btn af-btn-primary sm:col-span-3 w-fit">Lưu người dùng</button>
+  </form>
+  <ul class="text-sm text-gray-600 space-y-1">{% for user in users %}<li>{{ user.email }} · {{ user.role }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+</div>
+
+<div class="space-y-4">
+  <div class="af-card">
+    <div class="af-card-title">Dữ liệu trên máy</div>
+    <p class="text-sm text-gray-500 mb-2">Tài khoản, mẫu, video, lịch sử được lưu tại:</p>
+    <code class="block text-xs bg-gray-50 border border-gray-200 rounded-lg p-2 break-all">{{ data_dir }}</code>
+  </div>
+  <div class="af-card">
+    <div class="af-card-title">Hỗ trợ</div>
+    <p class="text-sm text-gray-500">Đăng nhập lỗi? Thử <a class="text-tiktok" href="{{ url_for('login') }}">đăng nhập lại</a>. Người bán có thể hướng dẫn dùng trang dán link thủ công.</p>
+    {% if ui.has_ep('help_page') %}<a class="af-btn af-btn-secondary af-btn-sm mt-3" href="{{ url_for('help_page', topic='ket-noi') }}">Hướng dẫn kết nối TikTok</a>{% endif %}
+  </div>
+</div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/af-onboarding.js') }}" defer></script>{% endblock %}

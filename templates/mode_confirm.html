@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Xác nhận chuyển chế độ{% endblock %}
+{% block content %}
+<div class="max-w-xl">
+  <h1 class="text-xl font-semibold tracking-tight">Xác nhận chuyển chế độ</h1>
+  <p class="text-sm text-gray-500 mt-1 mb-4">Cần xác nhận trước khi chuyển giữa Sandbox và Live. Token Sandbox và token Live được lưu riêng. Chuyển chế độ sẽ không dùng token của chế độ kia, và không gửi request khi token không khớp.</p>
+  <form method="post" action="{{ url_for('switch_mode') }}" class="af-card space-y-3">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="app_mode" value="{{ target_mode }}">
+    <input type="hidden" name="confirm" value="1">
+    <div class="flex flex-wrap gap-2">
+      <button class="af-btn af-btn-primary" type="submit">Xác nhận chuyển sang {{ target_label }}</button>
+      <button class="af-btn af-btn-secondary" type="submit" name="cancel" value="1">Huỷ</button>
+    </div>
+  </form>
+</div>
+{% endblock %}

@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{% import "_onboarding_macros.html" as onb with context %}
+{#- TRỢ GIÚP — hướng dẫn tiếng Việt đóng kèm app (offline, không gọi mạng). Trang MỚI.
+    Route: GET /help và GET /help/<topic>  endpoint `help_page` (topic optional, mặc định 'bat-dau').
+    Context (optional): topic (slug), app_version, help_images: {key: url}. Mặc định dùng static/help/smartscreen-1.png, -2.png
+      (đi kèm gói, cùng ảnh với HUONG-DAN-SU-DUNG.md mục 1). Truyền help_images={} sẽ không hiện ảnh nào.
+    Nội dung nằm ngay trong template này (KHUNG — chủ sản phẩm sửa chữ được mà không cần đổi code). -#}
+{% set TOPICS = [
+  ('bat-dau', 'Bắt đầu nhanh'),
+  ('cai-dat', 'Cài đặt trên Windows'),
+  ('license', 'Kích hoạt license'),
+  ('ket-noi', 'Kết nối TikTok'),
+  ('dan-ma', 'Dán mã (App riêng)'),
+  ('tao-hang-loat', 'Tạo chiến dịch hàng loạt'),
+  ('sua-hang-loat', 'Bật/tắt, đổi ngân sách hàng loạt'),
+  ('budget-guard', 'Budget Guard'),
+  ('ngat-ket-noi', 'Ngắt kết nối, gỡ cài đặt'),
+  ('hoi-dap', 'Câu hỏi thường gặp')] %}
+{% set slugs = TOPICS|map(attribute=0)|list %}
+{% set t = topic if topic is defined and topic in slugs else 'bat-dau' %}
+{% set t_label = TOPICS[slugs.index(t)][1] %}
+{% set IMG = help_images if help_images is defined and help_images is not none else {'smartscreen-1': url_for('static', filename='help/smartscreen-1.png'), 'smartscreen-2': url_for('static', filename='help/smartscreen-2.png')} %}
+{% macro fig(key, alt) -%}{% if key in IMG %}<figure class="af-help-fig"><img src="{{ IMG[key] }}" alt="{{ alt }}" width="1520" height="1044" loading="lazy"><figcaption>{{ alt }}</figcaption></figure>{% endif %}{%- endmacro %}
+{% macro link(slug, text) -%}<a class="text-tiktok font-medium" href="{{ url_for('help_page', topic=slug) }}">{{ text }}</a>{%- endmacro %}
+{% block title %}Trợ giúp · {{ t_label }}{% endblock %}
+{% block content %}
+{{ ui.page_header('Trợ giúp', 'Hướng dẫn sử dụng AdFlow bằng tiếng Việt, có sẵn trong ứng dụng, xem được cả khi không có mạng.') }}
+<div class="af-help grid lg:grid-cols-[14rem_1fr] gap-4 max-w-6xl">
+  <nav class="af-card !p-2 self-start" aria-label="Mục lục trợ giúp">
+    <ul class="af-help-toc">
+      {% for slug, label in TOPICS %}
+      <li><a href="{{ url_for('help_page', topic=slug) }}" {% if slug == t %}aria-current="page" class="is-active"{% endif %}>{{ label }}</a></li>
+      {% endfor %}
+    </ul>
+  </nav>
+  <article class="af-card af-help-body" aria-labelledby="help-title" data-topic="{{ t }}">
+    <h2 id="help-title" class="text-lg font-semibold mb-3">{{ t_label }}</h2>
+    {% if t == 'bat-dau' %}
+      <p>AdFlow giúp bạn tạo và quản lý quảng cáo TikTok cho nhiều tài khoản quảng cáo cùng lúc, chạy ngay trên máy tính của bạn.</p>
+      <ol>
+        <li>{{ link('cai-dat', 'Cài đặt và mở AdFlow') }}.</li>
+        <li>{{ link('license', 'Kích hoạt license') }} người bán đã gửi.</li>
+        <li>{{ link('ket-noi', 'Kết nối TikTok') }} bằng nút “Đăng nhập bằng TikTok”.</li>
+        <li>{{ link('tao-hang-loat', 'Tạo mẫu chiến dịch') }} rồi chạy cho nhiều tài khoản.</li>
+      </ol>
+      {% if ui.has_ep('onboarding') %}<p><a class="af-btn af-btn-secondary af-btn-sm" href="{{ url_for('onboarding') }}">Mở lại màn thiết lập lần đầu</a></p>{% endif %}
+    {% elif t == 'cai-dat' %}
+      <p>AdFlow là ứng dụng chạy trên Windows. Lần đầu mở, Windows có thể hiện cảnh báo SmartScreen vì ứng dụng chưa mua chứng chỉ ký mã. Đây là cảnh báo chung cho ứng dụng mới, không phải virus.</p>
+      <ol>
+        <li>Mở <b>AdFlowPro.exe</b>. Nếu thấy “Windows đã bảo vệ PC của bạn”, bấm <b>Thông tin thêm</b> (More info).
+          {{ fig('smartscreen-1', 'Cảnh báo SmartScreen: bấm “Thông tin thêm”') }}</li>
+        <li>Bấm <b>Vẫn chạy</b> (Run anyway).
+          {{ fig('smartscreen-2', 'Sau khi bấm “Thông tin thêm”: bấm “Vẫn chạy”') }}</li>
+        <li>AdFlow mở trên trình duyệt tại địa chỉ <code>localhost</code>. Giữ cửa sổ AdFlow chạy trong khi dùng.</li>
+      </ol>
+      <p class="af-callout af-callout-warn">Chỉ tải AdFlow từ đường link người bán gửi. Không chạy bản AdFlow do người lạ gửi.</p>
+    {% elif t == 'license' %}
+      <p>License là chuỗi dài bắt đầu bằng <code>adflow1.</code>, gắn với máy cài đặt. License quyết định gói (Basic, Pro, Agency, AI) và hạn dùng.</p>
+      <ol>
+        <li>Vào {% if ui.has_ep('license_page') %}<a class="text-tiktok font-medium" href="{{ url_for('license_page') }}">Gói &amp; bản quyền</a>{% else %}Gói &amp; bản quyền{% endif %}.</li>
+        <li>Dán nguyên chuỗi license, giữ đúng chữ hoa/chữ thường, rồi bấm <b>Kích hoạt</b>.</li>
+        <li>Chưa có license? Gửi <b>Mã máy cài đặt</b> (ở trang Giới thiệu hoặc bước License) cho người bán.</li>
+      </ol>
+      <h3>Lỗi thường gặp</h3>
+      <ul>
+        <li><b>License không khớp máy cài đặt này</b>: license được cấp cho máy khác. Gửi lại mã máy cài đặt cho người bán.</li>
+        <li><b>License đã hết hạn</b>: liên hệ người bán để gia hạn. Dữ liệu trên máy vẫn được giữ.</li>
+      </ul>
+    {% elif t == 'ket-noi' %}
+      <ol>
+        <li>Bấm <b>Đăng nhập bằng TikTok</b> (ở màn thiết lập hoặc Cài đặt). Trang TikTok mở trong tab mới.</li>
+        <li>Đăng nhập tài khoản TikTok for Business, chọn tài khoản quảng cáo muốn dùng, bấm <b>Xác nhận</b>.</li>
+        <li>Trình duyệt tự quay về AdFlow và hiện “Đã kết nối TikTok” kèm số tài khoản quảng cáo.</li>
+      </ol>
+      <h3>Nếu không thành công</h3>
+      <ul>
+        <li><b>Gói chưa gồm Đăng nhập bằng TikTok</b>: nâng cấp gói, hoặc dùng App riêng (mục Nâng cao).</li>
+        <li><b>Đang có nhiều lượt đăng nhập</b>: chờ hết thời gian đếm ngược (khoảng 5 phút) rồi thử lại.</li>
+        <li><b>Chưa kết nối được máy chủ đăng nhập</b>: kiểm tra Internet, tắt VPN/tường lửa đang chặn.</li>
+        <li><b>Tab TikTok không quay về AdFlow</b>: quay lại tab AdFlow, bấm <b>Huỷ</b> rồi <b>Thử lại</b>. Nếu vẫn vậy, kiểm tra phần mềm diệt virus/tường lửa có chặn <code>localhost</code> không.</li>
+      </ul>
+      <p>AdFlow không thấy mật khẩu TikTok của bạn. Quyền truy cập được mã hoá và lưu trên máy này.</p>
+    {% elif t == 'dan-ma' %}
+      <p>Mục này <b>chỉ dành cho App TikTok riêng</b> (Cài đặt → Nâng cao: dùng App riêng). Khi đăng nhập bằng TikTok qua AdFlow, bạn không bao giờ cần dán mã: nếu chưa xong, chỉ cần bấm <b>Thử lại</b>.</p>
+      <p class="af-callout af-callout-warn">Không dán mã hay đường link do người khác gửi qua chat, email. AdFlow và người bán không bao giờ xin bạn dán mã đăng nhập.</p>
+      <ol>
+        <li>Đăng nhập bằng App riêng. Nếu trình duyệt không mở lại AdFlow (ví dụ phần mềm chặn <code>localhost</code>), sao chép cả đường link trên thanh địa chỉ (có <code>auth_code=</code>).</li>
+        <li>Trong AdFlow, mở {% if ui.has_ep('manual_code') %}<a class="text-tiktok font-medium" href="{{ url_for('manual_code') }}">Dán mã từ App riêng</a>{% else %}Dán mã từ App riêng{% endif %}, dán vào ô rồi bấm <b>Kết nối</b>.</li>
+        <li>Mã chỉ dùng được một lần và hết hạn nhanh. Hết hạn thì đăng nhập lại từ đầu.</li>
+      </ol>
+    {% elif t == 'tao-hang-loat' %}
+      <ol>
+        <li>Vào <b>Mẫu chiến dịch</b> → <b>Tạo mẫu mới</b>. Điền 3 cấp: Chiến dịch, Nhóm quảng cáo, Quảng cáo.</li>
+        <li>Vào <b>Tài khoản QC</b>, chọn các tài khoản muốn chạy.</li>
+        <li>Bấm <b>Kiểm tra trước</b> để xem lỗi mà không tạo gì trên TikTok.</li>
+        <li>Không còn lỗi thì chạy thật. Theo dõi tiến độ ở <b>Lịch sử chạy</b>; dòng lỗi có thể chạy lại.</li>
+      </ol>
+    {% elif t == 'sua-hang-loat' %}
+      <ol>
+        <li>Vào <b>Chiến dịch</b>, lọc theo tài khoản, trạng thái, rồi chọn các dòng cần sửa.</li>
+        <li>Chọn <b>Bật</b>, <b>Tắt</b> hoặc <b>Sửa ngân sách</b> (đặt số cố định, hoặc tăng/giảm theo %).</li>
+        <li>Xem trước bảng <b>cũ → mới</b>. Dòng bị Budget Guard chặn sẽ không chạy.</li>
+        <li>Xác nhận. Kết quả hiện theo từng dòng; dòng lỗi có thể thử lại.</li>
+      </ol>
+    {% elif t == 'budget-guard' %}
+      <p>Budget Guard chặn ngân sách vượt trần bạn đặt và cảnh báo khi số mới lớn bất thường (ví dụ nhập thừa một số 0). Khi có cảnh báo, AdFlow yêu cầu xác nhận lần hai.</p>
+      <p>Đặt trần theo tiền tệ và cấp (chiến dịch, nhóm quảng cáo) trong {% if ui.has_ep('settings') %}<a class="text-tiktok font-medium" href="{{ url_for('settings') }}#budget-guard">Cài đặt → Budget Guard</a>{% else %}Cài đặt → Budget Guard{% endif %}.</p>
+    {% elif t == 'ngat-ket-noi' %}
+      <p><b>Ngắt kết nối</b> (Cài đặt → Kết nối TikTok) thu hồi quyền truy cập của AdFlow trên TikTok và xoá token trên máy này. Quảng cáo đang chạy trên TikTok <b>không</b> bị dừng.</p>
+      <p>Nếu không thu hồi được trên TikTok (ví dụ mất mạng), AdFlow vẫn xoá token trên máy và báo cho bạn. Khi đó bạn có thể gỡ quyền thủ công trong TikTok for Business.</p>
+    {% elif t == 'hoi-dap' %}
+      <dl class="af-help-faq">
+        <dt>AdFlow có tự tiêu tiền không?</dt><dd>Không. AdFlow chỉ tạo hoặc sửa quảng cáo khi bạn bấm xác nhận; chi phí do TikTok tính theo ngân sách bạn đặt.</dd>
+        <dt>Dùng AdFlow trên máy khác được không?</dt><dd>License gắn với máy cài đặt. Liên hệ người bán để chuyển máy.</dd>
+        <dt>Dữ liệu lưu ở đâu?</dt><dd>Trên máy của bạn, đường dẫn ghi trong Cài đặt → Dữ liệu trên máy.</dd>
+        <dt>Cần hỗ trợ thì gửi gì?</dt><dd>Phiên bản và mã máy cài đặt (trang {% if ui.has_ep('about_page') %}<a class="text-tiktok font-medium" href="{{ url_for('about_page') }}">Giới thiệu</a>{% else %}Giới thiệu{% endif %}), cùng mã tham chiếu nếu màn lỗi có. Không gửi mật khẩu, token hay App Secret.</dd>
+      </dl>
+      {{ onb.support_line('help-support', 'text-sm mt-4') }}
+    {% endif %}
+    {% set idx = slugs.index(t) %}
+    <nav class="af-help-pager" aria-label="Chuyển mục">
+      {% if idx > 0 %}<a href="{{ url_for('help_page', topic=slugs[idx-1]) }}">← {{ TOPICS[idx-1][1] }}</a>{% else %}<span></span>{% endif %}
+      {% if idx < slugs|length - 1 %}<a href="{{ url_for('help_page', topic=slugs[idx+1]) }}">{{ TOPICS[idx+1][1] }} →</a>{% endif %}
+    </nav>
+  </article>
+  {% if guide_html is defined and guide_html %}
+  <details class="af-card mt-4" id="help-guide">
+    <summary class="font-medium cursor-pointer">Toàn văn hướng dẫn</summary>
+    <div class="af-help-body mt-3 text-sm">{{ guide_html|safe }}</div>
+  </details>
+  {% endif %}
+</div>
+{% endblock %}

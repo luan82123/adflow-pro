@@ -1,0 +1,219 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{% import "_bulk_macros.html" as bm %}
+{#- M2 · Quản lý chiến dịch: bật/tắt + ngân sách hàng loạt.
+    Endpoint đề xuất: GET /campaigns  → campaigns_manage (xem INTEGRATION.md §2). Mọi biến context đều optional:
+      level 'campaign'|'adgroup' · rows [..] · accounts [..] · filters {advertiser_id,bc_id,status,q} · counts {campaign,adgroup}
+      cache {synced_at, error, stale} · load_error str · loading bool · write_block str · max_items int (200)
+      guard_limits {'VND': {'campaign': {'min','max'}, 'adgroup': {...}}, ...}
+    Form POST → bulk_edit_preview: csrf, level, items[]="<advertiser_id>:<object_id>", action enable|disable|budget,
+      budget_op set|inc_pct|dec_pct, budget_value. -#}
+{% set level = level if level is defined and level in ['campaign', 'adgroup'] else 'campaign' %}
+{% set rows = rows if rows is defined and rows else [] %}
+{% set accounts = accounts if accounts is defined and accounts else [] %}
+{% set f = filters if filters is defined and filters else {} %}
+{% set cache = cache if cache is defined and cache else {} %}
+{% set max_items = max_items if max_items is defined and max_items else 200 %}
+{% set limits = guard_limits if guard_limits is defined and guard_limits else {} %}
+{#- Onboarding pack: công tắc “Cho phép ghi trên tài khoản thật”. Server truyền `live_write_enabled` (bool) và/hoặc write_block.
+    write_block='' (định nghĩa, rỗng) hoặc live_write_enabled=True ⇒ mở ghi; thiếu cả hai ⇒ giữ hành vi M2 (Live chặn ghi). -#}
+{% set wb = write_block if write_block is defined and write_block else ('' if (write_block is defined and write_block is not none) or (live_write_enabled is defined and live_write_enabled) else ('Chế độ Live: AdFlow chưa mở ghi hàng loạt. Bạn vẫn xem được danh sách.' if mode == 'live' else '')) %}
+{% set has_preview = ui.has_ep('bulk_edit_preview') %}
+{% set lvl_name = bm.level_label(level) %}
+{% set filtered = f.get('advertiser_id') or f.get('bc_id') or f.get('status') or f.get('q') %}
+{% block title %}Quản lý chiến dịch{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-end gap-3 mb-4">
+  <div>
+    <h1 class="text-xl font-semibold tracking-tight">Quản lý chiến dịch</h1>
+    <p class="text-sm text-gray-500 mt-0.5">Bật, tắt và sửa ngân sách hàng loạt. Mọi thay đổi đều qua bước xem trước, Budget Guard và xác nhận trước khi gửi lên TikTok.</p>
+  </div>
+  <form class="ml-auto flex items-center gap-2" method="get" action="{{ url_for('campaigns_manage') if ui.has_ep('campaigns_manage') else '' }}" data-busy-form data-busy-target="#cm-table">
+    <input type="hidden" name="level" value="{{ level }}">
+    {% for k in ['advertiser_id', 'bc_id', 'status', 'q'] %}{% if f.get(k) %}<input type="hidden" name="{{ k }}" value="{{ f.get(k) }}">{% endif %}{% endfor %}
+    <input type="hidden" name="refresh" value="1">
+    {% if cache.synced_at %}<span class="text-xs text-gray-500" id="cm-synced">Cập nhật lúc {{ cache.synced_at }}</span>{% endif %}
+    <button class="af-btn af-btn-secondary af-btn-sm" id="cm-refresh" type="submit">
+      <span class="af-btn-label-idle">↻ Đọc lại từ TikTok</span><span class="af-btn-label-busy"><span class="af-spinner" aria-hidden="true"></span>Đang đọc…</span></button>
+  </form>
+</div>
+
+{% if wb %}<div class="af-callout af-callout-block mb-3" role="note" id="cm-write-block"><strong>Đang khoá ghi.</strong> {{ wb }}{% if live_write_enabled is defined and not live_write_enabled and current_user and current_user.role == 'admin' %} <a class="font-medium underline" href="{{ url_for('settings') }}#live-write">Bật trong Cài đặt</a>{% endif %}</div>{% endif %}
+{% if cache.error and rows %}
+<div class="af-callout af-callout-warn mb-3" role="alert" id="cm-stale">
+  <strong>Không đọc được dữ liệu mới từ TikTok.</strong> {{ cache.error }} — đang hiện bản lưu{% if cache.synced_at %} lúc {{ cache.synced_at }}{% endif %}. Ngân sách cũ sẽ được đọc lại trước khi áp dụng.
+</div>
+{% endif %}
+
+<nav class="af-tabs" aria-label="Cấp đối tượng">
+  {% for key, label in [('campaign', 'Chiến dịch'), ('adgroup', 'Nhóm quảng cáo')] %}
+  <a class="af-tab" href="{{ url_for('campaigns_manage', level=key, **({'advertiser_id': f.advertiser_id} if f.get('advertiser_id') else {})) if ui.has_ep('campaigns_manage') else '#' }}" data-level-tab="{{ key }}"{% if level == key %} aria-current="page"{% endif %}>{{ label }}{% if counts is defined and counts and counts.get(key) is not none %}<span class="af-tab-count">{{ counts.get(key) }}</span>{% endif %}</a>
+  {% endfor %}
+  <span class="af-tab text-gray-400 cursor-not-allowed" title="Quảng cáo: chưa hỗ trợ sửa hàng loạt trong bản này" aria-disabled="true">Quảng cáo</span>
+</nav>
+
+<form class="af-filterbar" method="get" action="{{ url_for('campaigns_manage') if ui.has_ep('campaigns_manage') else '' }}" role="search" aria-label="Lọc {{ lvl_name }}">
+  <input type="hidden" name="level" value="{{ level }}">
+  <div class="af-field">
+    <label class="af-label" for="f-adv">Tài khoản QC</label>
+    <select class="af-select af-input-sm" id="f-adv" name="advertiser_id">
+      <option value="">Tất cả TKQC</option>
+      {% for a in accounts %}<option value="{{ a.advertiser_id }}" {% if f.get('advertiser_id') == a.advertiser_id|string %}selected{% endif %}>{{ a.name or a.advertiser_id }} · {{ a.currency or 'VND' }}{% if a.status and a.status != 'STATUS_ENABLE' %} · DIE{% endif %}</option>{% endfor %}
+    </select>
+  </div>
+  {% if business_centers is defined and business_centers %}
+  <div class="af-field">
+    <label class="af-label" for="f-bc">Business Center</label>
+    <select class="af-select af-input-sm" id="f-bc" name="bc_id">
+      <option value="">Tất cả BC</option>
+      {% for b in business_centers %}<option value="{{ b.bc_id }}" {% if f.get('bc_id') == b.bc_id|string %}selected{% endif %}>{{ b.name or b.bc_id }}</option>{% endfor %}
+    </select>
+  </div>
+  {% endif %}
+  <div class="af-field">
+    <label class="af-label" for="f-status">Trạng thái</label>
+    <select class="af-select af-input-sm" id="f-status" name="status">
+      <option value="">Tất cả</option>
+      <option value="ENABLE" {% if f.get('status') == 'ENABLE' %}selected{% endif %}>Đang bật</option>
+      <option value="DISABLE" {% if f.get('status') == 'DISABLE' %}selected{% endif %}>Đã tắt</option>
+    </select>
+  </div>
+  <div class="af-field flex-1">
+    <label class="af-label" for="f-q">Tìm theo tên hoặc ID</label>
+    <input class="af-input af-input-sm" id="f-q" name="q" type="search" value="{{ f.get('q') or '' }}" placeholder="vd: Tết 2027 hoặc 1789…">
+  </div>
+  <button class="af-btn af-btn-secondary af-btn-sm" type="submit">Lọc</button>
+  {% if filtered %}<a class="af-btn af-btn-ghost af-btn-sm" href="{{ url_for('campaigns_manage', level=level) if ui.has_ep('campaigns_manage') else '#' }}">Xoá bộ lọc</a>{% endif %}
+</form>
+
+{% if load_error is defined and load_error and not rows %}
+  <div class="af-card af-empty" role="alert" id="cm-error">
+    <div class="af-empty-title">Không tải được danh sách {{ lvl_name }}</div>
+    <p class="text-sm">{{ load_error }}</p>
+    <p class="text-sm mt-1">Chưa có bản lưu nào để hiển thị. Kiểm tra kết nối TikTok rồi thử lại.</p>
+    <div class="mt-3 flex justify-center gap-2">
+      <a class="af-btn af-btn-primary af-btn-sm" href="{{ url_for('campaigns_manage', level=level, refresh=1) if ui.has_ep('campaigns_manage') else '#' }}">Thử lại</a>
+      <a class="af-btn af-btn-secondary af-btn-sm" href="{{ url_for('index') }}">Tài khoản QC</a>
+    </div>
+  </div>
+{% elif loading is defined and loading %}
+  <div class="af-table-wrap" aria-busy="true" id="cm-loading">
+    <p class="af-sr-only" role="status">Đang tải danh sách {{ lvl_name }}…</p>
+    <table class="af-table"><tbody>{% for i in range(6) %}<tr><td class="af-td-check"><div class="af-skeleton w-4"></div></td><td><div class="af-skeleton w-48"></div></td><td><div class="af-skeleton w-24"></div></td><td><div class="af-skeleton w-20"></div></td><td><div class="af-skeleton w-28"></div></td></tr>{% endfor %}</tbody></table>
+  </div>
+{% elif not rows %}
+  <div class="af-card af-empty" id="cm-empty">
+    {% if filtered %}
+      <div class="af-empty-title">Không có {{ lvl_name }} nào khớp bộ lọc</div>
+      <p class="text-sm">Thử bỏ bớt điều kiện hoặc chọn TKQC khác.</p>
+      <a class="af-btn af-btn-secondary af-btn-sm mt-3" href="{{ url_for('campaigns_manage', level=level) if ui.has_ep('campaigns_manage') else '#' }}">Xoá bộ lọc</a>
+    {% elif not accounts %}
+      <div class="af-empty-title">Chưa có tài khoản quảng cáo</div>
+      <p class="text-sm">Kết nối Business Center và đồng bộ TKQC trước, rồi quay lại đây.</p>
+      <a class="af-btn af-btn-primary af-btn-sm mt-3" href="{{ url_for('index') }}">Đến Tài khoản QC</a>
+    {% else %}
+      <div class="af-empty-title">Chưa có {{ lvl_name }} nào</div>
+      <p class="text-sm">Các TKQC đã đồng bộ chưa có {{ lvl_name }}. Bấm “Đọc lại từ TikTok” nếu bạn vừa tạo trên Ads Manager.</p>
+    {% endif %}
+  </div>
+{% else %}
+<form id="bulk-form" method="post" action="{{ url_for('bulk_edit_preview') if has_preview else '' }}" data-bulk-form data-max-items="{{ max_items }}" data-level="{{ level }}" data-busy-form>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="level" value="{{ level }}">
+
+  <div class="af-bulkbar" id="bulk-bar" role="region" aria-label="Thao tác hàng loạt">
+    <span class="af-bulkbar-count" id="bulk-count" aria-live="polite">Chưa chọn {{ lvl_name }} nào</span>
+    <span class="af-sep" aria-hidden="true"></span>
+    <button class="af-btn af-btn-secondary af-btn-sm" type="submit" name="action" value="enable" id="bulk-enable" data-needs-selection {% if wb or not has_preview %}disabled{% endif %}>
+      <span class="af-dot text-green-600" aria-hidden="true"></span>Bật</button>
+    <button class="af-btn af-btn-secondary af-btn-sm" type="submit" name="action" value="disable" id="bulk-disable" data-needs-selection {% if wb or not has_preview %}disabled{% endif %}>
+      <span class="af-dot text-gray-400" aria-hidden="true"></span>Tắt</button>
+    <button class="af-btn af-btn-outline af-btn-sm" type="button" id="bulk-budget" data-open-dialog="budget-dialog" data-needs-selection {% if wb or not has_preview %}disabled{% endif %}>Sửa ngân sách</button>
+    <button class="af-btn af-btn-ghost af-btn-sm" type="button" id="bulk-clear" data-needs-selection disabled>Bỏ chọn</button>
+    <span class="text-xs text-gray-500 ml-auto" id="bulk-hint">Tối đa {{ max_items }} {{ lvl_name }} mỗi lần. Không có thao tác xoá.</span>
+    <p class="af-error w-full hidden" id="bulk-over" role="alert">Bạn đã chọn quá {{ max_items }} dòng. Bỏ bớt để tiếp tục.</p>
+    <p class="text-xs w-full hidden text-amber-800" id="bulk-die-note"></p>
+  </div>
+
+  <div class="af-table-wrap" id="cm-table" data-bulk-table>
+    <table class="af-table af-table-compact" aria-describedby="bulk-count">
+      <caption class="af-sr-only">Danh sách {{ lvl_name }} ({{ rows|length }} dòng)</caption>
+      <thead><tr>
+        <th class="af-th-check" scope="col"><label class="af-hit"><input type="checkbox" class="af-check" id="sel-all" aria-label="Chọn tất cả {{ rows|length }} {{ lvl_name }} đang hiện"></label></th>
+        <th scope="col">Trạng thái</th>
+        <th scope="col">Tên {{ lvl_name }}</th>
+        {% if level == 'adgroup' %}<th scope="col">Chiến dịch</th>{% endif %}
+        <th scope="col">Tài khoản QC</th>
+        <th scope="col" class="af-num">Ngân sách</th>
+        <th scope="col">Ghi chú</th>
+      </tr></thead>
+      <tbody>
+      {% for r in rows %}
+        {% set cur = r.currency or 'VND' %}
+        {% set live_acc = (not r.account_status) or r.account_status == 'STATUS_ENABLE' %}
+        {% set editable = r.budget_editable if r.budget_editable is defined else (r.budget_mode not in ['BUDGET_MODE_INFINITE'] and not r.smart_plus) %}
+        {% set lim = (limits.get(cur) or {}).get(level) or {} %}
+        <tr data-row data-adv="{{ r.advertiser_id }}" data-object="{{ r.object_id }}" data-name="{{ r.name }}" data-currency="{{ cur }}"
+            data-budget="{{ r.budget if r.budget is not none else '' }}" data-budget-mode="{{ r.budget_mode or '' }}" data-budget-editable="{{ '1' if editable else '0' }}"
+            data-status="{{ r.status or '' }}" data-account-live="{{ '1' if live_acc else '0' }}"
+            {% if lim %}data-guard-min="{{ lim.get('min') }}" data-guard-max="{{ lim.get('max') }}"{% endif %}>
+          <td class="af-td-check"><label class="af-hit"><input type="checkbox" class="af-check" name="items" value="{{ r.advertiser_id }}:{{ r.object_id }}" id="sel-{{ r.object_id }}" aria-label="Chọn {{ lvl_name }} {{ r.name }}"></label></td>
+          <td>{{ bm.op_status(r.status) }}</td>
+          <td><label for="sel-{{ r.object_id }}" class="font-medium cursor-pointer">{{ r.name or '(không tên)' }}</label><span class="af-sub">ID {{ r.object_id }}</span></td>
+          {% if level == 'adgroup' %}<td><span class="text-sm">{{ r.campaign_name or '—' }}</span>{% if r.campaign_id %}<span class="af-sub">ID {{ r.campaign_id }}</span>{% endif %}</td>{% endif %}
+          <td><span class="text-sm">{{ r.advertiser_name or r.advertiser_id }}</span> {{ bm.account_state(r.account_status) }}<span class="af-sub">{{ cur }}</span></td>
+          <td class="af-num">{% if r.budget_mode == 'BUDGET_MODE_INFINITE' %}<span class="text-gray-500">Không giới hạn</span>{% else %}{{ bm.money(r.budget, cur) }}{{ bm.budget_mode(r.budget_mode) }}{% endif %}</td>
+          <td class="text-xs text-gray-600">
+            {% if r.smart_plus %}<span class="af-pill af-pill-muted" title="Smart+">Smart+ · chưa sửa ngân sách</span>
+            {% elif not editable %}<span class="af-pill af-pill-muted" title="{{ r.budget_mode or '' }}">{{ r.budget_lock_reason or ('Ngân sách ở cấp nhóm quảng cáo' if level == 'campaign' else 'Không sửa ngân sách được') }}</span>{% endif %}
+            {% if not live_acc %}<span class="block mt-0.5">TK không hoạt động — không bật được</span>{% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if rows|length >= 1000 %}<p class="af-hint">Chỉ hiện 1.000 dòng đầu. Lọc theo TKQC để thu hẹp.</p>{% endif %}
+
+  {# ---------- Hộp nhập ngân sách (dialog). Nằm trong form nên các ô được gửi cùng items[] ---------- #}
+  <dialog class="af-dialog" id="budget-dialog" aria-labelledby="budget-title" aria-describedby="budget-desc">
+    <div class="af-dialog-head">
+      <div>
+        <h2 class="af-dialog-title" id="budget-title">Sửa ngân sách</h2>
+        <p class="text-sm text-gray-500" id="budget-desc">Áp cho <strong data-sel-count>0</strong> {{ lvl_name }} đã chọn. Bước sau là xem trước, chưa gửi gì lên TikTok.</p>
+      </div>
+      <button type="button" class="af-dialog-x" data-close-dialog aria-label="Đóng">&times;</button>
+    </div>
+    <div class="af-dialog-body space-y-4">
+      <fieldset>
+        <legend class="af-label">Cách đổi</legend>
+        <div class="af-seg-radio" role="radiogroup" aria-label="Cách đổi ngân sách">
+          <label><input type="radio" name="budget_op" value="set" checked>Đặt số cố định</label>
+          <label><input type="radio" name="budget_op" value="inc_pct">Tăng theo %</label>
+          <label><input type="radio" name="budget_op" value="dec_pct">Giảm theo %</label>
+        </div>
+      </fieldset>
+      <div>
+        <label class="af-label" for="budget-value" id="budget-value-label">Ngân sách mới</label>
+        <div class="af-input-affix">
+          <input class="af-input" id="budget-value" name="budget_value" inputmode="decimal" autocomplete="off" aria-describedby="budget-readback budget-error budget-help">
+          <span class="af-affix" id="budget-affix" aria-hidden="true">VND</span>
+        </div>
+        <p class="af-readback" id="budget-readback" aria-live="polite"></p>
+        <p class="af-error hidden" id="budget-error" role="alert"></p>
+        <p class="af-hint" id="budget-help">Chỉ áp cho {{ lvl_name }} có ngân sách ngày hoặc trọn đời. Dòng “Không giới hạn” hoặc Smart+ sẽ bị bỏ qua.</p>
+      </div>
+      <div class="af-callout af-callout-info hidden" id="budget-skip" role="note"></div>
+      <div class="af-callout af-callout-warn hidden" id="budget-warn" role="note"></div>
+      <div class="af-callout af-callout-block hidden" id="budget-block" role="note"></div>
+    </div>
+    <div class="af-dialog-foot">
+      <button type="button" class="af-btn af-btn-secondary" data-close-dialog>Huỷ</button>
+      <button type="submit" class="af-btn af-btn-primary" name="action" value="budget" id="budget-submit">
+        <span class="af-btn-label-idle">Xem trước thay đổi</span><span class="af-btn-label-busy"><span class="af-spinner" aria-hidden="true"></span>Đang tính…</span></button>
+    </div>
+  </dialog>
+</form>
+{% endif %}
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/af-bulk.js') }}" defer></script>{% endblock %}

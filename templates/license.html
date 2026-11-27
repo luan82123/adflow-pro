@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{% import "_onboarding_macros.html" as onb with context %}
+{#
+  NEW PAGE — no backend yet (license.check_license() is a stub). Expected context (all optional, TODO(backend)):
+    license  : dict  status ('active'|'expired'|'none'), plan ('basic'|'pro'|'agency'|'ai'), key_masked, expires_at,
+                     seats_used, seats, machine_id, max_accounts
+    plans    : list[dict]  id, name, desc, price  (defaults below)
+    features : list[dict]  label, basic, pro, agency, ai   (value True = ✓, False = locked, str = shown as-is)
+  Routes needed:
+    GET  /license            endpoint 'license_page'
+    POST /license/activate   endpoint 'license_activate'   form: license_key
+#}
+{% set lic = license if license is defined and license else {'status': 'none', 'plan': 'basic'} %}
+{% set cur_plan = lic.plan or 'basic' %}
+{% set plans = plans if plans is defined else [
+  {'id': 'basic',  'name': 'Basic',  'desc': 'Chủ shop · tối đa 5 TKQC',            'price': 'Liên hệ'},
+  {'id': 'pro',    'name': 'Pro',    'desc': 'Mẫu đầy đủ · không giới hạn TKQC',   'price': 'Liên hệ'},
+  {'id': 'agency', 'name': 'Agency', 'desc': 'Nhiều BC · pixel · nhiều nhân viên', 'price': 'Liên hệ'},
+  {'id': 'ai',     'name': 'AI',     'desc': 'AI canh camp 24/7 + duyệt qua Telegram', 'price': 'Liên hệ'}] %}
+{% set features = features if features is defined else [
+  {'label': 'Số TKQC đồng bộ',               'basic': '5',      'pro': 'Không giới hạn', 'agency': 'Không giới hạn', 'ai': 'Không giới hạn'},
+  {'label': 'Tạo chiến dịch hàng loạt',      'basic': true,     'pro': true,   'agency': true,  'ai': true},
+  {'label': 'Lưu mẫu chiến dịch',            'basic': false,    'pro': true,   'agency': true,  'ai': true},
+  {'label': 'Kiểm tra trước / chạy lại lỗi', 'basic': true,     'pro': true,   'agency': true,  'ai': true},
+  {'label': 'Quản lý user + pixel BC',       'basic': false,    'pro': false,  'agency': true,  'ai': true},
+  {'label': 'Nhiều BC / nhiều nhân viên',    'basic': false,    'pro': false,  'agency': true,  'ai': true},
+  {'label': 'AI canh camp 24/7 + Telegram',  'basic': false,    'pro': false,  'agency': false, 'ai': true}] %}
+{% set can_activate = ui.has_ep('license_activate') %}
+{% set plan_ids = plans|map(attribute='id')|list %}
+{% set cur_idx = plan_ids.index(cur_plan) if cur_plan in plan_ids else -1 %}
+{% block title %}Gói & bản quyền{% endblock %}
+{% block content %}
+<div class="mb-5">
+  <h1 class="text-xl font-semibold tracking-tight">Gói &amp; bản quyền</h1>
+  <p class="text-sm text-gray-500 mt-0.5">Kích hoạt license key và so sánh tính năng theo gói.</p>
+</div>
+
+{#- Onboarding pack: cảnh báo trạng thái. Context optional thêm: license.days_left, license.reason, license_error (lỗi kích hoạt vừa xảy ra). -#}
+{% if lic.status == 'expired' %}
+<div class="af-callout af-callout-block mb-4" role="alert"><b>License đã hết hạn{% if lic.expires_at %} từ {{ lic.expires_at }}{% endif %}.</b> Nhập license đã gia hạn bên dưới. Mẫu chiến dịch và dữ liệu trên máy vẫn được giữ.</div>
+{% elif lic.status == 'revoked' %}
+<div class="af-callout af-callout-block mb-4" role="alert"><b>License này đã ngừng hoạt động.</b> Liên hệ người bán để được cấp license mới. {{ onb.support_line('license-revoked-support', 'af-hint !mt-2') }}</div>
+{% elif lic.status == 'active' and lic.days_left is defined and lic.days_left is not none and lic.days_left != '' and lic.days_left|int <= 14 %}
+<div class="af-callout af-callout-warn mb-4" role="status">License còn {{ lic.days_left }} ngày. Gia hạn sớm để không gián đoạn.</div>
+{% endif %}
+<div class="grid lg:grid-cols-3 gap-4 mb-6">
+  <div class="lg:col-span-2 af-card">
+    <div class="af-card-title">Kích hoạt license key</div>
+    <form method="post" action="{{ url_for('license_activate') if can_activate else '#' }}" class="flex gap-2">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+      <label class="af-sr-only" for="license-key">License key</label>
+      <input id="license-key" class="af-input font-mono text-xs" name="license_key" placeholder="Dán license bắt đầu bằng adflow1." autocomplete="off" spellcheck="false" autocapitalize="off" required aria-describedby="license-key-hint{% if license_error is defined and license_error %} license-key-err{% endif %}"{% if license_error is defined and license_error %} aria-invalid="true"{% endif %}>
+      <button class="af-btn af-btn-primary whitespace-nowrap" {% if not can_activate %}disabled{% endif %}>Kích hoạt</button>
+    </form>
+    {% if license_error is defined and license_error %}<p class="af-error" id="license-key-err" role="alert">{{ license_error }}</p>{% endif %}
+    <p class="af-hint mt-2" id="license-key-hint">Dán nguyên chuỗi, giữ đúng chữ hoa/chữ thường. Key gắn với máy này{% if lic.machine_id %} (<code>{{ lic.machine_id }}</code>){% endif %}. Liên hệ người bán để đổi máy.</p>
+{{ onb.support_line('license-support', 'af-hint') }}
+    {% if not can_activate %}<p class="af-hint text-amber-600">Chưa có endpoint <code>license_activate</code> — nút kích hoạt đang tắt.</p>{% endif %}
+  </div>
+  <div class="af-card">
+    <div class="af-card-title">Trạng thái</div>
+    <div class="flex items-center gap-2 mb-3">
+      {% if lic.status == 'active' %}<span class="af-badge af-badge-ok">● Đang hoạt động</span>
+      {% elif lic.status == 'expired' %}<span class="af-badge af-badge-err">Hết hạn</span>
+      {% elif lic.status == 'revoked' %}<span class="af-badge af-badge-err">Đã thu hồi</span>
+      {% else %}<span class="af-badge af-badge-muted">Chưa kích hoạt</span>{% endif %}
+      <span class="af-badge af-badge-info">Gói {{ (plans|selectattr('id','equalto',cur_plan)|map(attribute='name')|first) or cur_plan }}</span>
+    </div>
+    <dl class="grid grid-cols-2 gap-y-1.5 text-sm">
+      <dt class="text-gray-500">Key</dt><dd class="text-right font-mono text-[11px] whitespace-nowrap">{{ lic.key_masked or '—' }}</dd>
+      <dt class="text-gray-500">Hết hạn</dt><dd class="text-right">{{ lic.expires_at or ('Không thời hạn' if lic.status == 'active' else '—') }}{% if lic.days_left is defined and lic.days_left is not none and lic.days_left != '' and lic.status == 'active' %}<span class="block text-xs {{ 'text-amber-600' if lic.days_left|int <= 14 else 'text-gray-500' }}">còn {{ lic.days_left }} ngày</span>{% endif %}</dd>
+      <dt class="text-gray-500">Chỗ ngồi</dt><dd class="text-right">{% if lic.seats %}{{ lic.seats_used or 0 }}/{{ lic.seats }}{% else %}—{% endif %}</dd>
+    </dl>
+  </div>
+</div>
+
+<div class="grid sm:grid-cols-2 xl:grid-cols-4 gap-3 mb-6">
+  {% for p in plans %}{% set is_cur = p.id == cur_plan %}
+  <div class="af-card flex flex-col {{ 'ring-2 ring-tiktok' if is_cur }}">
+    <div class="flex items-center gap-2 mb-1"><div class="font-semibold {{ 'text-tiktok' if is_cur }}">{{ p.name }}</div>{% if is_cur %}<span class="af-badge af-badge-ok">Đang dùng</span>{% endif %}</div>
+    <p class="text-sm text-gray-500 mb-3 flex-1">{{ p.desc }}</p>
+    <div class="text-sm font-medium mb-3">{{ p.price }}</div>
+    {% if is_cur %}<button class="af-btn af-btn-secondary af-btn-sm w-full" disabled>Gói hiện tại</button>
+    {% else %}<a class="af-btn {{ 'af-btn-primary' if loop.index0 > cur_idx else 'af-btn-secondary' }} af-btn-sm w-full" href="#license_key" onclick="document.querySelector('[name=license_key]').focus();return false;">{{ 'Nâng cấp' if loop.index0 > cur_idx else 'Chuyển gói' }}</a>{% endif %}
+  </div>
+  {% endfor %}
+</div>
+
+<h2 class="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Bảng tính năng</h2>
+<div class="af-table-wrap">
+<table class="af-table">
+  <thead><tr><th>Tính năng</th>{% for p in plans %}<th class="!text-center {{ '!bg-rose-50 !text-tiktok-dark' if p.id == cur_plan }}">{{ p.name }}</th>{% endfor %}</tr></thead>
+  <tbody>
+  {% for f in features %}
+    <tr><td class="font-medium">{{ f.label }}</td>
+      {% for p in plans %}{% set v = f[p.id] %}
+        <td class="text-center {{ 'bg-rose-50/60' if p.id == cur_plan }}">
+          {% if v is sameas true %}<span class="text-green-600 font-semibold">✓</span>
+          {% elif v is sameas false %}<span class="af-badge af-badge-lock">🔒 Khoá</span>
+          {% else %}{{ v }}{% endif %}</td>
+      {% endfor %}</tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}

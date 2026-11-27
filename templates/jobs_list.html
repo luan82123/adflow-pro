@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Lịch sử chạy{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-end gap-3 mb-5">
+  <div>
+    <h1 class="text-xl font-semibold tracking-tight">Lịch sử chạy</h1>
+    <p class="text-sm text-gray-500 mt-0.5">Mỗi lượt chạy = 1 mẫu áp cho nhiều TKQC. Bấm vào lượt chạy để xem tiến độ, chạy lại lỗi hoặc xuất CSV.</p>
+  </div>
+  <a class="af-btn af-btn-primary ml-auto" href="{{ url_for('index') }}">+ Chạy hàng loạt mới</a>
+</div>
+{% if launch_halted %}
+<div class="af-alert af-alert-danger mb-4">
+  <div>
+    <b>Đang dừng khẩn cấp.</b> Không tạo chiến dịch mới và không chạy lại lượt kẹt cho đến khi quản trị bỏ chặn.
+    {% if current_user and current_user.role == 'admin' %}
+    <form method="post" action="{{ url_for('clear_launch_halt') }}" class="inline">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="af-btn af-btn-secondary af-btn-sm">Bỏ chặn tạo chiến dịch</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+{% if not jobs %}
+<div class="af-card text-center !py-12">
+  <p class="text-gray-500 mb-4">Chưa có lượt chạy nào.</p>
+  <a class="af-btn af-btn-secondary" href="{{ url_for('index') }}">Chọn tài khoản quảng cáo</a>
+</div>
+{% else %}
+<div class="af-table-wrap">
+<table class="af-table">
+  <thead><tr><th>#</th><th>Mẫu</th><th>Loại</th><th>Trạng thái</th><th>Tài khoản</th><th class="w-40">Tiến độ</th><th>Thành công</th><th>Lỗi/bỏ qua</th><th>Tạo lúc</th><th></th></tr></thead>
+  <tbody>{% for j in jobs %}
+    {% set running = j.status in ['running','queued'] %}
+    {% set done_n = (j.ok or 0) + (j.failed or 0) %}
+    {% set pct = ((done_n * 100 / j.total) if j.total else 0)|round|int %}
+    <tr>
+      <td><a class="font-semibold text-tiktok" href="{{ url_for('job_view', jid=j.id) }}">#{{ j.id }}</a></td>
+      <td class="font-medium" style="min-width:200px">{{ j.template_name }}</td>
+      <td>{% if j.dry_run %}<span class="af-badge af-badge-info">Kiểm tra trước</span>{% else %}<span class="af-badge af-badge-err">Tạo thật</span>{% endif %}</td>
+      <td>{% if j.status == 'cancelled' %}<span class="af-badge af-badge-muted">Đã huỷ</span>{% elif j.status == 'stopped' %}<span class="af-badge af-badge-warn">Đã dừng</span>{% elif running %}<span class="af-badge af-badge-warn"><span class="w-1.5 h-1.5 rounded-full bg-current animate-pulse"></span>Đang chạy</span>{% else %}<span class="af-badge af-badge-muted">Xong</span>{% endif %}</td>
+      <td class="tabular-nums">{{ j.total }}</td>
+      <td>
+        <div class="flex items-center gap-2">
+          <div class="flex-1 h-1.5 rounded-full bg-gray-100 overflow-hidden flex" style="min-width:90px">
+            {% if j.total %}
+            <div class="h-full bg-green-500" style="width: {{ (j.ok or 0) * 100 / j.total }}%"></div>
+            <div class="h-full bg-red-400" style="width: {{ (j.failed or 0) * 100 / j.total }}%"></div>
+            {% endif %}
+          </div>
+          <span class="text-xs text-gray-500 tabular-nums w-9 text-right">{{ pct }}%</span>
+        </div>
+      </td>
+      <td class="text-green-600 font-medium tabular-nums">{{ j.ok }}</td>
+      <td class="{{ 'text-red-600 font-medium' if j.failed else 'text-gray-400' }} tabular-nums">{{ j.failed }}</td>
+      <td class="text-xs text-gray-500 whitespace-nowrap">{{ j.created_at }}</td>
+      <td class="text-right whitespace-nowrap">
+        <a class="af-btn af-btn-ghost af-btn-sm" href="{{ url_for('job_export', jid=j.id) }}">CSV</a>
+        <a class="af-btn af-btn-secondary af-btn-sm" href="{{ url_for('job_view', jid=j.id) }}">Xem</a>
+      </td></tr>
+  {% endfor %}</tbody>
+</table>
+</div>
+{% endif %}
+{% endblock %}

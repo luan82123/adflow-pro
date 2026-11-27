@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Giám sát{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-end gap-3 mb-5">
+  <div>
+    <h1 class="text-xl font-semibold tracking-tight">Giám sát chi tiêu</h1>
+    <p class="text-sm text-gray-500 mt-0.5">Luật chạy mỗi 15 phút. Trần cứng luôn chặn, kể cả chế độ tự động. Token không được gửi cho LLM.</p>
+  </div>
+  <form method="post" class="ml-auto flex items-center gap-2">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="action" value="emergency">
+    {% if emergency %}
+      <span class="af-badge af-badge-err">ĐANG DỪNG KHẨN CẤP</span>
+      {% if current_user and current_user.role == 'admin' %}<button class="af-btn af-btn-secondary" name="enabled" value="0" type="submit">Bỏ dừng</button>{% endif %}
+    {% else %}
+      <button class="af-btn af-btn-danger" name="enabled" value="1" type="submit">Dừng tất cả</button>
+    {% endif %}
+  </form>
+</div>
+<div class="grid lg:grid-cols-2 gap-4">
+  <form class="af-card" method="post">
+    <div class="af-card-title">Luật mới</div>
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="rule">
+    <label class="af-label">Tên</label><input class="af-input mb-3" name="name" value="CPA vượt ngưỡng">
+    <label class="af-label">Chỉ số</label><select class="af-select mb-3" name="metric"><option value="cpa">CPA vượt</option><option value="roas">ROAS dưới</option><option value="spend_spike">Spend tăng %</option></select>
+    <label class="af-label">Ngưỡng</label><input class="af-input mb-3" name="threshold" type="number" value="100000">
+    <label class="af-label">Hành động</label><select class="af-select mb-3" name="rule_action"><option value="notify_only">Chỉ báo</option><option value="pause_campaign">Tạm dừng chiến dịch</option><option value="decrease_budget">Giảm ngân sách</option><option value="increase_budget">Tăng ngân sách</option></select>
+    <label class="af-label">% ngân sách</label><input class="af-input mb-3" name="action_percent" type="number" value="10">
+    <label class="af-label">Chế độ</label><select class="af-select mb-3" name="rule_mode"><option value="dry_run">dry_run</option><option value="ask">ask</option>{% if current_user and current_user.role == 'admin' %}<option value="auto_limited">auto_limited</option><option value="full_auto">full_auto</option>{% endif %}</select>
+    <label class="af-label">Một TKQC (trống = tất cả)</label><select class="af-select mb-4" name="advertiser_id"><option value="">Tất cả</option>{% for row in accounts %}<option value="{{ row.advertiser_id }}">{{ row.name }}</option>{% endfor %}</select>
+    <button class="af-btn af-btn-primary" type="submit">Thêm luật</button>
+  </form>
+  {% if current_user and current_user.role in ('admin', 'approver') %}<form class="af-card" method="post">
+    <div class="af-card-title">Trần an toàn</div>
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="caps">
+    <label class="af-label">% tối đa mỗi lần</label><input class="af-input mb-3" name="max_action" type="number" value="{{ caps.max_budget_change_pct_per_action }}">
+    <label class="af-label">% tối đa 24 giờ</label><input class="af-input mb-3" name="max_day" type="number" value="{{ caps.max_budget_change_pct_per_24h }}">
+    <label class="af-label">Số hành động / 10 phút</label><input class="af-input mb-4" name="max_count" type="number" value="{{ caps.max_actions_per_10min }}">
+    <button class="af-btn af-btn-secondary" type="submit">Lưu trần</button>
+    {% if current_user and current_user.role == 'admin' %}<button class="af-btn af-btn-primary" type="submit" name="action" value="run">Chạy một vòng</button>{% endif %}
+  </form>{% endif %}
+</div>
+<div class="af-table-wrap" style="margin-top:12px">
+  <table class="af-table">
+    <thead><tr><th>Luật</th><th>Chỉ số</th><th>Ngưỡng</th><th>Chế độ</th><th>Hành động</th></tr></thead>
+    <tbody>{% for rule in rules %}<tr><td>{{ rule.name }}</td><td>{{ rule.metric }}</td><td>{{ rule.threshold }}</td><td>{{ rule.mode }}</td><td>{{ rule.action }} {{ rule.action_percent }}%</td></tr>{% else %}<tr><td colspan="5">Chưa có luật.</td></tr>{% endfor %}</tbody>
+  </table>
+</div>
+<div class="af-table-wrap" style="margin-top:12px">
+  <table class="af-table">
+    <thead><tr><th>Lúc</th><th>TKQC</th><th>Trạng thái</th><th>Kết quả</th><th>Chẩn đoán</th><th></th></tr></thead>
+    <tbody>
+    {% for row in actions %}
+      <tr>
+        <td>{{ row.created_at }}</td><td>{{ row.advertiser_id }}</td><td>{{ row.status }}</td><td>{{ row.summary }}</td><td>{{ row.diagnosis }}</td>
+        <td>{% if row.status == 'pending' and current_user and current_user.role in ('admin', 'approver') %}
+          <form method="post" action="/ai/actions/{{ row.id }}/approve" style="display:inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn af-btn-primary" type="submit">Duyệt</button></form>
+          <form method="post" action="/ai/actions/{{ row.id }}/reject" style="display:inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn" type="submit">Từ chối</button></form>
+        {% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

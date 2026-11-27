@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Nhật ký thao tác{% endblock %}
+{% block content %}
+<div class="mb-5">
+  <h1 class="text-xl font-semibold tracking-tight">Nhật ký thao tác</h1>
+  <p class="text-sm text-gray-500 mt-0.5">Mỗi lần Guard chặn hoặc TikTok trả lời, một dòng được ghi lại. Không có token.</p>
+</div>
+<form method="get" class="af-card mb-4 grid sm:grid-cols-4 gap-3">
+  <input class="af-input" name="advertiser_id" value="{{ filters.advertiser_id }}" placeholder="Tài khoản" aria-label="Tài khoản">
+  <select class="af-select" name="outcome" aria-label="Kết quả">
+    <option value="">Mọi kết quả</option>
+    {% for name in ['planned', 'blocked', 'success', 'error', 'ambiguous'] %}
+    <option value="{{ name }}" {% if filters.outcome == name %}selected{% endif %}>{{ name }}</option>
+    {% endfor %}
+  </select>
+  <input class="af-input" type="date" name="date_from" value="{{ filters.date_from }}" aria-label="Từ ngày">
+  <input class="af-input" type="date" name="date_to" value="{{ filters.date_to }}" aria-label="Đến ngày">
+  <button class="af-btn af-btn-secondary w-fit">Lọc</button>
+  <a class="af-btn af-btn-secondary w-fit" href="{{ url_for('changes_page', advertiser_id=filters.advertiser_id, outcome=filters.outcome, date_from=filters.date_from, date_to=filters.date_to, export='csv') }}">Xuất CSV</a>
+</form>
+<div class="af-table-wrap">
+  <table class="af-table">
+    <thead><tr><th>Thời điểm</th><th>TK</th><th>Trường</th><th>Cũ</th><th>Mới</th><th>Kết quả</th><th>Guard</th><th>request_id</th></tr></thead>
+    <tbody>
+    {% for row in rows %}
+    <tr>
+      <td>{{ row.created_at }}</td>
+      <td>{{ row.advertiser_id }}</td>
+      <td>{{ row.field }}</td>
+      <td>{% if row.field == 'budget' %}{{ row.old_value|money(row.currency or 'VND') }}{% else %}{{ row.old_value }}{% endif %}</td>
+      <td>{% if row.field == 'budget' %}{{ row.new_value|money(row.currency or 'VND') }}{% else %}{{ row.new_value }}{% endif %}</td>
+      <td>{{ row.outcome }}</td>
+      <td>{{ row.guard_status }} {{ row.guard_reasons }}</td>
+      <td>{{ row.request_id }}</td>
+    </tr>
+    {% else %}
+    <tr><td colspan="8">Chưa có thao tác nào.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+<div class="flex gap-3 mt-4 text-sm">
+  {% if page > 1 %}
+  <a class="af-btn af-btn-secondary" href="{{ url_for('changes_page', page=page-1, advertiser_id=filters.advertiser_id, outcome=filters.outcome, date_from=filters.date_from, date_to=filters.date_to) }}">Trang trước</a>
+  {% endif %}
+  {% if rows|length == 50 %}
+  <a class="af-btn af-btn-secondary" href="{{ url_for('changes_page', page=page+1, advertiser_id=filters.advertiser_id, outcome=filters.outcome, date_from=filters.date_from, date_to=filters.date_to) }}">Trang sau</a>
+  {% endif %}
+</div>
+{% endblock %}

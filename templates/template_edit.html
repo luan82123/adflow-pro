@@ -1,0 +1,1128 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{% import "_am_data.html" as AM %}
+{% import "_combo.html" as cb with context %}
+{#- AdFlow Pro — form tạo chiến dịch theo bố cục TikTok Ads Manager (vi). Drop-in cho templates/template_edit.html @ d2892c8.
+    Giữ nguyên mọi name / id / url_for / confirm / hook JS của bản gốc (xem INTEGRATION.md). Biến context mới đều tùy chọn:
+      form_level (basic|advanced), interest_choices, targeting_warning, objective_rules, has_endpoint.
+    Ẩn/hiện chỉ để gọn giao diện (cấp, Cơ bản/Nâng cao, data-af-show-when) dùng CSS — KHÔNG disable input,
+    nên trường Nâng cao vẫn gửi giá trị mặc định. Ẩn theo luật mục tiêu (data-show-for/when/rule-field/hide-if) vẫn disable như cũ. -#}
+{% block title %}{{ name or 'Mẫu mới' }}{% endblock %}
+{% block main_class %}{% endblock %}
+{% block body_class %}af-nav-compact{% endblock %}
+{% block head %}{{ super() }}{% endblock %}
+{% block content %}
+{%- set _lvl_q = (request.args.get('level') if request and request.args else '') or '' -%}
+{%- set form_level = _lvl_q if _lvl_q in ['basic', 'advanced'] else (form_level if form_level is defined and form_level in ['basic', 'advanced'] else 'basic') -%}
+{%- set tip = AM.objectives -%}
+<form method="post" enctype="multipart/form-data" id="tpl-form" class="af-am-form" data-level="{{ form_level }}" data-level-from-url="{{ '1' if _lvl_q in ['basic', 'advanced'] else '' }}"
+      data-advertiser-id="{{ accounts[0].id if accounts is defined and accounts else '' }}">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="af-wizard">
+
+  {# ───────── Left: tier nav (Ads Manager: Chiến dịch → Nhóm quảng cáo → Quảng cáo) ───────── #}
+  <aside class="af-steps" aria-label="Các cấp thiết lập">
+    <a class="text-xs text-gray-500 hover:text-tiktok no-underline" href="{{ url_for('templates_list') }}">← Mẫu chiến dịch</a>
+    <p class="text-[11px] uppercase tracking-wide text-gray-400 mt-4 mb-2 px-1">Thiết lập</p>
+    <nav class="space-y-0.5" id="tier-nav">
+      <a class="af-step is-active" href="#step-campaign" data-step="step-campaign" data-tier-link="1"><span class="af-step-num">1</span>Chiến dịch <span class="block text-[11px] font-normal text-gray-500 ml-7" id="step1-objective"></span></a>
+      <a class="af-substep" href="#sec-objective">Mục tiêu quảng cáo</a>
+      <a class="af-substep" href="#sec-general">Cài đặt chiến dịch</a>
+      <a class="af-substep" href="#sec-objective-settings" data-rule-field-any="sales_destination app lead product gmv">Cài đặt theo mục tiêu</a>
+      <a class="af-substep" href="#sec-budget">Ngân sách chiến dịch</a>
+      <a class="af-step" href="#step-adgroup" data-step="step-adgroup" data-tier-link="2" data-hide-if="no_adgroup"><span class="af-step-num">2</span>Nhóm quảng cáo</a>
+      <a class="af-substep" href="#sec-adgroup-general" data-hide-if="no_adgroup">Vị trí tối ưu hóa</a>
+      <a class="af-substep" href="#sec-placement" data-hide-if="no_adgroup">Vị trí</a>
+      <a class="af-substep" href="#sec-targeting" data-hide-if="no_adgroup">Nhắm mục tiêu</a>
+      <a class="af-substep" href="#sec-schedule" data-hide-if="no_adgroup">Ngân sách và lịch trình</a>
+      <a class="af-substep" href="#sec-delivery" data-hide-if="no_adgroup">Đặt giá thầu và tối ưu hóa</a>
+      <a class="af-step" href="#step-ad" data-step="step-ad" data-tier-link="3" data-hide-if="no_adgroup"><span class="af-step-num">3</span>Quảng cáo</a>
+      <a class="af-substep" href="#sec-identity" data-hide-if="no_adgroup">Danh tính</a>
+      <a class="af-substep" href="#sec-creative" data-hide-if="no_adgroup">Mẫu quảng cáo</a>
+      <a class="af-substep" href="#sec-text" data-hide-if="no_adgroup">Văn bản và lời kêu gọi hành động</a>
+      <a class="af-substep" href="#sec-destination" data-hide-if="no_adgroup">Đích đến và theo dõi</a>
+      <div class="af-alert af-alert-info !text-xs !mt-2 !mb-0" data-show-for="GMV_MAX" id="gmv-steps-note"><div>GMV Max chỉ có cấp chiến dịch. Không có nhóm quảng cáo và quảng cáo.</div></div>
+    </nav>
+    <div class="mt-6 p-3 bg-canvas rounded-lg text-xs text-gray-600 leading-relaxed">
+      <div class="font-medium text-ink mb-1">Chạy hàng loạt</div>
+      {% if 'templates' in locked_features %}
+      Bấm Dùng ngay, rồi tick TKQC ở bước chọn tài khoản. Gói này không lưu mẫu vào thư viện.
+      {% else %}
+      Lưu mẫu xong, vào <a class="text-tiktok" href="{{ url_for('index') }}">Tài khoản QC</a>, tick các TKQC đích rồi chọn mẫu này.
+      {% endif %}
+    </div>
+  </aside>
+
+  {# ───────── Center ───────── #}
+  <div class="min-w-0 flex flex-col">
+    <div class="p-6 pb-2 space-y-4 flex-1">
+      <div class="af-am-head">
+        <div class="min-w-0">
+          <h1 class="text-xl font-semibold tracking-tight">{{ 'Sửa mẫu' if tid else 'Tạo mẫu chiến dịch' }}</h1>
+          <p class="text-sm text-gray-500 mt-0.5">Thiết lập theo 3 cấp như Trình quản lý quảng cáo TikTok: chiến dịch, nhóm quảng cáo, quảng cáo. Một lần lưu cho cả 3 cấp.</p>
+        </div>
+        <div class="af-seg af-level-toggle" role="radiogroup" aria-label="Mức hiển thị cài đặt" id="level-toggle">
+          <button type="button" role="radio" data-level-btn="basic" aria-checked="{{ 'true' if form_level == 'basic' else 'false' }}" class="{{ 'is-active' if form_level == 'basic' }}">Cơ bản</button>
+          <button type="button" role="radio" data-level-btn="advanced" aria-checked="{{ 'true' if form_level == 'advanced' else 'false' }}" class="{{ 'is-active' if form_level == 'advanced' }}">Nâng cao</button>
+        </div>
+      </div>
+      <div class="af-card !py-4">
+        <label class="af-label" for="tpl-name">Tên mẫu <span class="text-tiktok">*</span></label>
+        <input class="af-input" id="tpl-name" name="name" value="{{ name }}" required placeholder="VD: Smart+ Chuyển đổi – Tết">
+        <div class="af-hint">Tên để tìm lại mẫu trong AdFlow, không gửi lên TikTok.</div>
+      </div>
+      <ol class="af-tierbar" aria-label="Cấp thiết lập" id="tierbar">
+        <li><button type="button" data-tier-btn="1" aria-current="step"><span class="af-step-num">1</span>Chiến dịch</button></li>
+        <li data-hide-if="no_adgroup"><button type="button" data-tier-btn="2"><span class="af-step-num">2</span>Nhóm quảng cáo</button></li>
+        <li data-hide-if="no_adgroup"><button type="button" data-tier-btn="3"><span class="af-step-num">3</span>Quảng cáo</button></li>
+      </ol>
+      {% if t.mode == 'legacy' %}{% include "_legacy_banner.html" %}{% endif %}
+      {% if errors %}<div class="af-alert af-alert-danger"><div><b>Mẫu chưa hợp lệ:</b><ul class="list-disc ml-5 mt-1">{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div></div>{% endif %}
+
+      {# ================= CẤP 1: CHIẾN DỊCH ================= #}
+      <div class="af-tier is-current" data-tier="1" id="tier-campaign">
+      <div id="step-campaign" class="af-section af-step-anchor pt-2"><div class="af-level">Cấp 1 · Chiến dịch</div></div>
+      {#- ───── Objective rules table (single source of truth for UI constraints) ─────
+          Source: cloud agent docs/OBJECTIVES.md (relayed 20/11). Optional context `objective_rules` (same shape) overrides it.
+          Per objective:
+            smart_plus     : bool                          Smart+ allowed
+            goals          : [[optimization_goal, label, billing_event]]   first = default
+            placements     : allowed `placement` values (tiktok | tiktok_pangle | automatic); 1 value = forced
+            bid_types      : allowed `bid_type` values (lowest = BID_TYPE_NO_BID, cost_cap = BID_TYPE_CUSTOM)
+            budget_types   : allowed `budget_type` values (daily = BUDGET_MODE_DAY, lifetime = BUDGET_MODE_TOTAL)
+            promotion_types: [[value, label]] for `promotion_type` ([] = field hidden/disabled)
+            pixel          : 'required' | 'optional' | 'hidden' | {'field': name, 'map': {value: status}}
+            fields         : extra field groups to show (sales_destination, app, lead, product, gmv, frequency_cap)
+            schedule       : forced schedule_type (optional);  required: extra required field names
+            no_adgroup     : true -> hide steps 2–3 (GMV Max)
+          + global: goals in `no_custom_bid_goals` disable cost_cap. -#}
+      {#- AM (vi) labels: goal / promotion labels follow Ads Manager; keys, billing, locks are unchanged from d2892c8. -#}
+      {% set default_rules = {
+        'REACH': {'smart_plus': false, 'goals': [['REACH', 'Phạm vi tiếp cận', 'CPM']],
+                  'placements': ['tiktok_pangle', 'tiktok'], 'bid_types': ['lowest', 'cost_cap'], 'budget_types': ['daily', 'lifetime'],
+                  'promotion_types': [], 'pixel': 'hidden', 'fields': []},
+        'RF_REACH': {'smart_plus': false, 'goals': [['REACH', 'Phạm vi tiếp cận', 'CPM']],
+                  'placements': ['tiktok'], 'bid_types': ['cost_cap'], 'budget_types': ['lifetime'],
+                  'promotion_types': [], 'pixel': 'hidden', 'fields': ['frequency_cap'], 'schedule': 'range', 'required': ['end_time', 'frequency_cap']},
+        'TRAFFIC': {'smart_plus': false, 'goals': [['CLICK', 'Lượt nhấp', 'CPC'], ['TRAFFIC_LANDING_PAGE_VIEW', 'Lượt xem trang đích', 'OCPM']],
+                  'placements': ['tiktok', 'automatic'], 'bid_types': ['lowest', 'cost_cap'], 'budget_types': ['daily', 'lifetime'],
+                  'promotion_types': [['WEBSITE', 'Trang web bên ngoài'], ['APP_ANDROID', 'Ứng dụng Android'], ['APP_IOS', 'Ứng dụng iOS']], 'pixel': 'optional', 'fields': []},
+        'VIDEO_VIEWS': {'smart_plus': false, 'goals': [['ENGAGED_VIEW', 'Lượt xem tập trung 6 giây', 'CPV'], ['ENGAGED_VIEW_FIFTEEN', 'Lượt xem tập trung 15 giây', 'CPV']],
+                  'placements': ['tiktok'], 'bid_types': ['lowest', 'cost_cap'], 'budget_types': ['daily', 'lifetime'],
+                  'promotion_types': [], 'pixel': 'hidden', 'fields': []},
+        'ENGAGEMENT': {'smart_plus': false, 'goals': [['FOLLOWERS', 'Lượt theo dõi', 'OCPM'], ['PROFILE_VIEWS', 'Lượt truy cập hồ sơ', 'CPC']],
+                  'placements': ['tiktok'], 'bid_types': ['lowest', 'cost_cap'], 'budget_types': ['daily', 'lifetime'],
+                  'promotion_types': [], 'pixel': 'hidden', 'fields': []},
+        'APP_PROMOTION': {'smart_plus': true, 'goals': [['INSTALL', 'Lượt cài đặt', 'OCPM'], ['IN_APP_EVENT', 'Sự kiện trong ứng dụng', 'OCPM'], ['VALUE', 'Giá trị', 'OCPM'], ['CLICK', 'Lượt nhấp', 'CPC']],
+                  'placements': ['tiktok', 'automatic'], 'bid_types': ['lowest', 'cost_cap'], 'budget_types': ['daily', 'lifetime'],
+                  'promotion_types': [], 'pixel': 'hidden', 'fields': ['app']},
+        'LEAD_GENERATION': {'smart_plus': true, 'goals': [['LEAD_GENERATION', 'Khách hàng tiềm năng', 'OCPM']],
+                  'placements': ['tiktok', 'automatic'], 'bid_types': ['lowest', 'cost_cap'], 'budget_types': ['daily', 'lifetime'],
+                  'promotion_types': [], 'pixel': {'field': 'lead_destination', 'map': {'EXTERNAL_WEBSITE': 'required', 'INSTANT_FORM': 'hidden'}}, 'fields': ['lead']},
+        'WEB_CONVERSIONS': {'smart_plus': true, 'goals': [['CONVERT', 'Lượt chuyển đổi', 'OCPM'], ['VALUE', 'Giá trị', 'OCPM'], ['CLICK', 'Lượt nhấp', 'CPC']],
+                  'placements': ['tiktok', 'automatic'], 'bid_types': ['lowest', 'cost_cap'], 'budget_types': ['daily', 'lifetime'],
+                  'promotion_types': [], 'pixel': 'required', 'fields': ['sales_destination']},
+        'PRODUCT_SALES': {'smart_plus': false, 'goals': [['CONVERT', 'Lượt chuyển đổi', 'OCPM'], ['VALUE', 'Giá trị', 'OCPM'], ['CLICK', 'Lượt nhấp', 'CPC']],
+                  'placements': ['tiktok', 'automatic'], 'bid_types': ['lowest', 'cost_cap'], 'budget_types': ['daily', 'lifetime'],
+                  'promotion_types': [['WEBSITE', 'Trang web bên ngoài'], ['VIDEO_SHOPPING', 'Quảng cáo mua sắm qua video'], ['LIVE_SHOPPING', 'Quảng cáo mua sắm qua LIVE']],
+                  'pixel': {'field': 'product_source', 'map': {'CATALOG': 'required', 'STORE': 'hidden'}}, 'fields': ['product']},
+        'GMV_MAX': {'smart_plus': false, 'goals': [], 'placements': [], 'bid_types': [], 'budget_types': ['daily'],
+                  'promotion_types': [], 'pixel': 'hidden', 'fields': ['gmv'], 'no_adgroup': true}} %}
+      {% set rules = objective_rules if objective_rules is defined and objective_rules else default_rules %}
+      {% set no_custom_bid_goals = ['VALUE'] %}
+      {% set smart_plus_billing = ['OCPM', 'CPC'] %}
+      {% set cur_rule = rules.get(t.objective) or {} %}
+      <script type="application/json" id="objective-rules">{{ {'rules': rules, 'no_custom_bid_goals': no_custom_bid_goals, 'smart_plus_billing': smart_plus_billing}|tojson }}</script>
+      {#- ───── Objective picker (data-driven) ─────
+          Context `objectives` (optional): [{key, label, items: [{key, label, desc, smart_plus: bool, icon?}]}]
+          Fallback below keeps the original backend working. Keys other than WEB_CONVERSIONS / TRAFFIC are proposals
+          (builder.validate_template currently rejects them) — see INTEGRATION.md "Objective step". -#}
+      {% set default_objectives = [
+        {'key': 'awareness', 'label': 'Nhận thức', 'items': [
+          {'key': 'REACH', 'label': 'Tiếp cận', 'desc': 'Hiển thị quảng cáo tới nhiều người nhất có thể', 'smart_plus': false, 'icon': 'reach'},
+          {'key': 'RF_REACH', 'label': 'Tiếp cận & tần suất', 'desc': 'Mua đặt trước, cố định lượt hiển thị và tần suất', 'smart_plus': false, 'icon': 'frequency'}]},
+        {'key': 'consideration', 'label': 'Cân nhắc', 'items': [
+          {'key': 'TRAFFIC', 'label': 'Lưu lượng truy cập', 'desc': 'Đưa người xem tới website hoặc ứng dụng', 'smart_plus': false, 'icon': 'traffic'},
+          {'key': 'VIDEO_VIEWS', 'label': 'Lượt xem video', 'desc': 'Tối đa lượt xem video quảng cáo', 'smart_plus': false, 'icon': 'video'},
+          {'key': 'ENGAGEMENT', 'label': 'Tương tác cộng đồng', 'desc': 'Tăng follow, lượt xem trang hồ sơ TikTok', 'smart_plus': false, 'icon': 'community'},
+          {'key': 'APP_PROMOTION', 'label': 'Quảng bá ứng dụng', 'desc': 'Tăng lượt cài đặt hoặc sự kiện trong app', 'smart_plus': true, 'icon': 'app'},
+          {'key': 'LEAD_GENERATION', 'label': 'Tạo khách hàng tiềm năng', 'desc': 'Thu thập thông tin qua biểu mẫu tức thì', 'smart_plus': true, 'icon': 'lead'}]},
+        {'key': 'conversion', 'label': 'Chuyển đổi', 'items': [
+          {'key': 'WEB_CONVERSIONS', 'label': 'Chuyển đổi trên web', 'desc': 'Tối ưu hành động trên website (cần Pixel)', 'smart_plus': true, 'icon': 'web'},
+          {'key': 'PRODUCT_SALES', 'label': 'Doanh số sản phẩm', 'desc': 'Bán sản phẩm từ catalog hoặc TikTok Shop', 'smart_plus': false, 'icon': 'cart'},
+          {'key': 'GMV_MAX', 'label': 'GMV Max', 'desc': 'TikTok Shop · chỉ cấp chiến dịch, ngân sách ngày', 'smart_plus': false, 'icon': 'gmv'}]}] %}
+      {% set objective_groups = objectives if objectives is defined and objectives else default_objectives %}
+      {% set obj_icons = {
+        'reach': '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>',
+        'frequency': '<path d="M3 12h3l3-7 4 14 3-7h5"/>',
+        'traffic': '<path d="M5 12h12M13 6l6 6-6 6"/><path d="M3 5v14"/>',
+        'video': '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3z"/>',
+        'community': '<circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0"/><path d="M16 11h6M19 8v6"/>',
+        'app': '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2M12 7v6M9.5 10.5 12 13l2.5-2.5"/>',
+        'lead': '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',
+        'web': '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
+        'cart': '<circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2 3h3l2.5 12h11.5l2-8H6.5"/>',
+        'gmv': '<path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/>',
+        'default': '<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>'} %}
+      {%- macro token_bar(target, with_campaign) -%}
+      <div class="af-token-bar" data-token-target="{{ target }}" role="group" aria-label="Chèn biến vào tên">
+        <span class="af-hint !mt-0">Chèn biến:</span>
+        {%- for code, lbl in [('{account_name}', 'Tên TKQC'), ('{advertiser_id}', 'ID TKQC'), ('{date}', 'Ngày'), ('{index}', 'Số thứ tự'), ('{currency}', 'Tiền tệ')] + ([('{campaign_name}', 'Tên chiến dịch')] if with_campaign else []) %}
+        <button type="button" class="af-token" data-token="{{ code }}" title="Chèn {{ code }}">+ {{ lbl }}</button>
+        {%- endfor %}
+      </div>
+      {%- endmacro %}
+      {%- macro olabel(o) -%}{{ (tip.get(o.key) or {}).get('label') or o.label }}{%- endmacro -%}
+      {%- macro odesc(o) -%}{{ (tip.get(o.key) or {}).get('desc') or o.desc }}{%- endmacro -%}
+      <section id="sec-objective" class="af-card af-section">
+        <div class="flex items-center justify-between mb-1">
+          <div class="af-card-title !mb-0">Mục tiêu quảng cáo</div>
+          <span class="text-xs text-gray-500">Bạn muốn đạt được điều gì?</span>
+        </div>
+        <p class="af-hint !mt-0 mb-3" id="objective-smart-hint" hidden>Chiến dịch Smart+ chỉ dùng được với mục tiêu có nhãn <span class="af-badge af-badge-info !py-0">Smart+</span>. Chọn Chiến dịch thủ công để dùng mục tiêu khác.</p>
+        <div class="af-alert af-alert-warning !mb-3" id="objective-msg" role="alert" hidden></div>
+        <div class="grid lg:grid-cols-3 gap-4" id="objective-picker">
+          {% for g in objective_groups %}{% set glabel = AM.groups.get(g.key) or g.label %}
+          <div class="af-obj-group" data-group="{{ g.key }}">
+            <div class="text-[11px] font-semibold uppercase tracking-wide text-gray-500 mb-2">{{ glabel }}</div>
+            <div class="space-y-2">
+            {% for o in g['items'] %}{% set sp = (o.smart_plus if o.smart_plus is defined else (rules.get(o.key) or {}).get('smart_plus')) %}
+              <label class="af-choice af-obj-card" data-objective="{{ o.key }}" title="Gửi lên TikTok: objective_type={{ o.key }}">
+                <input type="radio" name="objective" value="{{ o.key }}" required
+                       data-smart="{{ '1' if sp else '0' }}" data-label="{{ olabel(o) }}" data-group-label="{{ glabel }}"
+                       {% if t.objective == o.key %}checked{% endif %}>
+                <div class="flex items-start gap-2.5">
+                  <span class="af-obj-icon"><svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24" aria-hidden="true">{{ (obj_icons.get(o.icon or '') or obj_icons.get((o.key or '')|lower) or obj_icons['default'])|safe }}</svg></span>
+                  <span class="min-w-0">
+                    <span class="af-choice-title flex items-center gap-1.5 flex-wrap">{{ olabel(o) }}{% if sp %}<span class="af-badge af-badge-info !py-0 !text-[10px]">Smart+</span>{% endif %}</span>
+                    <span class="af-choice-desc block">{{ odesc(o) }}</span>
+                    <span class="af-obj-lock text-[11px] text-amber-700" hidden>Không dùng với Smart+</span>
+                  </span>
+                </div>
+              </label>
+            {% endfor %}
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+      </section>
+
+      <section id="sec-general" class="af-card af-section">
+        <div class="af-card-title">Cài đặt chiến dịch</div>
+        <div class="grid md:grid-cols-2 gap-4">
+          <div class="md:col-span-2" id="sec-naming"><label class="af-label" for="f-campaign-name" title="Gửi lên TikTok: campaign_name">Tên chiến dịch</label>
+            <input class="af-input" id="f-campaign-name" name="campaign_name" value="{{ t.campaign_name }}">
+            {{ token_bar('f-campaign-name', False) }}
+            <div class="af-hint">Ký tự có dấu, Hán/Nhật/Hàn và emoji tính 2. Còn tối đa 502 đơn vị trước mã đối soát.</div></div>
+          <div class="md:col-span-2"><span class="af-label" id="mode-label" title="Gửi lên TikTok: Smart+ hoặc thủ công (mode)">Loại chiến dịch</span>
+            <div class="grid sm:grid-cols-2 gap-3" role="radiogroup" aria-labelledby="mode-label">
+              <label class="af-choice"><input type="radio" name="mode" value="smart_plus" {% if t.mode=='smart_plus' %}checked{% endif %}>
+                <div class="af-choice-title">Chiến dịch Smart+ <span class="af-badge af-badge-ok ml-1">Khuyên dùng</span></div>
+                <div class="af-choice-desc">TikTok tự động hóa đối tượng, vị trí và mẫu quảng cáo. Chỉ các mục tiêu có nhãn Smart+.</div></label>
+              <label class="af-choice"><input type="radio" name="mode" value="legacy" {% if t.mode=='legacy' %}checked{% endif %}>
+                <div class="af-choice-title">Chiến dịch thủ công</div>
+                <div class="af-choice-desc">Tự kiểm soát từng cài đặt. Dùng được đến {{ B.LEGACY_DEADLINE }}.</div></label>
+            </div></div>
+          <div data-adv><label class="af-label" for="f-status" title="Gửi lên TikTok: operation_status">Trạng thái khi tạo <span class="af-adv-tag">Nâng cao</span></label>
+            <select class="af-select" id="f-status" name="status">
+              <option value="DISABLE" {% if t.status=='DISABLE' %}selected{% endif %}>Tắt — kiểm tra rồi bật (mặc định)</option>
+              <option value="ENABLE" {% if t.status=='ENABLE' %}selected{% endif %}>Bật ngay sau khi tạo</option>
+            </select></div>
+        </div>
+      </section>
+
+      {#- Objective-specific campaign settings. Groups shown per rules[objective].fields; hidden => inputs disabled (unchanged). -#}
+      <section id="sec-objective-settings" class="af-card af-section" data-rule-field-any="sales_destination app lead product gmv">
+        <div class="af-card-title">Cài đặt theo mục tiêu <span class="af-badge af-badge-muted ml-1" id="objset-label"></span></div>
+
+        <div data-rule-field="sales_destination" id="objset-sales">
+          <span class="af-label" title="Gửi lên TikTok: sales_destination">Điểm đến bán hàng</span>
+          <p class="af-hint mb-2">Gửi lên TikTok dạng mục tiêu Sales (Website).</p>
+          <div class="grid sm:grid-cols-3 gap-3">
+            <label class="af-choice" title="WEBSITE"><input type="radio" name="sales_destination" value="WEBSITE" {% if (t.sales_destination or 'WEBSITE') == 'WEBSITE' %}checked{% endif %}>
+              <div class="af-choice-title">Trang web</div><div class="af-choice-desc">Chuyển đổi trên trang web</div></label>
+            {% if web_and_app_allowed %}
+            <label class="af-choice" title="WEB_AND_APP"><input type="radio" name="sales_destination" value="WEB_AND_APP" {% if t.sales_destination == 'WEB_AND_APP' %}checked{% endif %}>
+              <div class="af-choice-title">Trang web và ứng dụng</div><div class="af-choice-desc">Cả hai</div></label>
+            {% endif %}
+          </div>
+          <div class="mt-4 md:w-1/2" data-when="sales_destination=APP WEB_AND_APP" id="objset-web-app">
+            <label class="af-label" title="Gửi lên TikTok: app_id">Ứng dụng <span class="text-tiktok">*</span></label>
+            {% if apps is defined and apps %}
+            <select class="af-select" name="app_id" required><option value="">— Chọn ứng dụng —</option>{% for a in apps %}<option value="{{ a.app_id }}" title="{{ a.app_id }}" {% if t.app_id == a.app_id %}selected{% endif %}>{{ a.name or a.app_id }}{% if a.platform %} · {{ a.platform }}{% endif %}</option>{% endfor %}</select>
+            {% else %}
+            <input class="af-input" name="app_id" value="{{ t.app_id or '' }}" required placeholder="ID ứng dụng trong Trình quản lý sự kiện TikTok">
+            {% endif %}
+            <div class="af-hint">Bắt buộc khi điểm đến có ứng dụng.</div>
+          </div>
+        </div>
+
+        <div class="grid md:grid-cols-2 gap-4" data-rule-field="app" id="objset-app">
+          <div><label class="af-label" title="Gửi lên TikTok: app_promotion_type">Loại quảng cáo ứng dụng</label>
+            <select class="af-select" name="app_promotion_type">
+              <option value="APP_INSTALL" title="APP_INSTALL" {% if t.app_promotion_type != 'APP_RETARGETING' %}selected{% endif %}>Lượt cài đặt ứng dụng</option>
+              <option value="APP_RETARGETING" title="APP_RETARGETING" {% if t.app_promotion_type == 'APP_RETARGETING' %}selected{% endif %}>Nhắm mục tiêu lại ứng dụng</option>
+            </select></div>
+          <div><label class="af-label" title="Gửi lên TikTok: app_id">Ứng dụng</label>
+            {% if apps is defined and apps %}
+            <select class="af-select" name="app_id">{% for a in apps %}<option value="{{ a.app_id }}" title="{{ a.app_id }}" {% if t.app_id == a.app_id %}selected{% endif %}>{{ a.name or a.app_id }}{% if a.platform %} · {{ a.platform }}{% endif %}</option>{% endfor %}</select>
+            {% else %}
+            <input class="af-input" name="app_id" value="{{ t.app_id or '' }}" placeholder="ID ứng dụng trong Trình quản lý sự kiện TikTok">
+            {% endif %}</div>
+        </div>
+
+        <div data-rule-field="lead" id="objset-lead">
+          <span class="af-label" title="Gửi lên TikTok: promotion_target_type">Nơi thu thập khách hàng tiềm năng</span>
+          <div class="grid sm:grid-cols-2 gap-3 mb-4">
+            <label class="af-choice" title="INSTANT_FORM"><input type="radio" name="lead_destination" value="INSTANT_FORM" {% if t.lead_destination != 'EXTERNAL_WEBSITE' %}checked{% endif %}>
+              <div class="af-choice-title">Biểu mẫu mở tức thì</div><div class="af-choice-desc">Biểu mẫu ngay trong TikTok, không cần Pixel</div></label>
+            <label class="af-choice" title="EXTERNAL_WEBSITE"><input type="radio" name="lead_destination" value="EXTERNAL_WEBSITE" {% if t.lead_destination == 'EXTERNAL_WEBSITE' %}checked{% endif %}>
+              <div class="af-choice-title">Trang web</div><div class="af-choice-desc">Biểu mẫu trên trang web của bạn (bắt buộc Pixel)</div></label>
+          </div>
+          <div data-when="lead_destination=INSTANT_FORM" id="objset-lead-form">
+            <label class="af-label" title="Gửi lên TikTok: lead_form_id">Biểu mẫu mở tức thì</label>
+            <div class="flex gap-2">
+              <select class="af-select" name="lead_form_id">
+                <option value="">— Chọn biểu mẫu —</option>
+                {% for f in (lead_forms if lead_forms is defined and lead_forms else []) %}<option value="{{ f.form_id }}" title="{{ f.form_id }}" {% if t.lead_form_id == f.form_id %}selected{% endif %}>{{ f.name or f.form_id }}</option>{% endfor %}
+              </select>
+              <button type="button" class="af-btn af-btn-secondary whitespace-nowrap" disabled data-keep-disabled title="Sắp có">+ Tạo biểu mẫu <span class="af-soon">Sắp có</span></button>
+            </div>
+            <div class="af-hint">Biểu mẫu thuộc từng TKQC; danh sách sẽ tải khi backend hỗ trợ.</div>
+          </div>
+        </div>
+
+        <div data-rule-field="product" id="objset-product">
+          <span class="af-label" title="Gửi lên TikTok: campaign_product_source">Nguồn sản phẩm</span>
+          <div class="grid sm:grid-cols-2 gap-3 mb-4">
+            <label class="af-choice" title="CATALOG"><input type="radio" name="product_source" value="CATALOG" {% if t.product_source not in ['STORE', 'TIKTOK_SHOP'] %}checked{% endif %}>
+              <div class="af-choice-title">Danh mục</div><div class="af-choice-desc">Danh mục sản phẩm, bán trên trang web (bắt buộc Pixel)</div></label>
+            <label class="af-choice" title="STORE"><input type="radio" name="product_source" value="STORE" {% if t.product_source in ['STORE', 'TIKTOK_SHOP'] %}checked{% endif %}>
+              <div class="af-choice-title">TikTok Shop</div><div class="af-choice-desc">Bán trực tiếp trong TikTok Shop</div></label>
+          </div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div data-when="product_source=CATALOG"><label class="af-label" title="Gửi lên TikTok: catalog_id">Danh mục</label>
+              {% if catalogs is defined and catalogs %}<select class="af-select" name="catalog_id">{% for c in catalogs %}<option value="{{ c.catalog_id }}" title="{{ c.catalog_id }}" {% if t.catalog_id == c.catalog_id %}selected{% endif %}>{{ c.name or c.catalog_id }}</option>{% endfor %}</select>
+              {% else %}<input class="af-input" name="catalog_id" value="{{ t.catalog_id or '' }}" placeholder="ID danh mục (Trung tâm doanh nghiệp)">{% endif %}
+              <label class="af-label" for="f-catalog-bc">Business Center của danh mục</label>
+              {% if business_centers is defined and business_centers %}
+              <select class="af-select" id="f-catalog-bc" name="catalog_authorized_bc_id">
+                <option value="">— Chọn Business Center —</option>
+                {% for bc in business_centers %}<option value="{{ bc.bc_id }}" {% if t.catalog_authorized_bc_id == bc.bc_id %}selected{% endif %}>{{ bc.name or bc.bc_id }}</option>{% endfor %}
+              </select>
+              {% else %}
+              <input class="af-input" id="f-catalog-bc" name="catalog_authorized_bc_id" value="{{ t.catalog_authorized_bc_id or '' }}" placeholder="ID Business Center sở hữu danh mục">
+              {% endif %}
+              <p class="af-hint">Gửi trên nhóm quảng cáo cùng catalog_id. Quảng cáo danh mục dùng shopping_ads_type VIDEO. Live không chạy nếu thiếu mã Business Center.</p></div>
+            <div data-when="product_source=STORE"><label class="af-label" title="Gửi lên TikTok: store_id">TikTok Shop</label>
+              {% if stores is defined and stores %}<select class="af-select" name="store_id">{% for s in stores %}<option value="{{ s.store_id }}" title="{{ s.store_id }}" {% if t.store_id == s.store_id %}selected{% endif %}>{{ s.name or s.store_id }}</option>{% endfor %}</select>
+              {% else %}<input class="af-input" name="store_id" value="{{ t.store_id or '' }}" placeholder="ID cửa hàng">{% endif %}</div>
+          </div>
+        </div>
+
+        <div data-rule-field="gmv" id="objset-gmv">
+          <div class="af-alert af-alert-info !mb-4" title="Gửi lên TikTok qua /campaign/gmv_max/create/"><div>GMV Max chỉ tạo <b>chiến dịch</b>, ngân sách hàng ngày. Không có nhóm quảng cáo và quảng cáo nên cấp 2–3 được ẩn.</div></div>
+          <div class="grid md:grid-cols-2 gap-4">
+            <div><span class="af-label" title="Gửi lên TikTok: shopping_ads_type">Loại GMV Max</span>
+              <div class="grid grid-cols-2 gap-3">
+                <label class="af-choice" title="PRODUCT"><input type="radio" name="shopping_ads_type" value="PRODUCT" {% if t.shopping_ads_type != 'LIVE' %}checked{% endif %}>
+                  <div class="af-choice-title">GMV Max của sản phẩm</div><div class="af-choice-desc">Quảng bá sản phẩm của cửa hàng</div></label>
+                <label class="af-choice" title="LIVE"><input type="radio" name="shopping_ads_type" value="LIVE" {% if t.shopping_ads_type == 'LIVE' %}checked{% endif %}>
+                  <div class="af-choice-title">GMV Max cho LIVE</div><div class="af-choice-desc">Quảng bá phiên LIVE</div></label>
+              </div></div>
+            <div><label class="af-label" title="Gửi lên TikTok: store_id">TikTok Shop <span class="text-tiktok">*</span></label>
+              {% if stores is defined and stores %}<select class="af-select" name="store_id">{% for s in stores %}<option value="{{ s.store_id }}" title="{{ s.store_id }}" {% if t.store_id == s.store_id %}selected{% endif %}>{{ s.name or s.store_id }}</option>{% endfor %}</select>
+              {% else %}<input class="af-input" name="store_id" value="{{ t.store_id or '' }}" placeholder="ID cửa hàng">{% endif %}</div>
+            <div><label class="af-label" for="roas-bid" title="Gửi lên TikTok: roas_bid">ROAS mục tiêu <span class="text-tiktok">*</span></label>
+              <input class="af-input tabular-nums" type="number" name="roas_bid" id="roas-bid" min="0.01" step="0.01" required value="{{ t.roas_bid or '' }}" placeholder="2.5">
+              <div class="af-hint">VD 2,5 = doanh thu gấp 2,5 lần chi phí.</div></div>
+            <div data-when="shopping_ads_type=LIVE" id="gmv-identity">
+              {% set shop_ids = shop_identities if shop_identities is defined and shop_identities else [] %}
+              <label class="af-label" title="Gửi lên TikTok: identity_id">Tài khoản TikTok của cửa hàng (LIVE) <span class="text-tiktok">*</span></label>
+              <select class="af-select" name="identity_id" required>
+                <option value="">— Chọn tài khoản —</option>
+                {% for i in shop_ids %}<option value="{{ i.id }}" title="{{ i.id }}" {% if t.identity_id|string == i.id|string %}selected{% endif %}>{{ i.name or i.id }}</option>{% endfor %}
+              </select>
+              {% if not shop_ids %}<div class="af-hint !text-red-600" id="gmv-identity-empty">Chưa có tài khoản TikTok Shop nào để chạy LIVE</div>{% endif %}</div>
+          </div>
+          {#- Fixed GMV Max API values (VO_MIN_ROAS bidding on VALUE, all products) -#}
+          <input type="hidden" name="deep_bid_type" value="VO_MIN_ROAS">
+          <input type="hidden" name="optimization_goal" value="VALUE" id="gmv-opt-goal">
+          <input type="hidden" name="product_specific_type" value="ALL">
+          <div class="af-hint" title="deep_bid_type=VO_MIN_ROAS · optimization_goal=VALUE · product_specific_type=ALL">Tối ưu hóa theo giá trị (ROAS tối thiểu) cho toàn bộ sản phẩm của cửa hàng.</div>
+        </div>
+      </section>
+
+      <section id="sec-budget" class="af-card af-section">
+        <div class="af-card-title">Ngân sách chiến dịch</div>
+        <input type="hidden" name="budget_level" id="budget-level" value="{{ 'adgroup' if t.budget_level == 'adgroup' else 'campaign' }}">
+        <div class="af-switch-row" data-hide-if="no_adgroup" id="cbo-row">
+          <div class="min-w-0">
+            <div class="font-medium text-sm" id="cbo-label" title="Gửi lên TikTok: budget_optimize_on">Tối ưu hóa ngân sách chiến dịch</div>
+            <div class="af-hint !mt-0.5" id="cbo-desc">Bật: đặt một ngân sách ở chiến dịch, TikTok tự phân bổ cho các nhóm quảng cáo. Tắt: đặt ngân sách ở từng nhóm quảng cáo (cấp 2).</div>
+          </div>
+          <button type="button" class="af-switch" role="switch" id="cbo-switch" aria-labelledby="cbo-label" aria-describedby="cbo-desc"
+                  aria-checked="{{ 'false' if t.budget_level == 'adgroup' else 'true' }}"><span class="af-switch-knob" aria-hidden="true"></span></button>
+        </div>
+        <div id="slot-budget-campaign">
+        <div id="budget-block">
+          <div class="grid md:grid-cols-2 gap-4">
+            <div><label class="af-label" for="budget-type" title="Gửi lên TikTok: budget_mode">Ngân sách</label>
+              <select class="af-select" name="budget_type" id="budget-type">
+                <option value="daily" title="BUDGET_MODE_DAY" {% if t.budget_type=='daily' %}selected{% endif %}>Ngân sách hàng ngày</option>
+                <option value="lifetime" title="BUDGET_MODE_TOTAL" {% if t.budget_type=='lifetime' %}selected{% endif %}>Ngân sách toàn thời gian</option>
+              </select><div class="af-hint af-lock-hint" id="budget-lock" hidden></div></div>
+          </div>
+          <div class="af-table-wrap mt-4">
+          <table class="af-table">
+            <thead><tr><th class="w-24">Tiền tệ</th><th>Số tiền</th></tr></thead>
+            <tbody>{% for c in B.CURRENCIES %}
+              <tr><td><b>{{ c }}</b></td>
+                <td><input class="af-input af-input-sm tabular-nums" name="budget_{{ c }}" aria-label="Ngân sách {{ c }}" inputmode="decimal" value="{{ '%.12g' % (t.budgets[c] or 0) }}"></td></tr>
+            {% endfor %}</tbody>
+          </table>
+          </div>
+          <div class="af-hint">Mỗi tài khoản dùng đúng số tiền theo tiền tệ của nó (VND / USD / GBP).</div>
+        </div>
+        </div>
+        <p class="af-hint" id="budget-moved-note" hidden>Đang tắt Tối ưu hóa ngân sách chiến dịch — đặt ngân sách ở <a href="#sec-schedule" class="text-tiktok">Nhóm quảng cáo › Ngân sách và lịch trình</a>.</p>
+      </section>
+      </div>{# /tier 1 #}
+
+      {# ================= CẤP 2: NHÓM QUẢNG CÁO ================= #}
+      <div class="af-tier" data-tier="2" id="tier-adgroup">
+      <div id="step-adgroup" class="af-section af-step-anchor pt-2" data-hide-if="no_adgroup"><div class="af-level">Cấp 2 · Nhóm quảng cáo</div></div>
+
+      <section id="sec-adgroup-general" class="af-card af-section" data-hide-if="no_adgroup">
+        <div class="grid md:grid-cols-2 gap-4">
+          <div class="md:col-span-2"><label class="af-label" for="f-adgroup-name" title="Gửi lên TikTok: adgroup_name">Tên nhóm quảng cáo</label>
+            <input class="af-input" id="f-adgroup-name" name="adgroup_name" value="{{ t.adgroup_name }}">
+            {{ token_bar('f-adgroup-name', True) }}</div>
+          <div data-rule-field="promotion_type" id="promo-wrap"><label class="af-label" for="promotion-type" title="Gửi lên TikTok: promotion_type">Vị trí tối ưu hóa</label>
+            <select class="af-select" name="promotion_type" id="promotion-type">
+              {% for v, l in cur_rule.get('promotion_types', []) %}<option value="{{ v }}" title="{{ v }}" {% if t.promotion_type == v %}selected{% endif %}>{{ AM.promotion.get(v) or l }}</option>{% endfor %}
+            </select></div>
+        </div>
+        {#- Ads Manager: trong mục «Vị trí tối ưu hóa» chọn Trang web bên ngoài → TikTok Pixel → Sự kiện tối ưu hóa; sau đó mới tới «Vị trí»
+            và «Đặt giá thầu và tối ưu hóa» (Mục tiêu tối ưu hóa). Nguồn: ads.tiktok.com/help/article/how-to-promote-a-website-using-value-based-optimization (vi + en, cập nhật 07/2025). -#}
+
+      {#- ───── TikTok Pixel & Sự kiện tối ưu hóa — nằm TRONG «Vị trí tối ưu hóa» (cùng card với tên nhóm), không còn là card riêng ─────
+          Visibility + required/optional come from rules[objective].pixel (unchanged).
+          Optional context: accounts [{id,name}], pixels_by_account {adv_id:[{pixel_id,name,events}]}, bc_pixels [{pixel_id,name,events}]. -#}
+      {% set px_accounts = accounts if accounts is defined and accounts else [] %}
+      {% set px_by_acc = pixels_by_account if pixels_by_account is defined and pixels_by_account else {} %}
+      {% set px_bc = bc_pixels if bc_pixels is defined and bc_pixels else [] %}
+      {% set px_mode = t.pixel_mode if t.pixel_mode in ['single', 'per_account'] else 'single' %}
+      {% set px_map = t.pixel_map if t.pixel_map is mapping else {} %}
+      {% set ev_labels = {'COMPLETE_PAYMENT': 'Hoàn tất thanh toán', 'ADD_TO_CART': 'Thêm vào giỏ', 'FORM': 'Gửi form', 'SUBMIT_FORM': 'Gửi form',
+                          'INITIATE_CHECKOUT': 'Bắt đầu thanh toán', 'PAGE_VIEW': 'Xem trang', 'CONTACT': 'Liên hệ', 'SHOPPING': 'Mua sắm',
+                          'ON_WEB_ORDER': 'Đặt hàng', 'INITIATE_ORDER': 'Bắt đầu thanh toán', 'ON_WEB_CART': 'Thêm vào giỏ', 'ON_WEB_DETAIL': 'Xem nội dung',
+                          'PLACE_AN_ORDER': 'Đặt hàng', 'VIEW_CONTENT': 'Xem nội dung', 'BUTTON': 'Bấm nút',
+                          'ON_WEB_REGISTER': 'Đăng ký trên web', 'CONSULT': 'Tư vấn', 'ON_WEB_SUBSCRIBE': 'Đăng ký nhận tin',
+                          'DOWNLOAD_START': 'Bắt đầu tải', 'ADD_BILLING': 'Thêm thanh toán', 'SEARCH': 'Tìm kiếm',
+                          'ON_WEB_SEARCH': 'Tìm kiếm trên web'} %}
+      {#- rev3: Pixel block rendered once, placed in one of two slots (server: by rule; JS moves it when the objective changes).
+          promotion_types non-empty → inside «Vị trí tối ưu hóa»; empty (vd Lượt chuyển đổi trên web) → just before «Mục tiêu tối ưu hóa». -#}
+      {% set px_slot = 'optloc' if cur_rule.get('promotion_types') else 'delivery' %}
+      {% set px_block %}
+      <div id="sec-optimization" class="af-section af-optloc-pixel" data-hide-if="no_adgroup" data-needs-pixel>
+        {% set px_flag = cur_rule.get('pixel') %}
+        {% if px_flag is mapping %}{% set px_flag = (px_flag.get('map') or {}).get(t.lead_destination if px_flag.get('field') == 'lead_destination' else t.product_source, 'hidden') %}{% endif %}
+        <div class="af-card-subtitle">TikTok Pixel và sự kiện tối ưu hóa <span class="af-badge {{ 'af-badge-err' if px_flag == 'required' else 'af-badge-muted' }} ml-1" id="pixel-status-badge">{{ 'Bắt buộc' if px_flag == 'required' else 'Tuỳ chọn' }}</span></div>
+        <p class="af-hint !mt-0 mb-3" id="pixel-optional-hint" hidden>Tùy chọn với mục tiêu này: để trống Pixel nếu không cần đo lượt chuyển đổi.</p>
+        <script type="application/json" id="pixel-data">{{ {'accounts': px_accounts, 'by_account': px_by_acc, 'bc_pixels': px_bc, 'labels': ev_labels, 'scope': accounts_scope if accounts_scope is defined else 'connected'}|tojson }}</script>
+
+        <span class="af-label">Cách chọn Pixel</span>
+        <div class="grid sm:grid-cols-2 gap-3 mb-4">
+          <label class="af-choice"><input type="radio" name="pixel_mode" value="single" {% if px_mode == 'single' %}checked{% endif %}>
+            <div class="af-choice-title">Một Pixel cho mọi TKQC</div><div class="af-choice-desc">Dùng Pixel của Trung tâm doanh nghiệp, chia sẻ cho TKQC còn thiếu</div></label>
+          <label class="af-choice"><input type="radio" name="pixel_mode" value="per_account" {% if px_mode == 'per_account' %}checked{% endif %}>
+            <div class="af-choice-title">Pixel riêng cho từng TKQC</div><div class="af-choice-desc">Mỗi TKQC chọn Pixel của chính nó</div></label>
+        </div>
+
+        {% if not px_accounts %}
+        <div class="af-alert af-alert-info" id="pixel-empty">Chọn TKQC ở bước <a class="underline mx-1" href="{{ url_for('index') }}">Tài khoản QC</a> để tải Pixel. Khi chưa có danh sách, AdFlow tự chọn Pixel theo tên và cho bạn xác nhận ở bước ghép trước khi chạy.</div>
+        {% endif %}
+
+        <div data-show-pixel-mode="single" id="pixel-single" class="mb-4">
+          <div class="grid md:grid-cols-2 gap-4 items-end">
+            <div><label class="af-label" for="pixel-id" title="Gửi lên TikTok: pixel_id">Pixel</label>
+              <select class="af-select" name="pixel_id" id="pixel-id">
+                <option value="">— Chọn Pixel —</option>
+                {% for p in px_bc %}<option value="{{ p.pixel_id }}" title="ID {{ p.pixel_id }}" {% if t.pixel_id|string == p.pixel_id|string %}selected{% endif %}>{{ p.name or p.pixel_name or ('Pixel ' ~ p.pixel_id) }}</option>{% endfor %}
+              </select></div>
+            <div class="flex flex-col gap-1">
+              {% if ui.has_ep('assets_pixels') %}
+              <a class="af-btn af-btn-secondary" id="pixel-share-btn" href="{{ url_for('assets_pixels') }}">Chia sẻ Pixel cho TKQC còn thiếu</a>
+              {% else %}
+              <button type="button" class="af-btn af-btn-secondary" id="pixel-share-btn" disabled data-keep-disabled>Chia sẻ Pixel cho TKQC còn thiếu <span class="af-soon">Sắp có</span></button>
+              {% endif %}
+              <span class="text-xs text-gray-500" id="pixel-missing"></span>
+            </div>
+          </div>
+          {% if px_accounts and not px_bc %}<div class="af-hint">Trung tâm doanh nghiệp chưa có Pixel nào.</div>{% endif %}
+        </div>
+
+        <div data-show-pixel-mode="per_account" id="pixel-per-account" class="mb-4">
+          {% if px_accounts %}
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-sm text-gray-600" id="pixel-map-count"></span>
+            <button type="button" class="af-btn af-btn-secondary af-btn-sm" id="pixel-automatch">✨ Tự ghép theo tên</button>
+          </div>
+          <div class="af-table-wrap" style="max-height:320px">
+            <table class="af-table af-table-compact">
+              <thead><tr><th>TKQC</th><th>Pixel</th></tr></thead>
+              <tbody>
+              {% for a in px_accounts %}{% set plist = px_by_acc.get(a.id|string) or px_by_acc.get(a.id) or [] %}
+                <tr data-adv="{{ a.id }}" data-name="{{ a.name or '' }}">
+                  <td><div class="font-medium">{{ a.name or '—' }}</div><code class="text-[11px] text-gray-500">{{ a.id }}</code></td>
+                  <td>{% if plist %}
+                    <select class="af-select af-input-sm pixel-map-sel" name="pixel_map[{{ a.id }}]" data-adv="{{ a.id }}" style="min-width:220px" aria-label="Pixel cho {{ a.name or a.id }}">
+                      <option value="">— Chọn Pixel —</option>
+                      {% for p in plist %}<option value="{{ p.pixel_id }}" title="ID {{ p.pixel_id }}" {% if (px_map.get(a.id|string) or px_map.get(a.id))|string == p.pixel_id|string %}selected{% endif %}>{{ p.name or p.pixel_name or p.pixel_id }}</option>{% endfor %}
+                    </select>
+                    {% else %}<span class="af-badge af-badge-err">Không có Pixel</span>{% endif %}</td>
+                </tr>
+              {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          {% endif %}
+        </div>
+
+        <div class="grid md:grid-cols-2 gap-4">
+          <div><label class="af-label" for="opt-event" title="Gửi lên TikTok: optimization_event">Sự kiện tối ưu hóa</label>
+            <select class="af-select" name="optimization_event" id="opt-event"><option value="">— Không dùng —</option>{% for v, l in B.OPT_EVENTS %}<option value="{{ v }}" title="{{ v }}" {% if t.optimization_event==v %}selected{% endif %}>{{ ev_labels.get(v) or l }}</option>{% endfor %}</select>
+            <div class="af-hint" id="opt-event-hint"></div>
+            <div class="af-alert af-alert-warning mt-2" id="opt-event-changed" hidden></div></div>
+          <div data-adv><label class="af-label" for="f-pixel-match">Tự chọn Pixel có tên chứa <span class="af-adv-tag">Nâng cao</span></label><input class="af-input" id="f-pixel-match" name="pixel_match" value="{{ t.pixel_match }}" placeholder="để trống = Pixel đầu tiên">
+            <div class="af-hint">Mặc định của mẫu khi chưa chọn Pixel cụ thể.</div></div>
+        </div>
+        <div class="af-hint">Pixel khác nhau ở mỗi tài khoản: trước khi chạy, AdFlow lấy danh sách Pixel của từng tài khoản để bạn xác nhận.</div>
+      </div>{#- /#sec-optimization -#}
+      {% endset %}
+      <div id="slot-pixel-optloc" class="af-pixel-slot">{% if px_slot == 'optloc' %}{{ px_block }}{% endif %}</div>
+      </section>{#- /#sec-adgroup-general -#}
+
+      <section id="sec-placement" class="af-card af-section" data-hide-if="no_adgroup">
+        <div class="af-card-title" title="Gửi lên TikTok: placement_type / placements">Vị trí</div>
+        <div class="grid sm:grid-cols-3 gap-3" id="placement-choices">
+          <label class="af-choice" title="PLACEMENT_TYPE_AUTOMATIC"><input type="radio" name="placement" value="automatic" {% if t.placement=='automatic' %}checked{% endif %}>
+            <div class="af-choice-title">Vị trí tự động</div><div class="af-choice-desc">TikTok tự chọn vị trí hiệu quả nhất.</div></label>
+          <label class="af-choice" title="PLACEMENT_TIKTOK"><input type="radio" name="placement" value="tiktok" {% if t.placement=='tiktok' %}checked{% endif %}>
+            <div class="af-choice-title">Chọn vị trí: TikTok</div><div class="af-choice-desc">Chỉ chạy trên TikTok.</div></label>
+          <label class="af-choice" title="PLACEMENT_TIKTOK, PLACEMENT_PANGLE"><input type="radio" name="placement" value="tiktok_pangle" {% if t.placement=='tiktok_pangle' %}checked{% endif %}>
+            <div class="af-choice-title">TikTok và TikTok Ad Network</div><div class="af-choice-desc">TikTok cùng mạng TikTok Ad Network (trước đây là Pangle).</div></label>
+        </div>
+        <div class="af-hint af-lock-hint" id="placement-lock" hidden></div>
+      </section>
+
+      <section id="sec-targeting" class="af-card af-section" data-hide-if="no_adgroup">
+        <div class="af-card-title">Nhắm mục tiêu</div>
+        {%- set ep_regions = url_for('api_targeting_regions') if ui.has_ep('api_targeting_regions') else '' -%}
+        {%- set ep_languages = url_for('api_targeting_languages') if ui.has_ep('api_targeting_languages') else '' -%}
+        {%- set ep_interests = url_for('api_targeting_interests') if ui.has_ep('api_targeting_interests') else '' -%}
+        {%- set loc_sel = (t.locations if t.locations is string else (t.locations or [])|join(',')).replace(' ', '').split(',') -%}
+        {%- set lang_sel = (t.languages if t.languages is string else (t.languages or [])|join(',')).replace(' ', '').split(',') -%}
+        {%- set int_sel = (t.interest_ids.replace(' ', '').split(',') if t.interest_ids is string else (t.interest_ids or [])) -%}
+        {%- set int_items = [] -%}
+        {%- for row in (interest_choices if interest_choices is defined and interest_choices else []) %}{% set _ = int_items.append({'id': row.id|string, 'name': row.name, 'group': row.parent_name or ''}) %}{% endfor -%}
+        <div class="grid md:grid-cols-2 gap-4">
+          <div class="md:col-span-2" data-af-show-when="mode=smart_plus"><label class="af-label" for="f-smart-targeting" title="Gửi lên TikTok: smart_targeting">Cách nhắm mục tiêu (Smart+)</label>
+            <select class="af-select" id="f-smart-targeting" name="smart_targeting">
+              <option value="AUTO" {% if t.smart_targeting=='AUTO' %}selected{% endif %}>Nhắm mục tiêu tự động (tuổi, giới tính chỉ là gợi ý)</option>
+              <option value="MANUAL" {% if t.smart_targeting=='MANUAL' %}selected{% endif %}>Nhắm mục tiêu tùy chỉnh (giới hạn đúng tuổi, giới tính)</option>
+            </select></div>
+          <div class="md:col-span-2">
+            {{ cb.combo('locations', 'Địa điểm', 'locations', 'csv', AM.countries, loc_sel, 'Tìm quốc gia hoặc khu vực theo tên', ep_regions,
+                        'Chọn theo tên, AdFlow tự điền mã. Mọi quốc gia đã chọn đều được gửi.', alt_field='location_ids', api_key='location_ids', required=True) }}
+            {% if targeting_warning is defined and targeting_warning %}<div class="af-alert af-alert-warning mt-2">{{ targeting_warning }}</div>{% endif %}
+          </div>
+          <div class="md:col-span-2"><span class="af-label" title="Gửi lên TikTok: gender">Giới tính</span>
+            <div class="af-seg af-seg-radio" role="radiogroup" aria-label="Giới tính">
+              {% for v, l in B.GENDERS %}<label title="{{ v }}"><input type="radio" name="gender" value="{{ v }}" {% if t.gender==v or (loop.first and t.gender not in B.GENDERS|map('first')|list) %}checked{% endif %}><span>{{ l }}</span></label>{% endfor %}
+            </div></div>
+          <div class="md:col-span-2"><span class="af-label" title="Gửi lên TikTok: age_groups">Độ tuổi <span class="font-normal text-gray-400">(để trống = 18 tuổi trở lên)</span></span>
+            <div class="flex flex-wrap gap-2">
+            {% for v, l in B.AGE_GROUPS %}<label class="af-pill-check" title="{{ v }}"><input type="checkbox" name="age_groups" value="{{ v }}" {% if v in t.age_groups %}checked{% endif %}> {{ l }}</label>{% endfor %}
+            </div></div>
+          <div class="md:col-span-2">
+            {{ cb.combo('languages', 'Ngôn ngữ', 'languages', 'csv', AM.languages, lang_sel, 'Tìm ngôn ngữ, VD: Tiếng Việt', ep_languages,
+                        'Để trống = mọi ngôn ngữ.', api_key='languages') }}
+          </div>
+          <div class="md:col-span-2">
+            {{ cb.combo('interests', 'Mối quan tâm (tùy chọn)', 'interest_ids', 'multi', int_items, int_sel, 'Tìm mối quan tâm theo tên, VD: Làm đẹp', ep_interests,
+                        'Tìm theo tên, AdFlow tự lấy ID. Mối quan tâm không có trong danh mục TikTok sẽ chặn lần chạy.', allow_free=True,
+                        empty_text='Không có mối quan tâm phù hợp', api_key='interest_category_ids') }}
+          </div>
+        </div>
+      </section>
+
+      <section id="sec-schedule" class="af-card af-section" data-hide-if="no_adgroup">
+        <div class="af-card-title">Ngân sách và lịch trình</div>
+        <div id="slot-budget-adgroup" class="mb-4"></div>
+        <p class="af-hint !mt-0 mb-4" id="budget-cbo-note" hidden>Đang bật Tối ưu hóa ngân sách chiến dịch — ngân sách đặt ở <a href="#sec-budget" class="text-tiktok">Chiến dịch › Ngân sách chiến dịch</a>.</p>
+        <div class="grid md:grid-cols-3 gap-4">
+          <div><label class="af-label" for="schedule-type" title="Gửi lên TikTok: schedule_type">Lịch trình</label>
+            <select class="af-select" name="schedule_type" id="schedule-type">
+              <option value="continuous" title="SCHEDULE_FROM_NOW" {% if t.schedule_type=='continuous' %}selected{% endif %}>Chạy liên tục từ thời điểm bắt đầu</option>
+              <option value="range" title="SCHEDULE_START_END" {% if t.schedule_type=='range' %}selected{% endif %}>Đặt ngày bắt đầu và kết thúc</option>
+            </select><div class="af-hint af-lock-hint" id="schedule-lock" hidden></div></div>
+          <div><label class="af-label" for="f-start" title="Gửi lên TikTok: schedule_start_time">Ngày bắt đầu <span class="font-normal text-gray-400">(giờ Việt Nam; trống = ngay)</span></label><input type="datetime-local" class="af-input" id="f-start" name="start_time" value="{{ t.start_time }}"></div>
+          <div><label class="af-label" for="f-end" title="Gửi lên TikTok: schedule_end_time">Ngày kết thúc <span class="text-tiktok" id="end-required-mark" hidden>*</span> <span class="font-normal text-gray-400">(giờ Việt Nam)</span></label><input type="datetime-local" class="af-input" id="f-end" name="end_time" value="{{ t.end_time }}"></div>
+        </div>
+        <div class="mt-4 p-4 rounded-lg bg-canvas" data-adv>
+          <label class="flex items-center gap-2 text-sm font-medium" title="Gửi lên TikTok: dayparting"><input type="checkbox" class="af-check" name="dayparting_enabled" value="1" {% if t.dayparting_enabled %}checked{% endif %}> Chỉ chạy vào khung giờ đã chọn <span class="af-adv-tag">Nâng cao</span></label>
+          <div class="flex flex-wrap items-center gap-2 mt-3 text-sm">
+            từ <input class="af-input af-input-sm !w-16 text-center" name="daypart_from" aria-label="Từ giờ" value="{{ t.daypart_from }}"> h
+            đến <input class="af-input af-input-sm !w-16 text-center" name="daypart_to" aria-label="Đến giờ" value="{{ t.daypart_to }}"> h, các ngày:
+            {% for d in range(7) %}<label class="af-pill-check !py-1 !px-2.5"><input type="checkbox" name="daypart_days" value="{{ d }}" {% if d in t.daypart_days %}checked{% endif %}> {{ ['T2','T3','T4','T5','T6','T7','CN'][d] }}</label>{% endfor %}
+          </div>
+          <div class="af-hint">Khung giờ tính theo múi giờ của tài khoản quảng cáo.</div>
+        </div>
+      </section>
+
+      <section id="sec-delivery" class="af-card af-section" data-hide-if="no_adgroup">
+        <div class="af-card-title">Đặt giá thầu và tối ưu hóa</div>
+        <div id="slot-pixel-delivery" class="af-pixel-slot">{% if px_slot == 'delivery' %}{{ px_block }}{% endif %}</div>
+        <div class="grid md:grid-cols-2 gap-4">
+          <div id="goal-wrap"><label class="af-label" for="opt-goal" title="Gửi lên TikTok: optimization_goal">Mục tiêu tối ưu hóa</label>
+            <select class="af-select" name="optimization_goal" id="opt-goal" aria-describedby="goal-smart-hint">
+              {% for g in cur_rule.get('goals', []) %}<option value="{{ g[0] }}" title="{{ g[0] }}" data-billing="{{ g[2] }}" {% if t.optimization_goal == g[0] %}selected{% endif %}>{{ AM.goals.get(g[0]) or g[1] }}</option>{% endfor %}
+            </select><div class="af-hint af-lock-hint" id="goal-smart-hint" hidden></div></div>
+          <div><span class="af-label" title="Gửi lên TikTok: billing_event">Sự kiện thanh toán <span class="font-normal text-gray-400">· tự động theo mục tiêu tối ưu hóa</span></span>
+            {%- set _bill = (cur_rule.get('goals') or [['', '', '']])[0][2] -%}
+            <div class="af-input bg-gray-50 text-gray-700 flex items-center gap-2" id="billing-display">🔒 <span id="billing-text" title="{{ _bill }}">{{ AM.billing.get(_bill) or '—' }}</span></div>
+            <input type="hidden" name="billing_event" id="billing-event" value="{{ _bill }}"></div>
+          <div><label class="af-label" for="bid-type" title="Gửi lên TikTok: bid_type">Chiến lược đặt giá thầu</label>
+            <select class="af-select" name="bid_type" id="bid-type">
+              <option value="lowest" title="BID_TYPE_NO_BID" {% if t.bid_type=='lowest' %}selected{% endif %}>Kết quả tối đa</option>
+              <option value="cost_cap" title="BID_TYPE_CUSTOM" {% if t.bid_type=='cost_cap' %}selected{% endif %}>Chi phí mục tiêu cho mỗi kết quả</option>
+            </select><div class="af-hint af-lock-hint" id="bid-lock" hidden></div>
+            <div class="af-hint" id="bid-desc"></div></div>
+          <div data-rule-field="frequency_cap" id="freq-wrap"><label class="af-label" for="f-freq" title="Gửi lên TikTok: frequency">Giới hạn tần suất <span class="text-tiktok">*</span> <span class="font-normal text-gray-400">(lần hiển thị / người / 7 ngày)</span></label>
+            <input class="af-input" id="f-freq" type="number" min="1" max="30" name="frequency_cap" value="{{ t.frequency_cap or 3 }}"></div>
+        </div>
+        <div class="af-table-wrap mt-4" id="bid-amounts" data-af-show-when="bid_type=cost_cap">
+          <table class="af-table">
+            <thead><tr><th class="w-24">Tiền tệ</th><th title="bid_price / conversion_bid_price">Chi phí mục tiêu cho mỗi kết quả</th></tr></thead>
+            <tbody>{% for c in B.CURRENCIES %}
+              <tr><td><b>{{ c }}</b></td>
+                <td><input class="af-input af-input-sm tabular-nums" name="bid_{{ c }}" aria-label="Chi phí mục tiêu {{ c }}" inputmode="decimal" value="{{ '%.12g' % (t.bid_amounts[c] or 0) }}"></td></tr>
+            {% endfor %}</tbody>
+          </table>
+        </div>
+        <div class="af-alert af-alert-info !mt-3 !mb-0" data-show-for="RF_REACH" id="rf-note"><div>Phạm vi tiếp cận và tần suất là hình thức <b>mua đặt trước</b>: chỉ Chi phí mục tiêu cho mỗi kết quả, chỉ vị trí TikTok, chỉ ngân sách toàn thời gian, bắt buộc ngày kết thúc và giới hạn tần suất.</div></div>
+        <div class="af-alert af-alert-info !mt-2 !mb-0" data-show-for="RF_REACH" id="rf-estimate-note" title="/rf/inventory/estimate/"><div>Phạm vi tiếp cận và lượt hiển thị được ước tính tự động khi chạy.</div></div>
+      </section>
+      </div>{# /tier 2 #}
+
+      {# ================= CẤP 3: QUẢNG CÁO ================= #}
+      <div class="af-tier" data-tier="3" id="tier-ad">
+      <div id="step-ad" class="af-section af-step-anchor pt-2" data-hide-if="no_adgroup"><div class="af-level">Cấp 3 · Quảng cáo</div></div>
+
+      <section id="sec-ad-general" class="af-card af-section" data-hide-if="no_adgroup">
+        <label class="af-label" for="f-ad-name" title="Gửi lên TikTok: ad_name">Tên quảng cáo</label>
+        <input class="af-input" id="f-ad-name" name="ad_name" value="{{ t.ad_name }}">
+        {{ token_bar('f-ad-name', True) }}
+      </section>
+
+      <section id="sec-identity" class="af-card af-section" data-hide-if="no_adgroup">
+        <div class="af-card-title">Danh tính</div>
+        <div class="grid md:grid-cols-2 gap-4">
+          <div class="md:col-span-2"><label class="af-label" for="f-identity-mode" title="Gửi lên TikTok: identity_type">Danh tính</label>
+            <select class="af-select" id="f-identity-mode" name="identity_mode">
+              <option value="tiktok" title="TT_USER" {% if t.identity_mode=='tiktok' %}selected{% endif %}>Sử dụng tài khoản TikTok của từng TKQC (Quảng cáo Spark)</option>
+              <option value="custom" title="CUSTOMIZED_USER" {% if t.identity_mode=='custom' %}selected{% endif %}>Danh tính tùy chỉnh: tên hiển thị và ảnh hồ sơ (chỉ Chiến dịch thủ công)</option>
+            </select></div>
+          <div data-af-show-when="identity_mode=custom"><label class="af-label" for="f-custom-identity" title="Gửi lên TikTok: identity_id">Danh tính tùy chỉnh đã tạo</label>
+            <select class="af-select" id="f-custom-identity" name="custom_identity_id">
+              <option value="">— Chọn danh tính —</option>
+              {% for row in custom_identities or [] %}
+              <option value="{{ row.identity_id }}" title="{{ row.identity_id }}" {% if t.custom_identity_id == row.identity_id %}selected{% endif %}>{{ row.display_name or row.identity_id }} · TKQC {{ row.advertiser_id }}</option>
+              {% endfor %}
+            </select>
+            <div class="af-hint"><a href="{{ url_for('identities_page') }}">Tạo danh tính tùy chỉnh</a> nếu tài khoản chưa có.</div></div>
+          <div data-af-show-when="identity_mode=custom"><label class="af-label" for="f-display-name" title="Gửi lên TikTok: display_name">Tên hiển thị</label><input class="af-input" id="f-display-name" name="custom_display_name" value="{{ t.custom_display_name }}"></div>
+          <div data-af-show-when="identity_mode=custom"><label class="af-label" for="f-avatar" title="Gửi lên TikTok: avatar_icon_web_uri">Hình ảnh hồ sơ <span class="font-normal text-gray-400">(tỷ lệ 1:1)</span></label><input type="file" class="af-input !py-1.5" id="f-avatar" name="new_avatar" accept=".jpg,.jpeg,.png">
+            {% if t.custom_avatar_media and media.get(t.custom_avatar_media) %}<div class="af-hint">Đang dùng: {{ media[t.custom_avatar_media].filename }}</div>{% endif %}</div>
+          <div data-adv><label class="af-label" for="f-dark-post" title="Gửi lên TikTok: dark_post">Hiển thị trên hồ sơ TikTok <span class="af-adv-tag">Nâng cao</span></label>
+            <select class="af-select" id="f-dark-post" name="dark_post">
+              <option value="ON" {% if t.dark_post=='ON' %}selected{% endif %}>Chỉ dùng làm quảng cáo</option>
+              <option value="OFF" {% if t.dark_post=='OFF' %}selected{% endif %}>Đăng lên hồ sơ và dùng làm quảng cáo</option>
+            </select></div>
+        </div>
+      </section>
+
+      <section id="sec-creative" class="af-card af-section" data-hide-if="no_adgroup">
+        <div class="af-card-title">Mẫu quảng cáo</div>
+        <span class="af-label" title="Gửi lên TikTok: video_id">Video</span>
+        <div class="space-y-1.5 mb-2">
+        {% for mid in t.videos %}{% set m = media.get(mid) %}
+          <label class="flex items-center gap-2 text-sm p-2 rounded-lg border border-gray-200 bg-white">
+            <input type="checkbox" class="af-check" name="keep_videos" value="{{ mid }}" checked>
+            <svg class="w-4 h-4 text-gray-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="15" height="14" rx="2"/><path d="m17 10 5-3v10l-5-3"/></svg>
+            <span class="truncate">{{ m.filename if m else ('#' ~ mid ~ ' (không tìm thấy)') }}</span>
+            {% if m %}<span class="text-xs text-gray-500 ml-auto">{{ '%.1f' % (m.size / 1048576) }} MB</span>{% endif %}
+            {% if ui.has_ep('delete_media') and m and m.id and current_user and (current_user.role == 'admin' or ((m.owner_email or '')|lower and (m.owner_email or '')|lower == (current_user.email or '')|lower)) %}
+            <button class="af-btn af-btn-ghost af-btn-sm" type="submit" formaction="{{ url_for('delete_media', mid=mid) }}" formnovalidate onclick="return confirm('Xoá video này khỏi thư viện?')">Xoá</button>
+            {% endif %}</label>
+        {% else %}<div class="text-sm text-gray-500">Chưa có video.</div>{% endfor %}
+        </div>
+        <input type="file" class="af-input !py-1.5" name="new_videos" multiple accept="video/*" aria-label="Tải video lên">
+        <div class="af-hint">Bỏ tick để gỡ video khỏi mẫu. Khi chạy, video được tải lên từng tài khoản trước khi tạo chiến dịch. Mỗi quảng cáo dùng video đầu tiên; video sau chỉ vào thư viện.</div>
+        {% if library %}
+        <div class="mt-3"><label class="af-label" for="f-library">Chọn từ thư viện</label>
+          <select class="af-select" id="f-library" name="library_video">
+            <option value="">— Không chọn thêm —</option>
+            {% for row in library %}<option value="{{ row.id }}" title="video_id {{ row.video_id }}">{{ row.filename }}</option>{% endfor %}
+          </select>
+          <div class="af-hint">Video đã tải lên trước đó. Có thể dùng lại thay vì đính kèm file mới.</div>
+          <div class="mt-2 flex flex-wrap gap-2">
+            {% for row in library %}
+            {% if ui.has_ep('delete_media') and current_user and (current_user.role == 'admin' or ((row.owner_email or '')|lower and (row.owner_email or '')|lower == (current_user.email or '')|lower)) %}
+            <button type="submit" class="af-btn af-btn-ghost af-btn-sm" formaction="{{ url_for('delete_media', mid=row.id) }}" formnovalidate onclick="return confirm('Xoá video này khỏi thư viện?')">Xoá {{ row.filename }}</button>
+            {% endif %}
+            {% endfor %}
+          </div>
+        </div>
+        {% endif %}
+        <div class="mt-4"><label class="af-label" for="f-cover" title="Gửi lên TikTok: image_ids">Ảnh bìa video <span class="font-normal text-gray-400">(tùy chọn, dùng chung cho mọi video)</span></label>
+          <input type="file" class="af-input !py-1.5" id="f-cover" name="new_cover" accept=".jpg,.jpeg,.png">
+          {% if t.cover_media and media.get(t.cover_media) %}<div class="af-hint flex items-center gap-2">Đang dùng: {{ media[t.cover_media].filename }}
+            <label class="ml-2 inline-flex items-center gap-1"><input type="checkbox" class="af-check" name="remove_cover" value="1"> gỡ ảnh bìa</label></div>
+          {% else %}<div class="af-hint">Để trống: AdFlow lấy ảnh bìa tự động của TikTok cho từng video.</div>{% endif %}</div>
+      </section>
+
+      <section id="sec-text" class="af-card af-section" data-hide-if="no_adgroup">
+        <div class="af-card-title">Văn bản và lời kêu gọi hành động</div>
+        <div class="grid md:grid-cols-2 gap-4">
+          <div class="md:col-span-2"><label class="af-label" for="f-ad-texts" title="Gửi lên TikTok: ad_text">Văn bản <span class="font-normal text-gray-400">(mỗi dòng một văn bản, tối đa 100 ký tự, không emoji)</span></label>
+            <textarea class="af-textarea" id="f-ad-texts" name="ad_texts" rows="4">{{ t.ad_texts|join('\n') }}</textarea>
+            <div class="af-hint" id="ad-texts-hint"></div></div>
+          <div><label class="af-label" for="f-cta" title="Gửi lên TikTok: call_to_action">Lời kêu gọi hành động</label>
+            {%- set shown_cta = t.cta if ((not tid) or ('cta' in (t.explicit_fields or []))) and t.cta else 'LEARN_MORE' -%}
+            <select class="af-select" id="f-cta" name="cta">{% for v, l in B.CTAS %}<option value="{{ v }}" title="{{ v }}" {% if shown_cta==v %}selected{% endif %}>{{ 'Liên hệ với chúng tôi' if v == 'CONTACT_US' else l }}</option>{% endfor %}</select>
+            <div class="af-hint" data-af-show-when="mode=smart_plus">Chiến dịch Smart+ dùng lời kêu gọi hành động động do TikTok gợi ý (gần nhất với lựa chọn này).</div></div>
+          <div data-adv data-af-show-when="mode=smart_plus"><label class="af-label" for="f-cta-lang" title="Gửi lên TikTok: cta_language">Ngôn ngữ lời kêu gọi hành động <span class="af-adv-tag">Nâng cao</span></label>
+            <select class="af-select" id="f-cta-lang" name="cta_language">
+              {%- set _cl = t.cta_language or '' %}
+              <option value="" {% if not _cl %}selected{% endif %}>Theo ngôn ngữ nhắm mục tiêu</option>
+              {% for l in AM.languages %}<option value="{{ l.id }}" {% if _cl == l.id %}selected{% endif %}>{{ l.name }}</option>{% endfor %}
+              {% if _cl and _cl not in AM.languages|map(attribute='id')|list %}<option value="{{ _cl }}" selected>Mã {{ _cl }}</option>{% endif %}
+            </select></div>
+        </div>
+      </section>
+
+      <section id="sec-destination" class="af-card af-section" data-hide-if="no_adgroup">
+        <div class="af-card-title">Đích đến và theo dõi</div>
+        <div class="grid gap-4">
+          <div><label class="af-label" for="f-landing" title="Gửi lên TikTok: landing_page_url">URL trang đích</label><input class="af-input" id="f-landing" name="landing_url" value="{{ t.landing_url }}" placeholder="https://shop.cua-ban.vn/bo-suu-tap" inputmode="url">
+            <div class="af-hint" id="landing-optional-hint" hidden>Không bắt buộc với mục tiêu này trên TikTok — nhưng AdFlow hiện vẫn kiểm tra URL hợp lệ khi lưu mẫu, nên hãy giữ một URL.</div></div>
+          <div data-adv><label class="af-label" for="f-utm">Tham số URL (UTM, tự gắn vào URL) <span class="af-adv-tag">Nâng cao</span></label><input class="af-input" id="f-utm" name="utm" value="{{ t.utm }}">
+            {{ token_bar('f-utm', True) }}</div>
+        </div>
+      </section>
+      </div>{# /tier 3 #}
+      <div class="h-4"></div>
+    </div>
+
+    {# Sticky footer (inside the same form) #}
+    <div class="af-footer-bar">
+      <a class="af-btn af-btn-ghost af-footer-back" href="{{ url_for('templates_list') }}">Về danh sách mẫu</a>
+      <button type="button" class="af-btn af-btn-secondary" id="tier-prev" hidden>Quay lại</button>
+      <button type="button" class="af-btn af-btn-secondary" id="tier-next">Tiếp tục</button>
+      {% if 'templates' in locked_features %}
+      <span class="text-xs text-gray-500 hidden lg:inline">Gói này không lưu mẫu. Mẫu chỉ dùng cho lần chạy này.</span>
+      <button class="af-btn af-btn-primary ml-auto" name="action" value="use">Dùng ngay</button>
+      {% else %}
+      <span class="text-xs text-gray-500 hidden lg:inline ml-auto">Lưu mẫu không tạo gì trên TikTok. Chạy thật ở bước chọn TKQC.</span>
+      <button class="af-btn af-btn-secondary" name="action" value="use">Dùng ngay</button>
+      <button class="af-btn af-btn-primary" name="action" value="save">Lưu mẫu</button>
+      {% endif %}
+    </div>
+  </div>
+
+  {# ───────── Right: sticky summary ───────── #}
+  <aside class="af-summary" aria-label="Tóm tắt">
+    <div class="flex items-center justify-between mb-3">
+      <div class="font-semibold">Tóm tắt</div>
+      {% if errors %}<span class="af-badge af-badge-err">{{ errors|length }} lỗi</span>{% elif tid %}<span class="af-badge af-badge-ok">Hợp lệ</span>{% else %}<span class="af-badge af-badge-muted">Mới</span>{% endif %}
+    </div>
+    <div class="text-[11px] uppercase tracking-wide text-gray-400 mb-1">Chiến dịch</div>
+    <dl class="mb-4">
+      <dt>Tên mẫu</dt><dd id="sum-name">—</dd>
+      <dt>Loại chiến dịch</dt><dd id="sum-mode">—</dd>
+      <dt>Mục tiêu</dt><dd id="sum-objective">—</dd>
+      <dt>Nhóm mục tiêu</dt><dd id="sum-objective-group">—</dd>
+      <dt>Ngân sách</dt><dd id="sum-budget">—</dd>
+      <dt>Giá thầu</dt><dd id="sum-bid">—</dd>
+      <dt>ROAS mục tiêu</dt><dd id="sum-roas">—</dd>
+      <dt>Khi tạo</dt><dd id="sum-status">—</dd>
+    </dl>
+    <div class="text-[11px] uppercase tracking-wide text-gray-400 mb-1">Nhóm quảng cáo</div>
+    <dl class="mb-4">
+      <dt>Tối ưu hóa</dt><dd id="sum-goal">—</dd>
+      <dt>Thanh toán</dt><dd id="sum-billing">—</dd>
+      <dt>Vị trí</dt><dd id="sum-placement">—</dd>
+      <dt>Địa điểm</dt><dd id="sum-locations">—</dd>
+      <dt>Độ tuổi</dt><dd id="sum-age">—</dd>
+      <dt>Lịch trình</dt><dd id="sum-schedule">—</dd>
+      <dt>Pixel</dt><dd id="sum-pixel">—</dd>
+      <dt>Phủ Pixel</dt><dd id="sum-pixel-cov">—</dd>
+      <dt>Sự kiện</dt><dd id="sum-event">—</dd>
+    </dl>
+    <div class="text-[11px] uppercase tracking-wide text-gray-400 mb-1">Quảng cáo</div>
+    <dl class="mb-4">
+      <dt>Danh tính</dt><dd id="sum-identity">—</dd>
+      <dt>Video</dt><dd id="sum-videos">—</dd>
+      <dt>Văn bản</dt><dd id="sum-texts">—</dd>
+      <dt>Lời kêu gọi</dt><dd id="sum-cta">—</dd>
+    </dl>
+    {% if errors %}
+    <div class="p-3 rounded-lg bg-red-50 text-xs text-red-700 space-y-1">
+      {% for e in errors %}<div>• {{ e }}</div>{% endfor %}
+    </div>
+    {% endif %}
+    <p class="af-hint mt-4">Ngân sách theo từng tiền tệ của TKQC; số tiền cụ thể xem ở mục Ngân sách.</p>
+  </aside>
+</div>
+</form>
+{% endblock %}
+{% block scripts %}
+<script type="application/json" id="am-labels">{{ {'goals': AM.goals, 'billing': AM.billing, 'promotion': AM.promotion, 'bids': AM.bids, 'placements': AM.placements}|tojson }}</script>
+<script>
+(function(){
+  const form = document.getElementById('tpl-form');
+  const $ = s => form.querySelector(s), $$ = s => Array.from(form.querySelectorAll(s));
+  const val = n => { const el = form.querySelector(`[name="${n}"]:checked`) || form.elements[n]; return el && !el.disabled ? (el.value || '') : ''; };
+  const txt = n => { const el = form.elements[n]; return el && el.selectedOptions && el.selectedOptions[0] ? el.selectedOptions[0].textContent.trim() : ''; };
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v || '—'; };
+  const keptVideos = () => form.querySelectorAll('input[name=keep_videos]:checked').length;
+
+  /* ---------- pixel data ---------- */
+  let PX = {accounts: [], by_account: {}, bc_pixels: [], labels: {}};
+  try { PX = JSON.parse(document.getElementById('pixel-data').textContent); } catch (e) {}
+  const evLabel = k => PX.labels[k] || 'Sự kiện khác';
+  /* Ads Manager (vi) label maps — API codes only in title tooltips */
+  let AMX = {goals: {}, billing: {}, promotion: {}, bids: {}, placements: {}};
+  try { AMX = JSON.parse(document.getElementById('am-labels').textContent); } catch (e) {}
+  const accPixels = id => PX.by_account[String(id)] || [];
+  const evSel = document.getElementById('opt-event');
+  const evDefault = evSel ? evSel.innerHTML : '';
+
+  /* ---------- objective rules table (from #objective-rules) ---------- */
+  let RT = {rules: {}, no_custom_bid_goals: []};
+  try { RT = JSON.parse(document.getElementById('objective-rules').textContent); } catch (e) {}
+  const rawVal = n => { const el = form.querySelector(`[name="${n}"]:checked`) || (form.elements[n] && !form.elements[n].length ? form.elements[n] : form.querySelector(`select[name="${n}"],input[name="${n}"]:not([type=radio])`)); return el ? (el.value || '') : ''; };
+  const curRule = () => RT.rules[rawVal('objective')] || null;
+  function pixelStatus(r){
+    if (!r || !r.pixel) return 'hidden';
+    if (typeof r.pixel === 'string') return r.pixel;
+    return (r.pixel.map || {})[rawVal(r.pixel.field)] || 'hidden';
+  }
+  function effFields(r){
+    if (!r) return [];
+    const f = [...(r.fields || [])];
+    if ((r.goals || []).length) f.push('__goals');
+    if ((r.promotion_types || []).length) f.push('promotion_type');
+    return f;
+  }
+
+  /* ---------- Smart+ restriction on objectives ---------- */
+  const objRadios = $$('input[name=objective]');
+  const objMsg = document.getElementById('objective-msg');
+  function applySmart(){
+    const smart = val('mode') === 'smart_plus';
+    document.getElementById('objective-smart-hint').hidden = !smart;
+    let cleared = null;
+    objRadios.forEach(r => {
+      const off = smart && r.dataset.smart !== '1';
+      r.disabled = off;
+      const card = r.closest('.af-obj-card');
+      card.classList.toggle('is-disabled', off);
+      card.querySelector('.af-obj-lock').hidden = !off;
+      if (off && r.checked) { r.checked = false; cleared = r.dataset.label; }
+    });
+    if (cleared) {
+      objMsg.textContent = `Mục tiêu “${cleared}” không hỗ trợ ở chế độ Smart+ nên đã bị bỏ chọn. Hãy chọn một mục tiêu có nhãn Smart+ hoặc chuyển sang Thủ công.`;
+      objMsg.hidden = false;
+    } else if (!smart || objRadios.some(r => r.checked)) {
+      objMsg.hidden = true;
+    }
+  }
+
+  /* ---------- apply rules: constrain goal / billing / placement / budget / bid / schedule / required ---------- */
+  const objLabel = () => { const o = objRadios.find(r => r.checked); return o ? o.dataset.label : ''; };
+  function rebuild(sel, items, key){
+    if (!sel || sel.dataset.ruleKey === key) return;
+    const cur = sel.value;
+    sel.innerHTML = '';
+    items.forEach(it => { const o = document.createElement('option'); o.value = it[0]; o.title = it[0]; o.textContent = (it.length > 2 ? AMX.goals[it[0]] : AMX.promotion[it[0]]) || it[1]; if (it[2]) o.dataset.billing = it[2]; sel.appendChild(o); });
+    if (items.some(it => it[0] === cur)) sel.value = cur;
+    sel.dataset.ruleKey = key;
+  }
+  function lockSelect(sel, allowed, hintId, reason){
+    const hint = document.getElementById(hintId);
+    if (!sel) return;
+    const opts = Array.from(sel.options);
+    const ok = allowed && allowed.length ? allowed.filter(v => opts.some(o => o.value === v)) : null;
+    opts.forEach(o => o.disabled = !!ok && !ok.includes(o.value));
+    if (ok && ok.length && !ok.includes(sel.value)) sel.value = ok[0];
+    if (hint) {
+      const msg = reason || (ok && ok.length === 1 ? `🔒 Mục tiêu “${objLabel()}” chỉ cho phép: ${sel.selectedOptions[0].textContent.trim()}` : '');
+      hint.textContent = msg; hint.hidden = !msg;
+    }
+    sel.classList.toggle('is-locked', !!ok && ok.length === 1);
+  }
+  function applyRules(){
+    const r = curRule(), key = rawVal('objective');
+    // optimization goal + read-only billing
+    const goalSel = document.getElementById('opt-goal');
+    rebuild(goalSel, (r && r.goals) || [], key);
+    // Smart+ only accepts OCPM / CPC billing
+    const smartOn = val('mode') === 'smart_plus', okBill = RT.smart_plus_billing || ['OCPM', 'CPC'];
+    const gHint = document.getElementById('goal-smart-hint');
+    let blocked = [];
+    if (goalSel) {
+      Array.from(goalSel.options).forEach(o => { const off = smartOn && !okBill.includes(o.dataset.billing); o.disabled = off; if (off) blocked.push(o.textContent.trim()); });
+      const cur = goalSel.selectedOptions[0];
+      if (cur && cur.disabled) { const f = Array.from(goalSel.options).find(o => !o.disabled); if (f) goalSel.value = f.value; }
+    }
+    gHint.textContent = blocked.length ? `🔒 Chiến dịch Smart+ chỉ dùng sự kiện thanh toán ${okBill.map(b => b === 'OCPM' ? 'oCPM' : b).join(' hoặc ')} — không dùng được: ${blocked.join(', ')}` : '';
+    gHint.hidden = !blocked.length;
+    const gOpt = goalSel && goalSel.selectedOptions[0];
+    const billing = gOpt ? (gOpt.dataset.billing || '') : '';
+    document.getElementById('billing-event').value = billing;
+    set('billing-text', AMX.billing[billing] || billing); document.getElementById('billing-text').title = billing;
+    // promotion type
+    rebuild(document.getElementById('promotion-type'), (r && r.promotion_types) || [], key);
+    // Pixel block position (Ads Manager): with «Vị trí tối ưu hóa» select → inside it; without → right before «Mục tiêu tối ưu hóa»
+    { const pxBlk = document.getElementById('sec-optimization'), hasLoc = ((r && r.promotion_types) || []).length > 0;
+      const pxSlot = document.getElementById(hasLoc ? 'slot-pixel-optloc' : 'slot-pixel-delivery');
+      if (pxBlk && pxSlot && pxBlk.parentElement !== pxSlot) pxSlot.appendChild(pxBlk);
+      if (pxBlk) pxBlk.dataset.pixelSlot = hasLoc ? 'optloc' : 'delivery'; }
+    // placement radios
+    const pl = (r && r.placements && r.placements.length) ? r.placements : null;
+    const prs = $$('input[name=placement]');
+    prs.forEach(x => {
+      const off = !!pl && !pl.includes(x.value);
+      if (off) { x.disabled = true; x.dataset.ruleDisabled = '1'; } else { delete x.dataset.ruleDisabled; x.disabled = false; }
+      x.closest('.af-choice').classList.toggle('is-disabled', off);
+      // the TikTok+Pangle card only exists for objectives that list it
+      x.closest('.af-choice').hidden = x.value === 'tiktok_pangle' && !(pl && pl.includes('tiktok_pangle'));
+    });
+    if (pl && !prs.some(x => x.checked && pl.includes(x.value))) { const f = prs.find(x => x.value === pl[0]); if (f) f.checked = true; }
+    if (!pl && prs.some(x => x.checked && x.value === 'tiktok_pangle')) prs.find(x => x.value === 'tiktok').checked = true;
+    const plHint = document.getElementById('placement-lock');
+    const plLabels = {tiktok: 'TikTok', automatic: 'Vị trí tự động', tiktok_pangle: 'TikTok và TikTok Ad Network'};
+    plHint.textContent = pl ? (pl.length === 1 ? `🔒 Mục tiêu “${objLabel()}” chỉ cho phép vị trí: ${plLabels[pl[0]] || pl[0]}` : `Mục tiêu “${objLabel()}” cho phép: ${pl.map(v => plLabels[v] || v).join(', ')}`) : '';
+    plHint.hidden = !plHint.textContent;
+    // budget / schedule
+    lockSelect(document.getElementById('budget-type'), r && r.budget_types, 'budget-lock');
+    lockSelect(document.getElementById('schedule-type'), r && r.schedule ? [r.schedule] : null, 'schedule-lock');
+    // bid: rule list, minus cost_cap when goal is VALUE-like
+    let bids = r && r.bid_types && r.bid_types.length ? [...r.bid_types] : ['lowest', 'cost_cap'];
+    let bidReason = '';
+    const goal = goalSel ? goalSel.value : '';
+    if ((RT.no_custom_bid_goals || []).includes(goal) && bids.length > 1) { bids = bids.filter(b => b !== 'cost_cap'); bidReason = `🔒 Tối ưu hóa theo giá trị không dùng được Chi phí mục tiêu cho mỗi kết quả.`; }
+    lockSelect(document.getElementById('bid-type'), bids, 'bid-lock', bidReason);
+    // required extras
+    $$('[data-rule-required]').forEach(el => { el.required = false; delete el.dataset.ruleRequired; });
+    ((r && r.required) || []).forEach(n => { const el = form.querySelector(`input[name="${n}"],select[name="${n}"]`); if (el) { el.required = true; el.dataset.ruleRequired = '1'; } });
+    document.getElementById('end-required-mark').hidden = !((r && r.required) || []).includes('end_time');
+    // pixel status
+    const ps = pixelStatus(r), badge = document.getElementById('pixel-status-badge');
+    document.getElementById('sec-optimization').dataset.pixelStatus = ps;
+    badge.textContent = ps === 'required' ? 'Bắt buộc' : 'Tuỳ chọn';
+    badge.className = 'af-badge ml-1 ' + (ps === 'required' ? 'af-badge-err' : 'af-badge-muted');
+    document.getElementById('pixel-optional-hint').hidden = ps !== 'optional';
+    const pid = document.getElementById('pixel-id');
+    if (pid) pid.required = ps === 'required' && pid.options.length > 1;
+  }
+
+  /* ---------- conditional sections: hidden => inputs disabled ---------- */
+  function condOk(el, ctx){
+    const d = el.dataset;
+    if (d.showFor !== undefined && !d.showFor.split(/\s+/).includes(ctx.obj)) return false;
+    if (d.when !== undefined) { const [f, vs] = d.when.split('='); if (!vs.split(/\s+/).includes(rawVal(f))) return false; }
+    if (d.showPixelMode !== undefined && d.showPixelMode !== ctx.pmode) return false;
+    if (el.hasAttribute('data-needs-pixel') && ctx.pixel === 'hidden') return false;
+    if (d.ruleField !== undefined && !ctx.fields.includes(d.ruleField)) return false;
+    if (d.ruleFieldAny !== undefined && !d.ruleFieldAny.split(/\s+/).some(f => ctx.fields.includes(f))) return false;
+    if (d.hideIf === 'no_adgroup' && ctx.rule && ctx.rule.no_adgroup) return false;
+    return true;
+  }
+  const CONDS = '[data-show-for],[data-when],[data-show-pixel-mode],[data-needs-pixel],[data-rule-field],[data-rule-field-any],[data-hide-if]';
+  function applyConditions(){
+    const r = curRule();
+    const pmEl = form.querySelector('input[name=pixel_mode]:checked');
+    const ctx = {obj: rawVal('objective'), rule: r, fields: effFields(r), pixel: pixelStatus(r), pmode: pmEl ? pmEl.value : 'single'};
+    const blocks = Array.from(document.querySelectorAll(CONDS));
+    blocks.forEach(b => b.hidden = !condOk(b, ctx));
+    // re-enable controls inside conditional blocks (except rule-locked / keep-disabled), then disable those under any hidden block
+    blocks.forEach(b => b.querySelectorAll('input,select,textarea,button').forEach(i => { if (!i.hasAttribute('data-keep-disabled') && !i.dataset.ruleDisabled) i.disabled = false; }));
+    blocks.forEach(b => { if (b.hidden) b.querySelectorAll('input,select,textarea,button').forEach(i => i.disabled = true); });
+    set('objset-label', objLabel());
+  }
+
+  /* ---------- pixel logic ---------- */
+  function pixelSelection(){
+    const pm = (form.querySelector('input[name=pixel_mode]:checked') || {}).value || 'single';
+    if (pm === 'single') {
+      const pid = (document.getElementById('pixel-id') || {}).value || '';
+      const p = PX.bc_pixels.find(x => String(x.pixel_id) === pid);
+      return {mode: pm, chosen: p ? [p] : [], pid, name: p ? (p.name || p.pixel_name || p.pixel_id) : ''};
+    }
+    const chosen = $$('.pixel-map-sel').map(s => accPixels(s.dataset.adv).find(x => String(x.pixel_id) === s.value)).filter(Boolean);
+    return {mode: pm, chosen};
+  }
+  function fillEvents(){
+    if (!evSel) return;
+    const hint = document.getElementById('opt-event-hint');
+    const note = document.getElementById('opt-event-changed');
+    const sel = pixelSelection(), lists = sel.chosen.map(p => p.events || []);
+    let events = [], warn = '';
+    if (lists.length) {
+      events = lists.reduce((a, b) => a.filter(x => b.includes(x)));
+      if (!events.length) { events = [...new Set(lists.flat())]; if (events.length) warn = '⚠ Các pixel đã chọn không có sự kiện chung — đang hiện tất cả sự kiện; TKQC thiếu sự kiện này sẽ bị cảnh báo ở bước ghép.'; }
+    }
+    const previous = evSel.value;
+    const previousLabel = (evSel.selectedOptions[0] && evSel.selectedOptions[0].textContent.trim()) || evLabel(previous);
+    if (events.length) {
+      evSel.innerHTML = '';
+      events.forEach(k => { const o = document.createElement('option'); o.value = k; o.title = k; o.textContent = evLabel(k); if (k === previous) o.selected = true; evSel.appendChild(o); });
+      if (events.includes(previous)) evSel.value = previous;
+      else if (previous && note) {
+        const now = evSel.selectedOptions[0] ? evSel.selectedOptions[0].textContent.trim() : evSel.value;
+        note.hidden = false;
+        note.textContent = `Pixel không có sự kiện “${previousLabel}”. Đã đổi thành “${now}”.`;
+      }
+      if ((events.includes(previous) || !previous) && note) { note.hidden = true; note.textContent = ''; }
+      hint.textContent = warn || (sel.mode === 'single' ? 'Sự kiện của pixel đã chọn.' : 'Sự kiện chung của các pixel đã ghép.');
+    } else {
+      if (evSel.dataset.custom === '1') { evSel.innerHTML = evDefault; if (Array.from(evSel.options).some(o => o.value === previous)) evSel.value = previous; }
+      hint.textContent = lists.length ? 'Pixel chưa ghi nhận sự kiện nào — dùng danh sách mặc định.' : '';
+      if (note) { note.hidden = true; note.textContent = ''; }
+    }
+    evSel.dataset.custom = events.length ? '1' : '0';
+    if (!eventNeeded()) {
+      if (!Array.from(evSel.options).some(o => o.value === '')) {
+        const blank = document.createElement('option');
+        blank.value = '';
+        blank.textContent = '— Không dùng —';
+        evSel.prepend(blank);
+      }
+      evSel.value = '';
+    }
+  }
+  function eventNeeded(){
+    const goal = (document.getElementById('opt-goal') || {}).value || '';
+    const obj = rawVal('objective');
+    if (obj === 'APP_PROMOTION' && (goal === 'IN_APP_EVENT' || goal === 'VALUE')) return true;
+    return (goal === 'CONVERT' || goal === 'VALUE') && pixelStatus(curRule()) !== 'hidden';
+  }
+  function coverage(){
+    const n = PX.accounts.length, sel = pixelSelection();
+    const who = PX.scope === 'selected' ? 'đã chọn' : 'đã kết nối';
+    if (!n) return '';
+    if (sel.mode === 'single') {
+      if (!sel.pid) return '';
+      const have = PX.accounts.filter(a => accPixels(a.id).some(p => String(p.pixel_id) === sel.pid)).length;
+      const miss = n - have;
+      const m = document.getElementById('pixel-missing');
+      if (m) m.textContent = miss ? `${miss}/${n} TKQC ${who} chưa có pixel này` : `Tất cả ${n} TKQC ${who} đã có pixel này`;
+      return `${have}/${n} TKQC ${who}`;
+    }
+    const mapped = $$('.pixel-map-sel').filter(s => s.value).length;
+    set('pixel-map-count', `Đã ghép ${mapped}/${n} TKQC ${who}`);
+    return `${mapped}/${n} TKQC ${who}`;
+  }
+  const norm = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  function score(acc, px){
+    const a = norm(acc), p = norm(px);
+    if (!a || !p) return 0;
+    if (a.includes(p) || p.includes(a)) return 100;
+    const ta = new Set(a.split(' ')), tp = new Set(p.split(' '));
+    const inter = [...tp].filter(w => ta.has(w)).length;
+    return inter / new Set([...ta, ...tp]).size;  // Jaccard token overlap
+  }
+  function autoMatch(){
+    $$('.pixel-map-sel').forEach(s => {
+      const name = s.closest('tr').dataset.name, list = accPixels(s.dataset.adv);
+      if (!list.length) return;
+      let best = list[0], bs = 0;
+      list.forEach(p => { const sc = score(name, p.name || p.pixel_name); if (sc > bs) { bs = sc; best = p; } });
+      s.value = String(best.pixel_id);
+    });
+    fillEvents(); render();
+  }
+  const am = document.getElementById('pixel-automatch'); if (am) am.addEventListener('click', autoMatch);
+
+  /* ---------- summary ---------- */
+  function render(){
+    set('sum-name', val('name'));
+    set('sum-mode', val('mode') === 'smart_plus' ? 'Smart+' : 'Thủ công');
+    const o = objRadios.find(r => r.checked);
+    set('sum-objective', o ? o.dataset.label : 'Chưa chọn');
+    set('sum-objective-group', o ? o.dataset.groupLabel : '');
+    set('step1-objective', o ? o.dataset.label : '');
+    const cur = {{ B.CURRENCIES|list|tojson }};
+    const lvl = (val('budget_level') === 'campaign' || (curRule() || {}).no_adgroup) ? 'Chiến dịch' : 'Nhóm QC';
+    set('sum-budget', `${lvl} · ${val('budget_type') === 'daily' ? 'hàng ngày' : 'toàn thời gian'} · ` + cur.map(c => `${Number((form.elements['budget_'+c]||{}).value||0).toLocaleString('vi-VN')} ${c}`).join(' / '));
+    set('sum-bid', val('bid_type') === 'cost_cap' ? 'Chi phí mục tiêu' : 'Kết quả tối đa');
+    set('sum-status', val('status') === 'ENABLE' ? 'Bật ngay' : 'Tắt');
+    const r = curRule(), noAg = !!(r && r.no_adgroup);
+    const goalSel = document.getElementById('opt-goal');
+    set('sum-goal', goalSel && !goalSel.disabled && goalSel.value ? goalSel.selectedOptions[0].textContent.replace(/\s*\(.*\)/, '') : '—');
+    set('sum-billing', (AMX.billing[val('billing_event')] || val('billing_event')).split(' · ')[0]);
+    set('sum-placement', {automatic: 'Tự động', tiktok_pangle: 'TikTok + Ad Network'}[val('placement')] || 'TikTok');
+    const locChips = Array.from(document.querySelectorAll('[data-combo=locations] .af-chip span')).map(x => x.textContent.trim());
+    set('sum-locations', locChips.length ? locChips.join(', ') : val('locations'));
+    const ages = $$('input[name=age_groups]:checked').map(x => x.parentElement.textContent.trim());
+    set('sum-age', ages.length ? ages.join(', ') : '18+ (tất cả)');
+    let sch = val('schedule_type') === 'range' ? 'Có ngày kết thúc' : 'Liên tục';
+    if (form.elements['dayparting_enabled'].checked) sch += ` · ${val('daypart_from')}h–${val('daypart_to')}h`;
+    set('sum-schedule', sch);
+    const pxOn = !document.getElementById('sec-optimization').hidden;
+    if (pxOn) {
+      const sel = pixelSelection(), cov = coverage();
+      set('sum-pixel', sel.mode === 'single' ? `1 pixel${sel.name ? ': ' + sel.name : ''}` : 'Riêng từng TKQC');
+      set('sum-pixel-cov', cov || (PX.accounts.length ? '' : 'Ghép ở bước chạy'));
+      set('sum-event', (txt('optimization_event') || '').replace(/\s*\(.*\)/, ''));
+    } else { set('sum-pixel', 'Không cần'); set('sum-pixel-cov', ''); set('sum-event', '—'); }
+    if (pxOn && document.getElementById('sec-optimization').dataset.pixelStatus === 'optional' && !pixelSelection().chosen.length) set('sum-pixel', 'Tuỳ chọn · chưa chọn');
+    const gmvOverride = () => { if (noAg) ['sum-goal', 'sum-billing', 'sum-placement', 'sum-locations', 'sum-age', 'sum-schedule', 'sum-pixel', 'sum-identity', 'sum-videos', 'sum-texts', 'sum-cta', 'sum-bid'].forEach(id => set(id, 'Không áp dụng')); };
+    set('sum-identity', val('identity_mode') === 'custom' ? 'Tùy chỉnh' : 'Tài khoản TikTok (Spark)');
+    const nv = (form.elements['new_videos'].files || []).length;
+    set('sum-videos', `${keptVideos()} có sẵn` + (nv ? ` + ${nv} mới` : ''));
+    const lines = (form.elements['ad_texts'].value || '').split('\n').map(s => s.trim()).filter(Boolean);
+    set('sum-texts', `${lines.length} dòng`);
+    const long = lines.filter(s => s.length > 100).length;
+    const h = document.getElementById('ad-texts-hint');
+    if (h) h.textContent = long ? `⚠ ${long} dòng dài hơn 100 ký tự` : '';
+    const lh = document.getElementById('landing-optional-hint');
+    if (lh) lh.hidden = !['VIDEO_VIEWS', 'ENGAGEMENT'].includes(val('objective'));
+    set('sum-cta', txt('cta'));
+    gmvOverride();
+    if (noAg) { const rb = val('roas_bid'); set('sum-roas', rb ? rb : 'Chưa nhập'); set('sum-goal', 'Giá trị (GMV Max)'); }
+    else set('sum-roas', '—');
+  }
+
+  function update(e){
+    if (!e || ['mode'].includes(e.target.name)) applySmart();
+    if (e && e.target.name === 'objective') objMsg.hidden = true;
+    applyRules();
+    applyConditions();
+    if (!e || ['objective', 'optimization_goal', 'product_source', 'lead_destination', 'pixel_mode', 'pixel_id'].includes(e.target.name) || (e.target.classList && e.target.classList.contains('pixel-map-sel'))) fillEvents();
+    render();
+  }
+  form.addEventListener('change', update); form.addEventListener('input', e => render());
+  update();
+
+  // Tier navigation / level toggle / combos live in static/js/af-form.js (window.AFForm). Expose refresh for it.
+  window.AFTemplateForm = {update: () => update(), render: () => render()};
+})();
+</script>
+<script src="{{ url_for('static', filename='js/af-form.js') }}"></script>
+{% endblock %}

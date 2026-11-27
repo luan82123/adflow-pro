@@ -1,0 +1,159 @@
+{% extends "base.html" %}
+{% block title %}Ghép pixel & danh tính{% endblock %}
+{% block content %}
+{% set n_blocked = opts|selectattr('precheck')|list|length %}
+{% set n_warn = opts|rejectattr('precheck')|selectattr('errors')|list|length %}
+<div class="flex items-center gap-2 text-xs text-gray-500 mb-3">
+  <a class="hover:text-tiktok" href="{{ url_for('index') }}">1. Chọn TKQC</a><span>›</span>
+  <span class="text-tiktok font-medium">2. Ghép pixel &amp; danh tính</span><span>›</span>
+  <span>3. Kiểm tra / Tạo</span>
+</div>
+<div class="flex flex-wrap items-end gap-3 mb-4">
+  <div>
+    <h1 class="text-xl font-semibold tracking-tight">Ghép pixel &amp; danh tính cho từng tài khoản</h1>
+    <p class="text-sm text-gray-500 mt-0.5">Mẫu “<b class="text-ink">{{ tpl.name }}</b>” · {{ 'Smart+' if t.mode == 'smart_plus' else 'Thủ công' }} · {{ B.objective_label(t.objective) }}</p>
+  </div>
+  <div class="ml-auto flex gap-2">
+    <span class="af-badge af-badge-muted !py-1">{{ opts|length }} tài khoản</span>
+    <span class="af-badge af-badge-ok !py-1">{{ opts|length - n_blocked - n_warn }} sẵn sàng</span>
+    {% if n_warn %}<span class="af-badge af-badge-warn !py-1">{{ n_warn }} có cảnh báo</span>{% endif %}
+    {% if n_blocked %}<span class="af-badge af-badge-err !py-1">{{ n_blocked }} bị chặn</span>{% endif %}
+  </div>
+</div>
+{% if t.mode == 'legacy' %}{% include "_legacy_banner.html" %}{% endif %}
+<div class="af-alert af-alert-info mb-4">
+  <span>Tool đã tự chọn pixel/sự kiện/tài khoản TikTok cho từng tài khoản quảng cáo. Kiểm tra lại rồi bấm <b>Kiểm tra trước</b> (không tạo gì) hoặc <b>Tạo thật</b>.
+  Tài khoản không có pixel sẽ bị bỏ qua.</span>
+</div>
+<form method="post" action="{{ url_for('bulk_start') }}" id="bulk-start-form" data-row-check="{{ url_for('bulk_row_check') }}">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="template_id" value="{{ tpl.id }}">
+<div class="af-table-wrap mb-4">
+<table class="af-table">
+  <thead><tr><th class="w-14"><label class="inline-flex items-center gap-1" title="Chọn / bỏ tất cả"><input type="checkbox" class="af-check" id="inc-all" checked> Chạy</label></th><th>Tài khoản</th><th class="whitespace-nowrap">Tiền tệ</th>
+    {% if t.objective == 'WEB_CONVERSIONS' %}<th>Pixel</th><th>Sự kiện tối ưu</th>{% endif %}
+    {% if t.identity_mode == 'tiktok' %}<th>Tài khoản TikTok (identity)</th>{% endif %}<th>Cảnh báo</th></tr></thead>
+  <tbody>
+  {% for o in opts %}{% set a = o.auto or {} %}{% set blocked = o.precheck|length > 0 %}{% set warn_only = not blocked and o.errors|length > 0 %}
+    {# Same semantics as original: only precheck blocks (unchecked + highlighted); errors are warnings only. #}
+    <tr class="{% if blocked %}is-blocked{% elif warn_only %}is-warning{% endif %}" data-adv="{{ o.advertiser_id }}" data-blocked="{{ '1' if blocked else '0' }}">
+      <td><input type="hidden" name="adv" value="{{ o.advertiser_id }}">
+        <label class="af-hit"><input type="checkbox" class="af-check inc-chk" name="include_{{ o.advertiser_id }}" value="1" {% if not blocked %}checked{% endif %} aria-label="Chạy cho {{ o.name or o.advertiser_id }}"></label></td>
+      <td><div class="font-medium">{{ o.name or '—' }}</div><code>{{ o.advertiser_id }}</code></td>
+      <td>{{ o.currency or '?' }}<div class="text-xs text-gray-500 tabular-nums">{% set bud = t.budgets.get(o.currency or '', 0) %}{{ '{:,.0f}'.format(bud or 0) }}</div></td>
+      {% if t.objective == 'WEB_CONVERSIONS' %}
+      <td>{% if o.pixels %}
+        <select class="af-select af-input-sm pixel-sel" name="pixel_{{ o.advertiser_id }}" data-adv="{{ o.advertiser_id }}" style="min-width:150px;max-width:200px">
+          {% for p in o.pixels %}<option value="{{ p.pixel_id }}" data-events="{{ p.events|join(',') }}" {% if p.pixel_id == a.pixel_id %}selected{% endif %}>{{ p.pixel_name or p.pixel_id }}{% if p.activity_status %} ({{ p.activity_status }}){% endif %}</option>{% endfor %}
+        </select>{% else %}<span class="af-badge af-badge-err">Không có pixel</span>{% endif %}</td>
+      <td>{% if o.pixels %}
+        <select class="af-select af-input-sm" name="event_{{ o.advertiser_id }}" id="event_{{ o.advertiser_id }}" data-selected="{{ a.optimization_event }}" data-template="{{ a.optimization_event }}" style="min-width:130px"></select>
+        <div class="text-xs text-amber-700 mt-1" id="event_note_{{ o.advertiser_id }}" hidden></div>{% endif %}</td>
+      {% endif %}
+      {% if t.identity_mode == 'tiktok' %}
+      <td>{% if o.identities %}
+        <select class="af-select af-input-sm" name="identity_{{ o.advertiser_id }}" style="min-width:150px;max-width:200px">
+          {% for i in o.identities %}{% set push = '' if i.can_push_video is none else ('1' if i.can_push_video else '0') %}
+            <option value="{{ i.identity_type }}|{{ i.identity_id }}|{{ i.identity_authorized_bc_id or '' }}|{{ push }}" {% if i.identity_id|string == a.identity_id %}selected{% endif %}>
+              {{ i.display_name or i.identity_id }} ({{ i.identity_type }}){% if i.can_push_video == false %} – không đăng được video{% endif %}</option>
+          {% endfor %}
+        </select>{% else %}<span class="af-badge af-badge-err">Không có tài khoản TikTok</span>{% endif %}</td>
+      {% endif %}
+      <td class="text-xs" style="min-width:180px" data-row-status>
+        {% if blocked %}<span class="af-badge af-badge-err mb-1">Bị chặn</span>{% elif warn_only %}<span class="af-badge af-badge-warn mb-1">Cảnh báo</span>{% endif %}
+        {% for e in o.errors + o.precheck %}<div class="{{ 'text-red-600' if e in o.precheck else 'text-amber-700' }}">• {{ e }}</div>{% else %}<span class="af-badge af-badge-ok">OK</span>{% endfor %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<div class="af-footer-bar -mx-6 !px-6">
+  <span class="text-sm text-gray-600">Sẽ chạy: <b id="inc-count" class="text-tiktok">{{ opts|length - n_blocked }}</b> / {{ opts|length }} tài khoản</span>
+  <label class="text-sm text-gray-600 ml-4 flex items-center gap-2">Số tài khoản chạy song song
+    <input class="af-input af-input-sm !w-16 text-center" name="concurrency" value="3"></label>
+  <div class="ml-auto flex gap-2">
+    <a class="af-btn af-btn-ghost" href="{{ url_for('index') }}">Huỷ</a>
+    <button class="af-btn af-btn-outline" name="action" value="dry_run">Kiểm tra trước (không tạo gì)</button>
+    <button class="af-btn af-btn-primary" name="action" value="run" onclick="return confirm('Tạo chiến dịch thật trên các tài khoản đã tick?')">Tạo thật</button>
+  </div>
+</div>
+</form>
+{% endblock %}
+{% block scripts %}
+<script>
+const EVENT_LABELS = {COMPLETE_PAYMENT: 'Hoàn tất thanh toán', ADD_TO_CART: 'Thêm vào giỏ', FORM: 'Gửi form', SUBMIT_FORM: 'Gửi form', INITIATE_CHECKOUT: 'Bắt đầu thanh toán', PAGE_VIEW: 'Xem trang', CONTACT: 'Liên hệ', SHOPPING: 'Mua sắm', ON_WEB_ORDER: 'Đặt hàng', ON_WEB_DETAIL: 'Xem nội dung', VIEW_CONTENT: 'Xem nội dung', BUTTON: 'Bấm nút', ON_WEB_REGISTER: 'Đăng ký trên web', CONSULT: 'Tư vấn', ON_WEB_SUBSCRIBE: 'Đăng ký nhận tin', DOWNLOAD_START: 'Bắt đầu tải', ADD_BILLING: 'Thêm thanh toán', SEARCH: 'Tìm kiếm', ON_WEB_SEARCH: 'Tìm kiếm trên web'};
+const eventLabel = k => EVENT_LABELS[k] ? `${EVENT_LABELS[k]} (${k})` : `Sự kiện khác (${k})`;
+function escapeText(value) {
+  return String(value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+}
+function paintRow(adv, data) {
+  const row = document.querySelector('tr[data-adv="' + adv + '"]');
+  if (!row) return;
+  const wasBlocked = row.dataset.blocked === '1';
+  const blocked = !!data.blocked;
+  row.dataset.blocked = blocked ? '1' : '0';
+  row.classList.toggle('is-blocked', blocked);
+  const box = row.querySelector('.inc-chk');
+  if (box) {
+    if (blocked) box.checked = false;
+    else if (wasBlocked) box.checked = true;
+    box.dispatchEvent(new Event('change'));
+  }
+  const cell = row.querySelector('[data-row-status]');
+  if (cell) {
+    const errors = data.errors || [];
+    if (!errors.length) cell.innerHTML = '<span class="af-badge af-badge-ok">OK</span>';
+    else cell.innerHTML = (blocked ? '<span class="af-badge af-badge-err mb-1">Bị chặn</span>' : '') + errors.map(item => '<div class="text-red-600">• ' + escapeText(item) + '</div>').join('');
+  }
+}
+function recheck(adv) {
+  const form = document.getElementById('bulk-start-form');
+  const sel = document.querySelector('.pixel-sel[data-adv="' + adv + '"]');
+  const ev = document.getElementById('event_' + adv);
+  if (!form || !sel || !ev || !form.dataset.rowCheck) return;
+  const body = new URLSearchParams();
+  body.set('csrf', (form.querySelector('input[name=csrf]') || {}).value || '');
+  body.set('advertiser_id', adv);
+  body.set('pixel_id', sel.value);
+  body.set('event', ev.value);
+  fetch(form.dataset.rowCheck, {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body})
+    .then(response => response.json())
+    .then(data => { if (data && data.ok) paintRow(adv, data); });
+}
+document.querySelectorAll('.pixel-sel').forEach(sel => {
+  const ev = document.getElementById('event_' + sel.dataset.adv);
+  const note = document.getElementById('event_note_' + sel.dataset.adv);
+  const pixelEvents = () => (sel.selectedOptions[0].dataset.events || '').split(',').filter(Boolean);
+  const fill = () => {
+    const opts = pixelEvents();
+    const chosen = ev.dataset.selected || '';
+    const templateEvent = ev.dataset.template || '';
+    const list = opts.slice();
+    if (templateEvent && !list.includes(templateEvent)) list.unshift(templateEvent);
+    if (chosen && !list.includes(chosen)) list.unshift(chosen);
+    ev.innerHTML = '';
+    (list.length ? list : [chosen].filter(Boolean)).forEach(o => {
+      const op = document.createElement('option'); op.value = o; op.textContent = eventLabel(o); if (o === chosen) op.selected = true; ev.appendChild(op);
+    });
+    if (chosen) ev.value = chosen;
+    if (note) {
+      if (chosen && opts.length && !opts.includes(chosen)) {
+        note.hidden = false;
+        note.textContent = 'Pixel không có sự kiện “' + eventLabel(chosen) + '”. Hãy chọn sự kiện pixel này bắn được.';
+      } else { note.hidden = true; note.textContent = ''; }
+    }
+  };
+  sel.addEventListener('change', () => { fill(); recheck(sel.dataset.adv); });
+  ev.addEventListener('change', () => { ev.dataset.selected = ev.value; fill(); recheck(sel.dataset.adv); });
+  fill();
+});
+(function(){
+  const chks = Array.from(document.querySelectorAll('.inc-chk'));
+  const cnt = document.getElementById('inc-count'), all = document.getElementById('inc-all');
+  const upd = () => { const n = chks.filter(c => c.checked).length; cnt.textContent = n; all.checked = n === chks.length; all.indeterminate = n > 0 && n < chks.length; };
+  chks.forEach(c => c.addEventListener('change', upd));
+  all.addEventListener('change', () => { chks.forEach(c => c.checked = all.checked); upd(); });
+  upd();
+})();
+</script>
+{% endblock %}

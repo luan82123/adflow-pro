@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Đăng nhập{% endblock %}
+{% block main_class %}p-6{% endblock %}
+{% block content %}
+<div class="max-w-md mx-auto mt-10">
+  <form class="af-card" method="post">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="next" value="{{ next or '/accounts' }}">
+    <h1 class="text-xl font-semibold tracking-tight">Đăng nhập AdFlow</h1>
+    <p class="text-sm text-gray-500 mt-1 mb-4">Tài khoản nội bộ của bản cài. Kết nối TikTok làm ở bước sau.</p>
+    <label class="af-label" for="login-email">Email</label>
+    <input id="login-email" class="af-input mb-3" name="email" type="email" autocomplete="username" value="{{ email or '' }}" required>
+    <label class="af-label" for="login-password">Mật khẩu</label>
+    <input id="login-password" class="af-input mb-3" name="password" type="password" autocomplete="current-password" required>
+    <label class="af-label" for="login-code">Mã 2FA <span class="font-normal text-gray-500">bỏ trống nếu chưa bật</span></label>
+    <input id="login-code" class="af-input mb-4" name="code" inputmode="numeric" autocomplete="one-time-code">
+    <button class="af-btn af-btn-primary w-full" type="submit">Vào bảng điều khiển</button>
+    {% if mode == 'mock' %}<p class="af-hint">Mock: admin@adflow.local / Adflow@123.</p>{% endif %}
+  </form>
+</div>
+{% endblock %}

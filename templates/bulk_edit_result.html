@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{% import "_bulk_macros.html" as bm %}
+{#- M2 · Bước 3/3: kết quả từng dòng.
+    Endpoint đề xuất: GET /campaigns/bulk/result/<plan_id> → bulk_edit_result (POST bulk_edit_execute xong thì redirect về đây).
+    Context: result {plan_id, action, level, op_label, finished_at, running bool,
+                     rows [{advertiser_id, advertiser_name, currency, level, object_id, object_name, field, old, new,
+                            outcome success|error|ambiguous|blocked|skipped|planned, reason (vi), tiktok_code, tiktok_message, request_id}]}
+    Thử lại: POST bulk_edit_retry: csrf, plan_id, items[]="<advertiser_id>:<object_id>" (chỉ dòng outcome=error) → tạo BẢN XEM TRƯỚC MỚI, không ghi thẳng. -#}
+{% set result = result if result is defined and result else {} %}
+{% set rows = result.rows if result.rows else [] %}
+{% set n_ok = rows|selectattr('outcome', 'equalto', 'success')|list|length %}
+{% set err_rows = rows|selectattr('outcome', 'equalto', 'error')|list %}
+{% set amb_rows = rows|selectattr('outcome', 'equalto', 'ambiguous')|list %}
+{% set n_block = rows|selectattr('outcome', 'in', ['blocked', 'skipped'])|list|length %}
+{% set level = result.level or 'campaign' %}
+{% set lvl_name = bm.level_label(level) %}
+{% set act_label = {'enable': 'Bật', 'disable': 'Tắt', 'budget': 'Sửa ngân sách'}.get(result.action, 'Thay đổi') %}
+{% set back = url_for('campaigns_manage', level=level) if ui.has_ep('campaigns_manage') else url_for('index') %}
+{% set changes_ep = 'changes' if ui.has_ep('changes') else ('change_log' if ui.has_ep('change_log') else ('changes_page' if ui.has_ep('changes_page') else '')) %}
+{% block title %}Kết quả thay đổi{% endblock %}
+{% block head %}{% if result.running %}<meta http-equiv="refresh" content="3">{% endif %}{% endblock %}
+{% block content %}
+<ol class="flex flex-wrap gap-2 text-xs mb-3" aria-label="Các bước">
+  <li class="af-pill af-pill-muted">1. Chọn</li>
+  <li class="af-pill af-pill-muted">2. Xem trước</li>
+  <li class="af-pill af-pill-info" aria-current="step">3. Kết quả</li>
+</ol>
+<div class="flex flex-wrap items-end gap-3 mb-4">
+  <div>
+    <h1 class="text-xl font-semibold tracking-tight">Kết quả: {{ act_label }}{% if result.op_label %} · {{ result.op_label }}{% endif %}</h1>
+    <p class="text-sm text-gray-500 mt-0.5">{% if result.finished_at %}Xong lúc {{ result.finished_at }} (giờ Việt Nam). {% endif %}Mỗi dòng ghi vào Nhật ký thao tác kèm mã yêu cầu TikTok.</p>
+  </div>
+  <div class="ml-auto flex gap-2">
+    {% if changes_ep %}<a class="af-btn af-btn-secondary" href="{{ url_for(changes_ep) }}">Nhật ký thao tác</a>{% endif %}
+    <a class="af-btn af-btn-primary" href="{{ back }}">Về danh sách {{ lvl_name }}</a>
+  </div>
+</div>
+
+{% if result_error is defined and result_error %}
+  <div class="af-card af-empty" role="alert" id="result-error">
+    <div class="af-empty-title">Không tải được kết quả</div>
+    <p class="text-sm">{{ result_error }}</p>
+    <p class="text-sm mt-1">Thao tác có thể đã chạy một phần. Xem Nhật ký thao tác trước khi làm lại để tránh đổi hai lần.</p>
+    <div class="mt-3 flex justify-center gap-2">
+      {% if changes_ep %}<a class="af-btn af-btn-primary af-btn-sm" href="{{ url_for(changes_ep) }}">Mở Nhật ký thao tác</a>{% endif %}
+      <a class="af-btn af-btn-secondary af-btn-sm" href="{{ back }}">Về danh sách</a>
+    </div>
+  </div>
+{% elif result.running %}
+  <div class="af-card" aria-busy="true" id="result-running">
+    <p class="font-medium flex items-center gap-2" role="status"><span class="af-spinner text-tiktok" aria-hidden="true"></span>Đang gửi lên TikTok: {{ rows|rejectattr('outcome', 'equalto', 'planned')|list|length }}/{{ rows|length }} dòng…</p>
+    <p class="af-hint">Trang tự làm mới mỗi 3 giây. Đừng gửi lại thao tác trong lúc chờ.</p>
+  </div>
+{% elif not rows %}
+  <div class="af-card af-empty" id="result-empty">
+    <div class="af-empty-title">Không có dòng nào được chạy</div>
+    <p class="text-sm">Bản xem trước không còn dòng hợp lệ, hoặc đã bị huỷ vì giá trị trên TikTok đã thay đổi.</p>
+    <a class="af-btn af-btn-secondary af-btn-sm mt-3" href="{{ back }}">Chọn lại</a>
+  </div>
+{% else %}
+<div role="status" aria-live="polite" id="result-live" class="af-callout {{ 'af-callout-info' if not err_rows and not amb_rows else 'af-callout-warn' }} mb-3">
+  <strong>Thành công {{ n_ok }}/{{ rows|length }}.</strong>
+  {% if err_rows %} {{ err_rows|length }} lỗi.{% endif %}{% if amb_rows %} {{ amb_rows|length }} cần kiểm tra.{% endif %}{% if n_block %} {{ n_block }} bị chặn hoặc bỏ qua.{% endif %}
+</div>
+<div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4" id="result-summary">
+  <div class="af-stat is-ok"><div class="af-stat-label">Thành công</div><div class="af-stat-value">{{ n_ok }}</div></div>
+  <div class="af-stat is-block"><div class="af-stat-label">Lỗi</div><div class="af-stat-value">{{ err_rows|length }}</div></div>
+  <div class="af-stat is-warn"><div class="af-stat-label">Cần kiểm tra</div><div class="af-stat-value">{{ amb_rows|length }}</div></div>
+  <div class="af-stat"><div class="af-stat-label">Bị chặn / bỏ qua</div><div class="af-stat-value">{{ n_block }}</div></div>
+</div>
+{% if amb_rows %}<div class="af-callout af-callout-warn mb-3" role="note" id="result-amb-note"><strong>{{ amb_rows|length }} dòng “Cần kiểm tra”:</strong> TikTok không trả lời rõ (hết thời gian chờ). AdFlow <strong>không tự thử lại</strong> để tránh đổi hai lần. Bấm “Đọc lại từ TikTok” ở danh sách để xem giá trị thật.</div>{% endif %}
+
+<form method="post" action="{{ url_for('bulk_edit_retry') if ui.has_ep('bulk_edit_retry') else '' }}" id="retry-form" data-busy-form data-retry-form>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="plan_id" value="{{ result.plan_id }}">
+  <div class="flex flex-wrap items-center gap-2 mb-2" role="group" aria-label="Lọc kết quả">
+    <span class="text-sm text-gray-600 mr-1">Hiện:</span>
+    <button type="button" class="af-btn af-btn-secondary af-btn-sm" data-result-filter="all" aria-pressed="true">Tất cả ({{ rows|length }})</button>
+    <button type="button" class="af-btn af-btn-secondary af-btn-sm" data-result-filter="error" aria-pressed="false">Lỗi ({{ err_rows|length }})</button>
+    <button type="button" class="af-btn af-btn-secondary af-btn-sm" data-result-filter="ambiguous" aria-pressed="false">Cần kiểm tra ({{ amb_rows|length }})</button>
+    {% if err_rows %}
+    <button type="submit" class="af-btn af-btn-primary af-btn-sm ml-auto" id="retry-submit" {% if not ui.has_ep('bulk_edit_retry') %}disabled{% endif %}>
+      <span class="af-btn-label-idle">Thử lại <span data-retry-count>{{ err_rows|length }}</span> dòng lỗi</span><span class="af-btn-label-busy"><span class="af-spinner" aria-hidden="true"></span>Đang tạo xem trước…</span></button>
+    {% endif %}
+  </div>
+  {% if err_rows %}<p class="af-hint mb-2">Thử lại sẽ tạo bản xem trước mới (đọc lại giá trị hiện tại và chạy Budget Guard), chưa gửi ngay.</p>{% endif %}
+  <div class="af-table-wrap" id="result-table">
+    <table class="af-table af-table-compact">
+      <caption class="af-sr-only">Kết quả từng dòng</caption>
+      <thead><tr>
+        <th class="af-th-check" scope="col"><span class="af-sr-only">Chọn để thử lại</span></th>
+        <th scope="col">Kết quả</th>
+        <th scope="col">Đối tượng</th>
+        <th scope="col">Tài khoản QC</th>
+        <th scope="col" class="af-num">Trước</th>
+        <th scope="col" class="af-num">Sau</th>
+        <th scope="col">Lý do / chi tiết</th>
+      </tr></thead>
+      <tbody>
+      {% for r in rows %}
+        {% set cur = r.currency or 'VND' %}
+        <tr data-result-row data-outcome="{{ r.outcome }}" class="{{ 'is-row-error' if r.outcome == 'error' else ('is-warn' if r.outcome == 'ambiguous' else '') }}">
+          <td class="af-td-check">{% if r.outcome == 'error' %}<label class="af-hit"><input type="checkbox" class="af-check" name="items" value="{{ r.advertiser_id }}:{{ r.object_id }}" checked aria-label="Thử lại {{ r.object_name or r.object_id }}"></label>{% endif %}</td>
+          <td>{{ bm.outcome(r.outcome) }}</td>
+          <td><span class="font-medium">{{ r.object_name or r.object_id }}</span><span class="af-sub">{{ 'Nhóm quảng cáo' if r.level == 'adgroup' else 'Chiến dịch' }} · ID {{ r.object_id }}</span></td>
+          <td><span class="text-sm">{{ r.advertiser_name or r.advertiser_id }}</span></td>
+          <td class="af-num">{{ bm.field_value(r.field, r.old, cur) }}</td>
+          <td class="af-num">{{ bm.field_value(r.field, r.new, cur) }}</td>
+          <td class="text-sm">
+            {% if r.reason %}<span>{{ r.reason }}</span>{% elif r.outcome == 'success' %}<span class="text-gray-500">Đã áp dụng</span>{% endif %}
+            {% if r.tiktok_message and r.tiktok_message != r.reason %}<span class="af-sub">TikTok: {{ r.tiktok_message }}</span>{% endif %}
+            {% if r.tiktok_code or r.request_id %}<span class="af-sub" title="Gửi mã này cho hỗ trợ TikTok nếu cần">{% if r.tiktok_code %}Mã {{ r.tiktok_code }}{% endif %}{% if r.request_id %} · Mã yêu cầu <code>{{ r.request_id }}</code>{% endif %}</span>{% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</form>
+{% endif %}
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/af-bulk.js') }}" defer></script>{% endblock %}

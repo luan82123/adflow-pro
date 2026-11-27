@@ -1,0 +1,54 @@
+{#- M1/M2 · Bảng xem trước cũ → mới có cột Budget Guard. Tên file theo brief M1 (`_confirm_plan.html`).
+    Include: {% with plan=plan %}{% include "_confirm_plan.html" %}{% endwith %}
+    plan.rows[i]: advertiser_id, advertiser_name, currency, level, object_id, object_name, field ('budget'|'operation_status'),
+                  old, new, verdict {status ok|warn|block, reasons [str vi]}, note (str, optional)
+    Chỉ hiển thị; không có ô nhập ngoài bộ lọc dòng. -#}
+{% import "_bulk_macros.html" as bm %}
+<input type="hidden" name="csrf" value="{{ csrf if csrf is defined else '' }}">
+{% set prow = plan.rows if plan and plan.rows else [] %}
+<div class="flex flex-wrap items-center gap-2 mb-2" role="group" aria-label="Lọc dòng xem trước">
+  <span class="text-sm text-gray-600 mr-1">Hiện:</span>
+  <button type="button" class="af-btn af-btn-secondary af-btn-sm" data-plan-filter="all" aria-pressed="true">Tất cả ({{ prow|length }})</button>
+  <button type="button" class="af-btn af-btn-secondary af-btn-sm" data-plan-filter="warn" aria-pressed="false">Cần xác nhận ({{ prow|selectattr('verdict.status', 'equalto', 'warn')|list|length }})</button>
+  <button type="button" class="af-btn af-btn-secondary af-btn-sm" data-plan-filter="block" aria-pressed="false">Bị chặn ({{ prow|selectattr('verdict.status', 'equalto', 'block')|list|length }})</button>
+</div>
+<div class="af-table-wrap" id="plan-table">
+  <table class="af-table af-table-compact">
+    <caption class="af-sr-only">Xem trước thay đổi: giá trị cũ, giá trị mới và kết quả kiểm tra Budget Guard</caption>
+    <thead><tr>
+      <th scope="col">Đối tượng</th>
+      <th scope="col">Tài khoản QC</th>
+      <th scope="col">Thay đổi</th>
+      <th scope="col" class="af-num">Hiện tại</th>
+      <th scope="col" aria-hidden="true"></th>
+      <th scope="col" class="af-num">Sau khi áp dụng</th>
+      <th scope="col" class="af-num">Chênh lệch</th>
+      <th scope="col">Budget Guard</th>
+    </tr></thead>
+    <tbody>
+    {% for r in prow %}
+      {% set st = (r.verdict or {}).get('status') or 'ok' %}
+      {% set cur = r.currency or 'VND' %}
+      <tr data-plan-row data-guard="{{ st }}" data-new="{{ r.new if r.new is not none else '' }}" class="{{ 'is-guard-block' if st == 'block' else ('is-warn' if st == 'warn' else '') }}">
+        <td><span class="font-medium">{{ r.object_name or r.object_id }}</span><span class="af-sub">{{ 'Nhóm quảng cáo' if r.level == 'adgroup' else 'Chiến dịch' }} · ID {{ r.object_id }}</span></td>
+        <td><span class="text-sm">{{ r.advertiser_name or r.advertiser_id }}</span><span class="af-sub">{{ cur }}</span></td>
+        <td>{{ bm.field_label(r.field) }}</td>
+        <td class="af-num">{{ bm.field_value(r.field, r.old, cur) }}</td>
+        <td class="af-arrow" aria-hidden="true">→</td>
+        <td class="af-num"><strong>{{ bm.field_value(r.field, r.new, cur) }}</strong>{% if r.field == 'budget' and r.new %}<span class="af-sub">{{ bm.words(r.new) }}</span>{% endif %}</td>
+        <td class="af-num">
+          {%- if r.field == 'budget' and r.old and r.new -%}
+            {%- set d = (r.new|float) - (r.old|float) -%}
+            {%- set pct = (d / (r.old|float) * 100) -%}
+            <span class="{{ 'af-delta-up' if d > 0 else 'af-delta-down' }}">{{ '+' if d > 0 else '−' if d < 0 else '' }}{{ bm.money(d|abs, cur, False) }}</span>
+            <span class="af-sub">{{ '+' if pct > 0 else '' }}{{ '%.0f'|format(pct) }}% {% if (r.new|float) >= 5 * (r.old|float) %}· gấp {{ '%.0f'|format((r.new|float) / (r.old|float)) }} lần{% endif %}</span>
+          {%- elif r.field == 'operation_status' and r.old == 'DISABLE' and r.new == 'ENABLE' -%}
+            <span class="af-sub">Bật lại đối tượng đang tắt</span>
+          {%- else -%}—{%- endif -%}
+        </td>
+        <td>{{ bm.guard(r.verdict) }}{% if r.note %}<p class="af-sub mt-0.5">{{ r.note }}</p>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>

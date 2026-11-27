@@ -1,0 +1,162 @@
+{%- import "_macros.html" as ui with context -%}
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}AdFlow{% endblock %} · AdFlow</title>
+  <script src="{{ url_for('static', filename='js/tailwind.js') }}"></script>
+  <script>
+    tailwind.config = { theme: { extend: {
+      colors: { tiktok: { DEFAULT: '#E11D48', dark: '#BE123C', brand: '#FE2C55' }, ink: '#161823', canvas: '#F3F4F6' },
+      fontFamily: { sans: ['Inter', 'system-ui', '-apple-system', 'Segoe UI', 'sans-serif'] }
+    } } };
+  </script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/design-tokens.css') }}">
+  {% block head %}{% endblock %}
+</head>
+<body class="af-body min-h-screen {% block body_class %}{% endblock %}">
+<a class="af-sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 af-btn af-btn-secondary" href="#main">Bỏ qua tới nội dung</a>
+{%- set ep = request.endpoint if request else '' -%}
+<header class="af-topbar">
+  <a class="af-brand no-underline text-ink" href="{{ url_for('index') }}">Ad<span>Flow</span></a>
+  <span class="hidden sm:inline text-xs text-gray-400 border-l border-gray-200 pl-3">Quảng cáo TikTok hàng loạt</span>
+  {% if app_version is defined and app_version %}<span class="hidden md:inline text-xs text-gray-400" id="app-version">{{ app_version }}</span>{% endif %}
+  <div class="ml-auto flex items-center gap-3">
+    {% if ui.has_ep('help_page') %}<a class="af-btn af-btn-ghost af-btn-sm" href="{{ url_for('help_page') }}" title="Hướng dẫn sử dụng tiếng Việt" data-nav-key="help-top"><svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17h.01"/></svg><span class="hidden sm:inline">Trợ giúp</span><span class="af-sr-only sm:hidden">Trợ giúp</span></a>{% endif %}
+    {% if app_mode is defined and app_mode %}
+      {# TODO(backend): optional `app_mode` ('MOCK'|'SANDBOX'|'LIVE') for the env badge #}
+      <span class="af-badge {{ 'af-badge-ok' if mode == 'live' else ('af-badge-info' if mode == 'sandbox' else 'af-badge-warn') }}">{{ app_mode }}</span>
+    {% endif %}
+    {% if logged_in is defined and logged_in and current_user and request.endpoint != 'login' and ui.has_ep('logout') %}
+    <form method="post" action="{{ url_for('logout') }}" onsubmit="return confirm('Đăng xuất khỏi AdFlow trên mọi thiết bị? Kết nối TikTok không bị xoá.')">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="af-btn af-btn-ghost af-btn-sm" title="Đăng xuất khỏi mọi phiên trên mọi thiết bị">Đăng xuất</button>
+    </form>
+    {% endif %}
+    {% if current_user and current_user.role == 'admin' and request.endpoint != 'login' %}
+    <form method="post" action="{{ url_for('quit_app') }}" onsubmit="return confirm('Ngắt kết nối TikTok và xoá token trên máy này? Quảng cáo đang chạy trên TikTok không bị dừng.')">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="af-btn af-btn-secondary af-btn-sm" title="Ngắt kết nối TikTok và xoá token trên máy này">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" d="M12 3v9M6.3 6.3a8 8 0 1 0 11.4 0"/></svg>
+        Ngắt kết nối TikTok</button>
+    </form>
+    {% endif %}
+  </div>
+</header>
+
+<div class="af-shell">
+  <nav class="af-sidenav hidden md:block" aria-label="Điều hướng chính">
+    {#- Optional context `locked_features`: iterable of nav keys locked by the license plan
+        (accounts | templates | jobs | assets | settings; endpoint names index/templates_list/jobs_list/assets_users also accepted).
+        Locked item: muted + 🔒 badge, tooltip "Cần nâng cấp gói", links to license_page when that route exists. -#}
+    {% set nav_locked = locked_features if locked_features is defined and locked_features else [] %}
+    {% set nav_lic = ui.has_ep('license_page') %}
+    <div class="af-nav-section">Quảng cáo</div>
+    {% set L_accounts = 'accounts' in nav_locked or 'index' in nav_locked %}
+    <a title="{{ 'Cần nâng cấp gói' if L_accounts else 'Tài khoản QC' }}" class="{% if ep in ['index','bulk_prepare','bulk_start'] %}is-active{% endif %}{% if L_accounts %} is-locked{% endif %}" href="{{ url_for('license_page') if L_accounts and nav_lic else url_for('index') }}" data-nav-key="accounts"{% if L_accounts %} aria-label="Tài khoản QC (Cần nâng cấp gói)"{% endif %}>
+      <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 14h4"/></svg><span class="af-nav-label">Tài khoản QC</span>{% if L_accounts %}<span class="af-nav-lock" title="Cần nâng cấp gói" aria-hidden="true">🔒</span>{% endif %}</a>
+    {#- M2: Quản lý chiến dịch (bật/tắt, ngân sách hàng loạt). Chỉ hiện khi backend có endpoint `campaigns_manage`.
+        Khoá gói: nav key `campaigns` (đề xuất NAV_FEATURES["campaigns"] = "bulk_edit"). -#}
+    {% if ui.has_ep('campaigns_manage') %}
+    {% set L_campaigns = 'campaigns' in nav_locked or 'bulk_edit' in nav_locked %}
+    <a title="{{ 'Cần nâng cấp gói' if L_campaigns else 'Chiến dịch' }}" class="{% if ep in ['campaigns_manage','bulk_edit_preview','bulk_edit_execute','bulk_edit_result','bulk_edit_retry'] %}is-active{% endif %}{% if L_campaigns %} is-locked{% endif %}" href="{{ url_for('license_page') if L_campaigns and nav_lic else url_for('campaigns_manage') }}" data-nav-key="campaigns"{% if L_campaigns %} aria-label="Chiến dịch (Cần nâng cấp gói)"{% endif %}>
+      <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="19" cy="18" r="2"/></svg><span class="af-nav-label">Chiến dịch</span>{% if L_campaigns %}<span class="af-nav-lock" title="Cần nâng cấp gói" aria-hidden="true">🔒</span>{% endif %}</a>
+    {% endif %}
+    {% set L_templates = 'templates' in nav_locked or 'templates_list' in nav_locked %}
+    <a title="{{ 'Cần nâng cấp gói' if L_templates else 'Mẫu chiến dịch' }}" class="{% if ep in ['templates_list','template_edit'] %}is-active{% endif %}{% if L_templates %} is-locked{% endif %}" href="{{ url_for('license_page') if L_templates and nav_lic else url_for('templates_list') }}" data-nav-key="templates"{% if L_templates %} aria-label="Mẫu chiến dịch (Cần nâng cấp gói)"{% endif %}>
+      <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M4 5h16M4 12h10M4 19h7"/><path d="M17 15v6M14 18h6"/></svg><span class="af-nav-label">Mẫu chiến dịch</span>{% if L_templates %}<span class="af-nav-lock" title="Cần nâng cấp gói" aria-hidden="true">🔒</span>{% endif %}</a>
+    {% set L_jobs = 'jobs' in nav_locked or 'jobs_list' in nav_locked %}
+    <a title="{{ 'Cần nâng cấp gói' if L_jobs else 'Lịch sử chạy' }}" class="{% if ep in ['jobs_list','job_view'] %}is-active{% endif %}{% if L_jobs %} is-locked{% endif %}" href="{{ url_for('license_page') if L_jobs and nav_lic else url_for('jobs_list') }}" data-nav-key="jobs"{% if L_jobs %} aria-label="Lịch sử chạy (Cần nâng cấp gói)"{% endif %}>
+      <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span class="af-nav-label">Lịch sử chạy</span>{% if L_jobs %}<span class="af-nav-lock" title="Cần nâng cấp gói" aria-hidden="true">🔒</span>{% endif %}</a>
+
+    {% set L_media = 'wizard' in nav_locked %}
+    <a title="{{ 'Cần nâng cấp gói' if L_media else 'Thư viện' }}" class="{% if ep == 'media_library' %}is-active{% endif %}{% if L_media %} is-locked{% endif %}" href="{{ url_for('license_page') if L_media and nav_lic else url_for('media_library') }}" data-nav-key="media"{% if L_media %} aria-label="Thư viện (Cần nâng cấp gói)"{% endif %}>
+      <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3z"/></svg><span class="af-nav-label">Thư viện</span>{% if L_media %}<span class="af-nav-lock" title="Cần nâng cấp gói" aria-hidden="true">🔒</span>{% endif %}</a>
+    <div class="af-nav-section">Quản lý</div>
+    {% if ui.has_ep('assets_users') %}
+    {% set L_assets = 'assets' in nav_locked or 'assets_users' in nav_locked %}
+    <a title="{{ 'Cần nâng cấp gói' if L_assets else 'Tài sản BC' }}" class="{% if ep in ['assets_users','assets_pixels'] %}is-active{% endif %}{% if L_assets %} is-locked{% endif %}" href="{{ url_for('license_page') if L_assets and nav_lic else url_for('assets_users') }}" data-nav-key="assets"{% if L_assets %} aria-label="Tài sản BC (Cần nâng cấp gói)"{% endif %}>
+      <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0M16 4a3 3 0 0 1 0 6M21 20a5 5 0 0 0-4-5"/></svg><span class="af-nav-label">Tài sản BC</span>{% if L_assets %}<span class="af-nav-lock" title="Cần nâng cấp gói" aria-hidden="true">🔒</span>{% endif %}</a>
+    {% else %}
+    <span class="is-disabled" title="Tính năng đang phát triển">Tài sản BC <span class="af-soon">Sắp có</span></span>
+    {% endif %}
+    {% if ui.has_ep('ai_page') %}
+    {% set L_monitor = 'monitor' in nav_locked %}
+    <a title="{{ 'Cần nâng cấp gói' if L_monitor else 'Giám sát' }}" class="{% if ep == 'ai_page' %}is-active{% endif %}{% if L_monitor %} is-locked{% endif %}" href="{{ url_for('license_page') if L_monitor and nav_lic else url_for('ai_page') }}" data-nav-key="monitor"{% if L_monitor %} aria-label="Giám sát (Cần nâng cấp gói)"{% endif %}>
+      <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M4 19V5M4 19h16M8 16l3-4 3 2 4-6"/></svg><span class="af-nav-label">Giám sát</span>{% if L_monitor %}<span class="af-nav-lock" title="Cần nâng cấp gói" aria-hidden="true">🔒</span>{% endif %}</a>
+    {% endif %}
+    {% if ui.has_ep('license_page') %}
+    <a title="Gói & bản quyền" class="{% if ep == 'license_page' %}is-active{% endif %}" href="{{ url_for('license_page') }}">
+      <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3"/></svg><span class="af-nav-label">Gói &amp; bản quyền</span></a>
+    {% else %}
+    <span class="is-disabled" title="Tính năng đang phát triển">Gói &amp; bản quyền <span class="af-soon">Sắp có</span></span>
+    {% endif %}
+    {% set L_settings = 'settings' in nav_locked or 'settings' in nav_locked %}
+    {% if current_user and current_user.role == 'admin' %}
+    <a title="Nhật ký thao tác" class="{% if ep == 'changes_page' %}is-active{% endif %}" href="{{ url_for('changes_page') }}" data-nav-key="changes">
+      <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span class="af-nav-label">Nhật ký thao tác</span></a>
+    {% endif %}
+    <a title="{{ 'Cần nâng cấp gói' if L_settings else 'Cài đặt' }}" class="{% if ep == 'settings' %}is-active{% endif %}{% if L_settings %} is-locked{% endif %}" href="{{ url_for('license_page') if L_settings and nav_lic else url_for('settings') }}" data-nav-key="settings"{% if L_settings %} aria-label="Cài đặt (Cần nâng cấp gói)"{% endif %}>
+      <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 14H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 3.1V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 21 10h.1a2 2 0 1 1 0 4H21a1.7 1.7 0 0 0-1.6 1z"/></svg><span class="af-nav-label">Cài đặt</span>{% if L_settings %}<span class="af-nav-lock" title="Cần nâng cấp gói" aria-hidden="true">🔒</span>{% endif %}</a>
+    {#- Onboarding: mục Hỗ trợ. Chỉ hiện khi backend có endpoint tương ứng (help_page / about_page / onboarding). -#}
+    {% if ui.has_ep('help_page') or ui.has_ep('about_page') %}
+    <div class="af-nav-section">Hỗ trợ</div>
+    {% if ui.has_ep('help_page') %}
+    <a title="Trợ giúp" class="{% if ep == 'help_page' %}is-active{% endif %}" href="{{ url_for('help_page') }}" data-nav-key="help">
+      <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17h.01"/></svg><span class="af-nav-label">Trợ giúp</span></a>
+    {% endif %}
+    {% if ui.has_ep('about_page') %}
+    <a title="Giới thiệu" class="{% if ep == 'about_page' %}is-active{% endif %}" href="{{ url_for('about_page') }}" data-nav-key="about">
+      <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg><span class="af-nav-label">Giới thiệu</span></a>
+    {% endif %}
+    {% endif %}
+  </nav>
+
+  {# Mobile nav (sidenav hidden < md) #}
+  <main class="af-main" id="main" tabindex="-1">
+    <div class="md:hidden flex gap-1 overflow-x-auto whitespace-nowrap bg-white border-b border-gray-200 px-3 py-2 text-sm">
+      <a class="px-2 py-1 rounded {{ 'bg-tiktok/10 text-tiktok-dark' if ep in ['index','bulk_prepare','bulk_start'] else 'text-gray-600' }}" href="{{ url_for('license_page') if L_accounts and nav_lic else url_for('index') }}">Tài khoản QC{% if L_accounts %} 🔒{% endif %}</a>
+      {% if ui.has_ep('campaigns_manage') %}<a class="px-2 py-1 rounded {{ 'bg-tiktok/10 text-tiktok-dark' if ep in ['campaigns_manage','bulk_edit_preview','bulk_edit_execute','bulk_edit_result','bulk_edit_retry'] else 'text-gray-600' }}" href="{{ url_for('license_page') if L_campaigns and nav_lic else url_for('campaigns_manage') }}">Chiến dịch{% if L_campaigns %} 🔒{% endif %}</a>{% endif %}
+      <a class="px-2 py-1 rounded {{ 'bg-tiktok/10 text-tiktok-dark' if ep in ['templates_list','template_edit'] else 'text-gray-600' }}" href="{{ url_for('license_page') if L_templates and nav_lic else url_for('templates_list') }}">Mẫu{% if L_templates %} 🔒{% endif %}</a>
+      <a class="px-2 py-1 rounded {{ 'bg-tiktok/10 text-tiktok-dark' if ep in ['jobs_list','job_view'] else 'text-gray-600' }}" href="{{ url_for('license_page') if L_jobs and nav_lic else url_for('jobs_list') }}">Lịch sử{% if L_jobs %} 🔒{% endif %}</a>
+      <a class="px-2 py-1 rounded {{ 'bg-tiktok/10 text-tiktok-dark' if ep == 'media_library' else 'text-gray-600' }}" href="{{ url_for('license_page') if L_media and nav_lic else url_for('media_library') }}">Thư viện{% if L_media %} 🔒{% endif %}</a>
+      {% if ui.has_ep('ai_page') %}<a class="px-2 py-1 rounded {{ 'bg-tiktok/10 text-tiktok-dark' if ep == 'ai_page' else 'text-gray-600' }}" href="{{ url_for('license_page') if L_monitor and nav_lic else url_for('ai_page') }}">Giám sát{% if L_monitor %} 🔒{% endif %}</a>{% endif %}
+      {% if current_user and current_user.role == 'admin' %}<a class="px-2 py-1 rounded {{ 'bg-tiktok/10 text-tiktok-dark' if ep == 'changes_page' else 'text-gray-600' }}" href="{{ url_for('changes_page') }}">Nhật ký</a>{% endif %}
+      <a class="px-2 py-1 rounded {{ 'bg-tiktok/10 text-tiktok-dark' if ep == 'settings' else 'text-gray-600' }}" href="{{ url_for('license_page') if L_settings and nav_lic else url_for('settings') }}">Cài đặt{% if L_settings %} 🔒{% endif %}</a>
+      {% if ui.has_ep('help_page') %}<a class="px-2 py-1 rounded {{ 'bg-tiktok/10 text-tiktok-dark' if ep == 'help_page' else 'text-gray-600' }}" href="{{ url_for('help_page') }}">Trợ giúp</a>{% endif %}
+      {% if ui.has_ep('about_page') %}<a class="px-2 py-1 rounded {{ 'bg-tiktok/10 text-tiktok-dark' if ep == 'about_page' else 'text-gray-600' }}" href="{{ url_for('about_page') }}">Giới thiệu</a>{% endif %}
+    </div>
+    {#- Onboarding: nhắc hoàn tất thiết lập. Context optional `onboarding_pending` = số bước còn lại (int) hoặc True. -#}
+    {% if onboarding_pending is defined and onboarding_pending and ui.has_ep('onboarding') and ep not in ['onboarding','broker_finish','onboarding_skip'] %}
+    <div class="px-6 pt-4" id="onb-banner">
+      <div class="af-callout af-callout-info flex flex-wrap items-center gap-2" role="status">
+        <span>{% if onboarding_pending is number and onboarding_pending > 0 %}Còn {{ onboarding_pending }} bước để bắt đầu dùng AdFlow.{% else %}Bạn chưa hoàn tất thiết lập lần đầu.{% endif %}</span>
+        <a class="af-btn af-btn-primary af-btn-sm ml-auto" href="{{ url_for('onboarding') }}">Hoàn tất thiết lập</a>
+      </div>
+    </div>
+    {% endif %}
+    {% with msgs = get_flashed_messages(with_categories=true) %}
+      {% if msgs %}
+      <div class="px-6 pt-4" id="flash-area">
+        {% for cat, m in msgs %}
+          {% set c = cat if cat in ['success','danger','warning','info'] else ('danger' if cat == 'error' else 'info') %}
+          <div class="af-alert af-alert-{{ c }}" role="alert">
+            <span>{{ m }}</span>
+            <button type="button" class="af-alert-close" aria-label="Đóng" onclick="this.parentElement.remove()">&times;</button>
+          </div>
+        {% endfor %}
+      </div>
+      {% endif %}
+    {% endwith %}
+    <div class="{% block main_class %}p-6 max-w-[1600px]{% endblock %}">
+      {% if sandbox_retired_notice %}
+    <div class="max-w-6xl mx-auto px-4 pt-3"><div class="rounded border border-amber-300 bg-amber-50 text-amber-900 text-sm px-3 py-2">TikTok không còn hỗ trợ Sandbox. AdFlow đã chuyển về chế độ an toàn và không gửi request.</div></div>
+    {% endif %}
+    {% block content %}{% endblock %}
+    </div>
+  </main>
+</div>
+{% block scripts %}{% endblock %}
+</body>
+</html>

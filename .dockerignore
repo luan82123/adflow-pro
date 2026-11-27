@@ -1,0 +1,12 @@
+.git
+.venv
+venv
+tests
+seller
+render_check.py
+keys/demo-ai.adflow
+keys/demo-basic.adflow
+data
+__pycache__
+*.pyc
+.pytest_cache

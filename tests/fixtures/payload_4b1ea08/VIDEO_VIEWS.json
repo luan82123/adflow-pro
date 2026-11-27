@@ -1,0 +1,97 @@
+{
+  "ad": {
+    "ad_format": "SINGLE_VIDEO",
+    "ad_name": "QC",
+    "ad_text_list": [
+      {
+        "ad_text": "Noi dung"
+      }
+    ],
+    "advertiser_id": "7200000000000002001",
+    "call_to_action_list": [
+      {
+        "call_to_action": "LEARN_MORE"
+      }
+    ],
+    "creative_list": [
+      {
+        "creative_info": {
+          "ad_format": "SINGLE_VIDEO",
+          "identity_id": "",
+          "identity_type": "TT_USER",
+          "image_info": [],
+          "video_info": {}
+        }
+      }
+    ],
+    "creatives": [
+      {
+        "ad_format": "SINGLE_VIDEO",
+        "ad_name": "QC",
+        "ad_text": "Noi dung",
+        "call_to_action": "LEARN_MORE",
+        "display_name": "AdFlow",
+        "identity_type": "TT_USER",
+        "landing_page_url": "https://example.com?utm_source=tiktok&utm_medium=paid",
+        "operation_status": "DISABLE"
+      }
+    ],
+    "landing_page_url_list": [
+      {
+        "landing_page_url": "https://example.com?utm_source=tiktok&utm_medium=paid"
+      }
+    ],
+    "operation_status": "DISABLE"
+  },
+  "adgroup": {
+    "adgroup_name": "Nhom",
+    "advertiser_id": "7200000000000002001",
+    "age_groups": [
+      "AGE_18_24",
+      "AGE_25_34"
+    ],
+    "bid_type": "BID_TYPE_NO_BID",
+    "billing_event": "CPV",
+    "gender": "GENDER_UNLIMITED",
+    "languages": [
+      "vi"
+    ],
+    "location_ids": [
+      "704000000000000001"
+    ],
+    "operation_status": "DISABLE",
+    "optimization_goal": "ENGAGED_VIEW",
+    "pacing": "PACING_MODE_SMOOTH",
+    "pixel_id": "7300000000000003001",
+    "placement_type": "PLACEMENT_TYPE_NORMAL",
+    "placements": [
+      "PLACEMENT_TIKTOK"
+    ],
+    "promotion_type": "WEBSITE",
+    "schedule_end_time": "2026-12-01 23:59:00",
+    "schedule_type": "SCHEDULE_FROM_NOW",
+    "targeting_optimization_mode": "MANUAL",
+    "targeting_spec": {
+      "age_groups": [
+        "AGE_18_24",
+        "AGE_25_34"
+      ],
+      "gender": "GENDER_UNLIMITED",
+      "languages": [
+        "vi"
+      ],
+      "location_ids": [
+        "704000000000000001"
+      ]
+    }
+  },
+  "campaign": {
+    "advertiser_id": "7200000000000002001",
+    "budget": 500000.0,
+    "budget_mode": "BUDGET_MODE_DAY",
+    "budget_optimize_on": true,
+    "campaign_name": "Camp",
+    "objective_type": "VIDEO_VIEWS",
+    "operation_status": "DISABLE"
+  }
+}

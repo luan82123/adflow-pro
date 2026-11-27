@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="max-w-3xl mx-auto px-4 py-6 space-y-4">
+  <div class="af-card">
+    <div class="af-card-title">Danh tính quảng cáo</div>
+    <p class="af-hint !mt-0">Tài khoản mới chưa có identity. Tạo một danh tính tuỳ chỉnh (tên + ảnh đại diện) rồi chọn nó trong wizard.</p>
+    <form method="post" enctype="multipart/form-data" class="grid gap-3 mt-4">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="action" value="create">
+      <label class="af-label" for="identity-advertiser">Tài khoản quảng cáo</label>
+      <select class="af-select" id="identity-advertiser" name="advertiser_id" required>
+        {% for row in accounts %}
+        <option value="{{ row.advertiser_id }}">{{ row.name or row.advertiser_id }} · {{ row.advertiser_id }}</option>
+        {% endfor %}
+      </select>
+      <label class="af-label" for="identity-name">Tên hiển thị</label>
+      <input class="af-input" id="identity-name" name="display_name" required maxlength="40" placeholder="Shop Demo">
+      <label class="af-label" for="identity-avatar">Ảnh đại diện (jpg hoặc png)</label>
+      <input class="af-input !py-1.5" id="identity-avatar" name="avatar" type="file" accept=".jpg,.jpeg,.png" required>
+      <button class="af-btn af-btn-primary w-fit" type="submit">Tạo danh tính</button>
+    </form>
+  </div>
+  <div class="af-card">
+    <div class="af-card-title">Đã có trên máy này</div>
+    <div class="af-table-wrap">
+      <table class="af-table">
+        <thead><tr><th>Tên</th><th>Loại</th><th>Tài khoản</th><th>ID</th></tr></thead>
+        <tbody>
+        {% for row in identities %}
+        <tr>
+          <td>{{ row.display_name or "—" }}</td>
+          <td>{{ row.identity_type or "CUSTOMIZED_USER" }}</td>
+          <td><code>{{ row.advertiser_id }}</code></td>
+          <td><code>{{ row.identity_id }}</code></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="4">Chưa có danh tính.</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{#
+  NEW PAGE — no backend yet. Expected context (all optional, TODO(backend)):
+    bcs          : list[dict]  same shape as storage.list_business_centers()  (bc_id, name, …)
+    advertisers  : list[dict]  same shape as storage.list_advertisers()       (advertiser_id, name, bc_id_list, bc_names, role, status)
+    invites      : list[dict]  recent invite log: created_at, email, role, accounts (str), status ('sent'|'pending'|'failed'), error
+    roles        : list[(value,label)]  default ADMIN / OPERATOR / ANALYST
+    plan_locked  : bool  True -> feature locked by license (shows upgrade overlay)
+  Routes needed:
+    GET  /assets/users          endpoint 'assets_users'
+    POST /assets/users/invite   endpoint 'assets_users_invite'  form: bc_id, email, role, ids[] (advertiser_id), action=dry_run|run
+#}
+{% set bcs = bcs if bcs is defined else [] %}
+{% set advertisers = advertisers if advertisers is defined else [] %}
+{% set invites = invites if invites is defined else [] %}
+{% set roles = roles if roles is defined else [('ADMIN','Quản trị (ADMIN)'), ('OPERATOR','Vận hành (OPERATOR)'), ('ANALYST','Xem báo cáo (ANALYST)')] %}
+{% set can_post = ui.has_ep('assets_users_invite') %}
+{% block title %}Tài sản BC · Người dùng{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-end gap-3 mb-5">
+  <div>
+    <h1 class="text-xl font-semibold tracking-tight">Tài sản BC — Người dùng</h1>
+    <p class="text-sm text-gray-500 mt-0.5">Thêm / mời thành viên Business Center vào nhiều TKQC cùng lúc.</p>
+  </div>
+  <div class="ml-auto">{% include "_assets_tabs.html" %}</div>
+</div>
+{% if sandbox_notice %}<div class="af-alert af-alert-warning mb-4">Business Center và mời thành viên {{ sandbox_notice }}.</div>{% endif %}
+{% if not can_post %}<div class="af-alert af-alert-warning mb-4">Tính năng đang phát triển — chưa có endpoint <code>assets_users_invite</code>, các nút gửi bị tắt.</div>{% endif %}
+
+<div class="grid xl:grid-cols-5 gap-4 mb-6 {% if plan_locked is defined and plan_locked %}af-locked-overlay{% endif %}">
+<form class="xl:col-span-3 af-card" method="post" action="{{ url_for('assets_users_invite') if can_post else '#' }}" id="invite-form">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="af-card-title">Mời / thêm user vào TKQC</div>
+  <div class="grid sm:grid-cols-3 gap-4 mb-4">
+    <div><label class="af-label">Business Center</label>
+      <select class="af-select" name="bc_id" id="bc-filter">
+        {% for b in bcs %}<option value="{{ b.bc_id }}">{{ b.name or b.bc_id }}</option>{% else %}<option value="">— Chưa có BC —</option>{% endfor %}
+      </select></div>
+    <div><label class="af-label">Email thành viên BC</label><input class="af-input" type="email" name="email" placeholder="ops@agency.vn" required></div>
+    <div><label class="af-label">Vai trò trên TKQC</label>
+      <select class="af-select" name="role">{% for v, l in roles %}<option value="{{ v }}" {% if v == 'OPERATOR' %}selected{% endif %}>{{ l }}</option>{% endfor %}</select></div>
+  </div>
+  <div class="flex items-center justify-between mb-1.5"><label class="af-label !mb-0">Chọn TKQC đích</label><span class="text-xs text-gray-500">Đã chọn <b id="u-sel">0</b></span></div>
+  <div class="af-table-wrap mb-4" style="max-height:280px">
+    <table class="af-table af-table-compact">
+      <thead><tr><th class="w-8"><label class="af-hit"><input type="checkbox" class="af-check" id="u-all" aria-label="Chọn tất cả tài khoản"></label></th><th>Tên TKQC</th><th>ID</th><th>BC</th><th>Vai trò hiện tại</th></tr></thead>
+      <tbody>
+      {% for a in advertisers %}
+        <tr data-bc="{{ (a.bc_id_list or [])|join(' ') }}">
+          <td><label class="af-hit"><input type="checkbox" class="af-check u-chk" name="ids" value="{{ a.advertiser_id }}" aria-label="Chọn {{ a.name or a.advertiser_id }}"></label></td>
+          <td class="font-medium">{{ a.name or '—' }}</td><td><code>{{ a.advertiser_id }}</code></td>
+          <td class="text-xs">{{ a.bc_names or '' }}</td><td class="text-xs">{{ a.role or '' }}</td></tr>
+      {% else %}
+        <tr><td colspan="5" class="!text-center text-gray-500 !py-6">Chưa có TKQC. Kết nối Business Center ở trang Tài khoản QC.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="flex gap-2 justify-end">
+    <button class="af-btn af-btn-secondary" name="action" value="dry_run" {% if not can_post %}disabled{% endif %}>Kiểm tra trước</button>
+    <button class="af-btn af-btn-primary" name="action" value="run" {% if not can_post %}disabled{% endif %} onclick="return confirm('Gửi lời mời cho các TKQC đã chọn?')">Gửi lời mời</button>
+  </div>
+</form>
+<div class="xl:col-span-2 af-card bg-gradient-to-br from-white to-rose-50/40">
+  <div class="af-card-title">Lưu ý</div>
+  <ul class="text-sm text-gray-600 space-y-2 list-disc ml-4">
+    <li>Người được mời phải là <b>thành viên của Business Center</b> trước (TikTok BC → Thành viên).</li>
+    <li>ADMIN: toàn quyền · OPERATOR: tạo/sửa QC · ANALYST: chỉ xem báo cáo.</li>
+    <li>“Kiểm tra trước” chỉ xác thực quyền BC, không thay đổi gì.</li>
+  </ul>
+</div>
+</div>
+
+<h2 class="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Lịch sử gần đây</h2>
+<div class="af-table-wrap">
+<table class="af-table">
+  <thead><tr><th>Thời gian</th><th>Email</th><th>Vai trò</th><th>TKQC</th><th>Trạng thái</th></tr></thead>
+  <tbody>
+  {% for i in invites %}
+    <tr><td class="text-xs text-gray-500">{{ i.created_at }}</td><td>{{ i.email }}</td><td>{{ i.role }}</td><td>{{ i.accounts }}</td>
+      <td>{% if i.status == 'sent' %}<span class="af-badge af-badge-ok">Đã thêm</span>{% elif i.status == 'pending' %}<span class="af-badge af-badge-warn">Chờ chấp nhận</span>{% else %}<span class="af-badge af-badge-err" title="{{ i.error or '' }}">Lỗi{% if i.error %}: {{ i.error[:40] }}{% endif %}</span>{% endif %}</td></tr>
+  {% else %}
+    <tr><td colspan="5" class="!text-center text-gray-500 !py-6">Chưa có lời mời nào.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function(){
+  const chks = Array.from(document.querySelectorAll('.u-chk')), all = document.getElementById('u-all'), bc = document.getElementById('bc-filter');
+  const upd = () => document.getElementById('u-sel').textContent = chks.filter(c => c.checked).length;
+  const filt = () => chks.forEach(c => { const tr = c.closest('tr'); const ok = !bc.value || tr.dataset.bc.split(' ').includes(bc.value); tr.style.display = ok ? '' : 'none'; if (!ok) c.checked = false; });
+  chks.forEach(c => c.addEventListener('change', upd));
+  all && all.addEventListener('change', () => { chks.forEach(c => { if (c.closest('tr').style.display !== 'none') c.checked = all.checked; }); upd(); });
+  bc && bc.addEventListener('change', () => { filt(); upd(); });
+  document.getElementById('invite-form').addEventListener('submit', e => { if (!chks.some(c => c.checked)) { e.preventDefault(); alert('Hãy chọn ít nhất 1 TKQC.'); } });
+  filt(); upd();
+})();
+</script>
+{% endblock %}

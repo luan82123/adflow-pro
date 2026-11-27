@@ -1,0 +1,18 @@
+{
+  "ad": {},
+  "adgroup": {},
+  "campaign": {
+    "advertiser_id": "7200000000000002001",
+    "budget": 500000.0,
+    "campaign_name": "Camp",
+    "deep_bid_type": "VO_MIN_ROAS",
+    "optimization_goal": "VALUE",
+    "product_specific_type": "ALL",
+    "product_video_specific_type": "AUTO_SELECTION",
+    "roas_bid": 2.5,
+    "schedule_type": "SCHEDULE_FROM_NOW",
+    "shopping_ads_type": "PRODUCT",
+    "store_authorized_bc_id": "",
+    "store_id": "store-demo"
+  }
+}

@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% import "_onboarding_macros.html" as onb with context %}
+{#- Onboarding pack: nếu backend truyền `error_code` (mã broker, xem DEV_TODO §3) thì hiện khối lỗi thân thiện + mã tham chiếu `request_id`; không có thì giữ nguyên bản cũ. -#}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<div class="max-w-2xl mx-auto mt-6">
+{% if error_code is defined and error_code %}
+<div class="af-card af-onb-card mb-4">{{ onb.connect_error({'error_code': error_code, 'request_id': request_id if request_id is defined else '', 'retry_after': retry_after if retry_after is defined else 300}) }}</div>
+{% else %}
+<div class="af-card border-red-200">
+  <div class="flex items-start gap-3">
+    <div class="w-10 h-10 shrink-0 rounded-full bg-red-50 text-red-600 flex items-center justify-center">
+      <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/></svg>
+    </div>
+    <div class="min-w-0">
+      <h1 class="text-lg font-semibold text-red-600">{{ title }}</h1>
+      <p class="text-[15px] mt-1">{{ message }}</p>
+      {% if redirect_uri %}<p class="text-sm text-gray-600 mt-3">Redirect URL đăng ký với TikTok: <code>{{ redirect_uri }}</code>. Cổng chấp nhận localhost, không chấp nhận 127.0.0.1.</p>{% endif %}
+    </div>
+  </div>
+  <div class="flex gap-2 mt-5 mb-3">
+    <a class="af-btn af-btn-primary" href="{{ url_for('login') }}">Đăng nhập lại</a>
+    <a class="af-btn af-btn-secondary" href="{{ url_for('index') }}">Về trang chính</a>
+  </div>
+  {{ onb.support_line('auth-support', 'af-hint mb-2') }}
+  {% if seller or detail %}
+  <details class="text-sm mt-2">
+    <summary class="text-gray-500 cursor-pointer">Thông tin kỹ thuật (gửi cho người bán / hỗ trợ)</summary>
+    <div class="mt-2 p-3 bg-gray-50 border border-gray-200 rounded-lg text-xs space-y-1 break-words">
+      {% for s in seller %}<div>• <b>Dành cho người bán:</b> {{ s }}</div>{% endfor %}
+      <div>• App ID: <code>{{ app_id }}</code> · Redirect URL: <code>{{ redirect_uri }}</code>. TikTok nhận localhost, không nhận 127.0.0.1.</div>
+      {% if detail %}<div>• Chi tiết từ TikTok: <code>{{ detail }}</code></div>{% endif %}
+    </div>
+  </details>
+  {% endif %}
+</div>
+{% endif %}
+</div>
+{% endblock %}

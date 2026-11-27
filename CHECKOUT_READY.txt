@@ -1,0 +1,2 @@
+AdFlow Pro checkout 0a756482b7c22fe5bf0fc62f26a5686e7744ac9f (postrc-a0 first commit, parent 09c1b48b9305e75b5343ff0758e06742aa125bbf salesdest-fix head)
+Tree bb3172a341ec0830ddf265cf086d74ea72c1739d (= Origin). Built 2026-11-27 03:13:34 +0700 from dev-review-c4d9d0d + Origin patches 09c1b48, 0a75648. RC R71. Keep: Quan ly runs MOCK from here (/workspace/qa-mock/start_adflow_mock.sh /workspace/dev-review-0a75648).

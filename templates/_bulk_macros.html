@@ -1,0 +1,70 @@
+{#- M2 · macro dùng chung cho campaigns_manage / bulk_edit_preview / bulk_edit_result / _confirm_plan.
+    Import: {% import "_bulk_macros.html" as bm %}  (không cần context). Mã API chỉ nằm trong title= (tooltip). -#}
+
+{#- Số tiền kiểu Việt Nam: 5.000.000 VND · 1.234,50 USD. None/'' → — -#}
+{% macro money(v, cur='VND', unit=True) -%}
+{%- if v is not defined or v is none or v == '' -%}—{%- else -%}
+{%- set n = v|float -%}
+{%- if cur in ['VND', 'JPY', 'KRW', 'IDR'] -%}{%- set s = '{:,.0f}'.format(n).replace(',', '.') -%}
+{%- else -%}{%- set s = '{:,.2f}'.format(n) -%}{%- endif -%}
+{{- s }}{% if unit %} {{ cur }}{% endif %}
+{%- endif -%}
+{%- endmacro %}
+
+{#- Đọc số bằng chữ ngắn để bắt lỗi thừa số 0: 5.000.000 → "5 triệu" -#}
+{% macro words(v) -%}
+{%- if v is defined and v is not none and v != '' -%}{%- set n = v|float -%}
+{%- if n >= 1000000000 -%}{{ ((n / 1000000000)|round(2))|string|replace('.', ',') }} tỷ
+{%- elif n >= 1000000 -%}{{ ((n / 1000000)|round(2))|string|replace('.', ',') }} triệu
+{%- elif n >= 1000 -%}{{ ((n / 1000)|round(2))|string|replace('.', ',') }} nghìn
+{%- endif -%}{%- endif -%}
+{%- endmacro %}
+
+{% macro budget_mode(m) -%}
+{%- set L = {'BUDGET_MODE_DAY': 'mỗi ngày', 'BUDGET_MODE_DYNAMIC_DAILY_BUDGET': 'mỗi ngày (linh hoạt)', 'BUDGET_MODE_TOTAL': 'trọn đời', 'BUDGET_MODE_INFINITE': 'Không giới hạn'} -%}
+<span class="af-sub" title="{{ m or '' }}">{{ L.get(m, 'Khác') if m else '' }}</span>
+{%- endmacro %}
+
+{#- Trạng thái bật/tắt của chiến dịch / nhóm (operation_status) -#}
+{% macro op_status(s) -%}
+{%- if s in ['ENABLE', 'CAMPAIGN_STATUS_ENABLE', 'ADGROUP_STATUS_DELIVERY_OK'] -%}<span class="af-pill af-pill-ok" title="{{ s }}"><span class="af-dot" aria-hidden="true"></span>Đang bật</span>
+{%- elif s in ['DISABLE', 'CAMPAIGN_STATUS_DISABLE', 'ADGROUP_STATUS_DISABLE'] -%}<span class="af-pill af-pill-muted" title="{{ s }}"><span class="af-dot" aria-hidden="true"></span>Đã tắt</span>
+{%- elif s -%}<span class="af-pill af-pill-muted" title="{{ s }}">Khác</span>
+{%- else -%}<span class="af-pill af-pill-muted">—</span>{%- endif -%}
+{%- endmacro %}
+
+{#- Nhãn giá trị trong bảng cũ → mới -#}
+{% macro field_value(field, v, cur) -%}
+{%- if field == 'operation_status' -%}{{ op_status(v) }}
+{%- elif field == 'budget' -%}<span class="af-num">{{ money(v, cur) }}</span>
+{%- else -%}{{ v if v is not none else '—' }}{%- endif -%}
+{%- endmacro %}
+
+{% macro field_label(field) -%}
+{{- {'budget': 'Ngân sách', 'operation_status': 'Trạng thái'}.get(field, field) -}}
+{%- endmacro %}
+
+{#- TK "DIE" (D4): mọi status khác STATUS_ENABLE -#}
+{% macro account_state(s) -%}
+{%- set L = {'STATUS_DISABLE': 'Bị vô hiệu hóa', 'STATUS_LIMIT': 'Bị giới hạn', 'STATUS_PENDING_CONFIRM': 'Chờ duyệt', 'STATUS_PENDING_VERIFIED': 'Chờ xác minh',
+  'STATUS_CONFIRM_FAIL': 'Duyệt không đạt', 'STATUS_CONFIRM_FAIL_END': 'Duyệt không đạt', 'STATUS_SELF_SERVICE_UNAUDITED': 'Chưa xét duyệt', 'STATUS_CONTRACT_PENDING': 'Chờ hợp đồng', 'STATUS_WAIT_FOR_BPM_AUDIT': 'Chờ duyệt'} -%}
+{%- if s == 'STATUS_ENABLE' or not s -%}{%- else -%}<span class="af-pill af-pill-block" title="{{ s }}">DIE · {{ L.get(s, 'Không hoạt động') }}</span>{%- endif -%}
+{%- endmacro %}
+
+{% macro guard(verdict) -%}
+{%- set st = (verdict or {}).get('status') or 'ok' -%}
+{%- if st == 'block' -%}<span class="af-pill af-pill-block">Bị chặn</span>
+{%- elif st == 'warn' -%}<span class="af-pill af-pill-warn">Cần xác nhận lần 2</span>
+{%- else -%}<span class="af-pill af-pill-ok">Hợp lệ</span>{%- endif -%}
+{%- if (verdict or {}).get('reasons') -%}<ul class="af-reasons">{% for r in verdict.reasons %}<li>{{ r }}</li>{% endfor %}</ul>{%- endif -%}
+{%- endmacro %}
+
+{% macro outcome(o) -%}
+{%- set M = {'success': ('af-pill-ok', 'Thành công'), 'error': ('af-pill-block', 'Lỗi'), 'ambiguous': ('af-pill-warn', 'Cần kiểm tra'),
+  'blocked': ('af-pill-muted', 'Bị chặn, không chạy'), 'skipped': ('af-pill-muted', 'Bỏ qua'), 'planned': ('af-pill-info', 'Đang chờ'), 'running': ('af-pill-info', 'Đang chạy')} -%}
+{%- set c = M.get(o, ('af-pill-muted', o or '—')) -%}<span class="af-pill {{ c[0] }}">{{ c[1] }}</span>
+{%- endmacro %}
+
+{% macro level_label(level, plural=False) -%}
+{{- ('nhóm quảng cáo' if level == 'adgroup' else 'chiến dịch') -}}
+{%- endmacro %}

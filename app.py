@@ -1,0 +1,5412 @@
+"""AdFlow Pro — Flask app. Route gốc giữ nguyên để template Jinja thả vào vẫn khớp.
+
+Chạy mock: python app.py --mock
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import csv
+import hashlib
+import hmac
+import html
+import io
+import json
+import logging
+import math
+import os
+import re
+import secrets
+import sys
+import threading
+import time
+from functools import wraps
+from pathlib import Path
+
+from flask import (
+    Flask,
+    abort,
+    flash as _flask_flash,
+    g,
+    has_request_context,
+    jsonify,
+    make_response,
+    redirect,
+    render_template,
+    request,
+    send_file,
+    session,
+    url_for,
+)
+
+import builder
+import monitor as monitor_mod
+from appconfig import (
+    ConfigError,
+    apply_config_mode,
+    assert_safe_redirect,
+    bind_runtime_config,
+    broker_public_key_pem,
+    broker_ready,
+    broker_url,
+    effective_mode,
+    effective_oauth_mode,
+    env,
+    load_config,
+    release_build,
+    normalize_mode,
+    resource_root,
+    telegram_api_base,
+)
+from broker_client import (
+    START_TIMEOUT,
+    BrokerError,
+    broker_revoke,
+    broker_start,
+    new_exe_key,
+    open_sealed,
+    pkcs8_b64,
+    signature_ok,
+    split_sealed,
+)
+from bulk import JobManager, _seconds_until, _stamp_bodies, is_smart_plus_campaign
+from license import b64u_encode, check_license, dev_public_key, embedded_public_key, locked_features
+from redact import bind_secret_provider, redact
+from security import (
+    decrypt,
+    encrypt,
+    hash_password,
+    load_or_create_token_key,
+    new_totp_secret,
+    otpauth_uri,
+    qr_svg,
+    totp_verify,
+    verify_password,
+)
+from storage import Storage
+from tiktok_api import TikTokAPI, TikTokError, file_upload_id, note_status_write
+
+_login_hits: dict[str, list[float]] = {}
+
+_AUTH_ERROR_TEXT = {
+    "state": "Mã đăng nhập hoặc state không hợp lệ. Hãy thử lại.",
+    "secret": "Chưa cấu hình App Secret. Hãy thử lại.",
+    "tiktok": "TikTok không cấp token. Hãy thử lại.",
+    "broker": "Không kết nối được qua AdFlow. Hãy thử lại.",
+    "install": "Phiên không khớp máy này. Hãy thử lại.",
+    "nokey": "Bản này chưa có khoá AdFlow. Hãy thử lại.",
+    "signature": "Chữ ký không hợp lệ. Hãy thử lại.",
+    "session": "Phiên kết nối đã dùng hoặc hết hạn. Hãy thử lại.",
+    "decrypt": "Không giải được token. Hãy thử lại.",
+    "empty": "TikTok không trả token. Hãy thử lại.",
+    "redirect": "Redirect URI không được phép. Hãy thử lại.",
+}
+_AUTH_ERROR_DEFAULT = "Đăng nhập TikTok thất bại. Hãy thử lại từ AdFlow."
+
+
+def _auth_error_message(code: str, rid: str) -> str:
+    """Chỉ chuỗi cố định. Không ghép chữ tự do từ query."""
+    if re.fullmatch(r"\d{1,8}", code or ""):
+        text = f"TikTok từ chối mã {code}. Hãy thử lại."
+    else:
+        text = _AUTH_ERROR_TEXT.get(code or "", _AUTH_ERROR_DEFAULT)
+    if re.fullmatch(r"[A-Za-z0-9_-]{4,64}", rid or ""):
+        text += f" request_id {rid}."
+    return text
+
+
+def telegram_config_warning() -> str:
+    """Chỉ cảnh báo khi Telegram được bật (có ít nhất một biến) nhưng chưa đủ bộ ba."""
+    names = ("ADFLOW_TELEGRAM_BOT_TOKEN", "ADFLOW_TELEGRAM_CHAT_ID", "ADFLOW_TELEGRAM_SECRET")
+    present = [name for name in names if (env(name) or "").strip()]
+    if not present:
+        return ""
+    missing = [name for name in names if name not in present]
+    if not missing:
+        return ""
+    return "Telegram đang bật nhưng thiếu " + ", ".join(missing) + ". Cần đủ ADFLOW_TELEGRAM_BOT_TOKEN, ADFLOW_TELEGRAM_CHAT_ID và ADFLOW_TELEGRAM_SECRET."
+
+
+def flash(message, category: str = "message") -> None:
+    _flask_flash(redact(str(message or "")), category)
+
+
+def report_telegram_failure(store, exc: BaseException) -> str:
+    message = redact(f"Telegram không gửi được: {exc}")
+    logging.getLogger("adflow").warning(message)
+    try:
+        store.set_setting("telegram_last_error", message[:500])
+    except Exception:
+        logging.getLogger("adflow").warning("Không lưu được lỗi Telegram.")
+    return message
+_scheduler_started = False
+_mock_started = False
+
+
+def _verify_license(token, public_key, *, mode: str, installation_id: str, require_installation_id: bool):
+    """Sandbox và Live chỉ nhận khoá nhúng. Mock còn nhận giấy phép demo ký bằng khoá dev."""
+    result = check_license(
+        token,
+        public_key,
+        installation_id=installation_id,
+        require_installation_id=require_installation_id,
+        sold_binding=release_build(),
+    )
+    if mode == "mock" and result.reason == "Chữ ký giấy phép không hợp lệ.":
+        dev = dev_public_key()
+        if dev is not None and dev.public_bytes_raw() != public_key.public_bytes_raw():
+            result = check_license(
+                token,
+                dev,
+                installation_id=installation_id,
+                require_installation_id=require_installation_id,
+                sold_binding=release_build(),
+            )
+    return result
+
+
+def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
+    config = config or load_config()
+    resources = resource_root()
+    app = Flask(
+        __name__,
+        template_folder=str(resources / "templates"),
+        static_folder=str(resources / "static"),
+    )
+    from moneyfmt import money
+    from rcflow import plainnum
+
+    app.jinja_env.filters["money"] = money
+    app.jinja_env.filters["plainnum"] = plainnum
+    app.config.update(
+        SECRET_KEY=config.secret_key,
+        SESSION_COOKIE_HTTPONLY=True,
+        SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=config.cookie_secure,
+        MAX_CONTENT_LENGTH=50 * 1024 * 1024,
+        PERMANENT_SESSION_LIFETIME=60 * 60 * 12,
+    )
+    token_key = load_or_create_token_key(config.data_dir / "token.key", config.token_key_b64)
+    store = Storage(config.db_path, token_key)
+
+    def _provider() -> tuple[str, ...]:
+        found: list[str] = []
+
+        def add(value: str) -> None:
+            if value and len(value) >= 6 and value not in found:
+                found.append(value)
+
+        add(store.read_token() or "")
+        add(store.read_token("sandbox") or "")
+        add(getattr(config, "app_secret", "") or "")
+        add(store.get_secret_setting("app_secret") or "")
+        return tuple(found)
+
+    bind_secret_provider(_provider)
+    _install_output_filter()
+    apply_effective_mode(config, store)
+    bind_runtime_config(config)
+    public_key = embedded_public_key()
+    if not env("ADFLOW_SECRET_KEY"):
+        config.secret_key = _protect_flask_secret(config.data_dir, token_key)
+        app.config["SECRET_KEY"] = config.secret_key
+    _ensure_admin(store, config.mode)
+    _apply_sandbox_env(store, config)
+    if (
+        not store.read_license_token()
+        and config.demo_license_path.exists()
+        and config.mode == "mock"
+        and not release_build()
+    ):
+        store.save_license(config.demo_license_path.read_text(encoding="utf-8"))
+
+    def api_client() -> TikTokAPI:
+        """Token đúng slot của mode. Slot kia có token mà slot này không thì từ chối, không gửi request.
+
+        Thiếu token hẳn (chưa kết nối) vẫn trả client rỗng để caller bắt lỗi trên lời gọi,
+        giống trước khi tách slot. client() mới là chỗ từ chối sớm khi chưa kết nối.
+        """
+        mode = effective_mode()
+        slot = "sandbox" if mode == "sandbox" else "live"
+        token = store.read_token(slot)
+        if mode in ("sandbox", "live"):
+            owned = store.token_meta(slot).get("token_mode")
+            other = store.token_meta("live" if slot == "sandbox" else "sandbox")
+            if (not token or owned != slot) and other.get("connected"):
+                raise TikTokError("Token không khớp chế độ đang chạy. Không gửi request.")
+        return TikTokAPI(config.api_base, token, file_base=config.file_base, mode=mode)
+
+    jobs = JobManager(store, api_client, start_sweeper=start_scheduler, mode_of=lambda: config.mode)
+    app.extensions["adflow"] = {
+        "config": config,
+        "store": store,
+        "jobs": jobs,
+        "public_key": public_key,
+    }
+
+    def license_state():
+        return _verify_license(
+            store.read_license_token(),
+            public_key,
+            mode=config.mode,
+            installation_id=store.installation_id(),
+            require_installation_id=config.mode != "mock",
+        )
+
+    def current_user():
+        user_id = session.get("user_id")
+        if user_id:
+            user = store.get_user_by_id(int(user_id))
+            epoch = int((user or {}).get("session_epoch") or 0)
+            if user and int(session.get("auth_epoch") or 0) == epoch:
+                return user
+            session.pop("user_id", None)
+            session.pop("auth_epoch", None)
+        if config.mode == "mock" and config.open_mock:
+            return store.get_user(env("ADFLOW_ADMIN_EMAIL", "admin@adflow.local"))
+        return None
+
+    def feature_required(feature: str):
+        def deco(fn):
+            @wraps(fn)
+            def wrapper(*args, **kwargs):
+                lic = license_state()
+                if not lic.allows(feature):
+                    if request.path.startswith("/api/"):
+                        return jsonify({"ok": False, "error": "Gói hiện tại không có tính năng này."}), 403
+                    flash("Gói hiện tại không có tính năng này. Mở trang Giấy phép để nâng cấp.")
+                    return redirect(url_for("license_page"))
+                return fn(*args, **kwargs)
+
+            return wrapper
+
+        return deco
+
+    def admin_required(fn):
+        @wraps(fn)
+        def wrapper(*args, **kwargs):
+            user = getattr(g, "user", None)
+            if not user or user.get("role") != "admin":
+                abort(403)
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+    @app.before_request
+    def redirect_ipv4_loopback():
+        """Cookie phiên gắn host. Chỉ chuyển giữa các host loopback khi khác public_base."""
+        if request.method != "GET":
+            return None
+        if request.path == "/callback" or request.path.startswith("/callback/"):
+            return None
+        if request.path == "/healthz":
+            return None
+        from urllib.parse import urlsplit
+
+        request_host = (urlsplit("//" + (request.host or "")).hostname or "").lower()
+        base = urlsplit(config.public_base or "")
+        base_host = (base.hostname or "").lower()
+        loopback = {"127.0.0.1", "localhost", "::1"}
+        if request_host not in loopback or base_host not in loopback or request_host == base_host:
+            return None
+        if not base.netloc:
+            return None
+        from urllib.parse import parse_qsl, urlencode
+
+        kept = [
+            (key, value)
+            for key, value in parse_qsl(request.query_string.decode("utf-8", "replace"), keep_blank_values=True)
+            if key.lower() not in {"code", "state"}
+        ]
+        query = ("?" + urlencode(kept)) if kept else ""
+        return redirect(f"{base.scheme or 'http'}://{base.netloc}{request.path}{query}", code=302)
+
+    @app.before_request
+    def prepare():
+        if request.endpoint in ("static", "healthz"):
+            return None
+        session.permanent = True
+        if "csrf" not in session:
+            session["csrf"] = secrets.token_hex(16)
+        if request.method == "POST" and request.endpoint != "telegram_webhook":
+            payload = request.get_json(silent=True) or {}
+            sent = str(request.form.get("csrf") or request.headers.get("X-CSRF-Token") or payload.get("csrf") or "")
+            expected = str(session.get("csrf") or "")
+            if len(sent) != len(expected) or not hmac.compare_digest(sent, expected):
+                abort(400)
+        had_session_user = bool(session.get("user_id"))
+        user = current_user()
+        if had_session_user and user and "logged_in" not in session and not (config.mode == "mock" and config.open_mock):
+            session["logged_in"] = True
+        g.user = user
+        g.license = license_state()
+        g.config = config
+        g.store = store
+        open_endpoints = {"login", "healthz", "static", "telegram_webhook", "callback", "auth_error", "broker_finish"}
+        if store.get_setting("must_set_admin_password") == "1":
+            open_endpoints |= {"onboarding", "onboarding_admin", "onboarding_skip"}
+            posting_login = request.endpoint == "login" and request.method == "POST"
+            if not posting_login and request.endpoint not in {"onboarding", "onboarding_admin", "onboarding_skip", "static", "healthz"}:
+                return redirect(url_for("onboarding", step="admin"))
+        if config.mode != "mock" or not config.open_mock:
+            if request.endpoint not in open_endpoints and user is None:
+                return redirect(url_for("login", next=request.path if request.path.startswith("/") else "/accounts"))
+        elif user and "user_id" not in session and request.endpoint not in ("static",):
+            session["user_id"] = user["id"]
+            session["auth_epoch"] = int(user.get("session_epoch") or 0)
+        return None
+
+    @app.after_request
+    def headers(response):
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        kind = (response.mimetype or "")
+        if kind.startswith(("video/", "image/")) and request.path.startswith(("/creatives", "/media", "/uploads")):
+            response.headers["Content-Disposition"] = "attachment"
+        response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["X-Robots-Tag"] = "noindex"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+            "script-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
+        )
+        return response
+
+    @app.context_processor
+    def inject():
+        lic = getattr(g, "license", None)
+        return {
+            "csrf": session.get("csrf", ""),
+            "mode": config.mode,
+            "app_mode": {"mock": "MOCK", "sandbox": "Sandbox", "live": "Live"}.get(config.mode, "MOCK"),
+            "license": lic,
+            "current_user": getattr(g, "user", None),
+            "nav": _nav(lic),
+            "connected": store.token_meta("sandbox" if config.mode == "sandbox" else "live").get("connected", False),
+            "business_centers": store.list_bcs(),
+            "B": _labels(),
+            "has_endpoint": lambda name: name in app.view_functions,
+            "locked_features": locked_features(lic),
+            "telegram_warning": telegram_config_warning(),
+            "telegram_last_error": store.get_setting("telegram_last_error", ""),
+            "logged_in": bool(session.get("logged_in")),
+            "redirect_uri": config.redirect_uri,
+            "app_id": config.app_id or store.get_setting("app_id") or "",
+            "app_version": __import__("version").APP_VERSION,
+            "support_contact": __import__("appconfig").SUPPORT_CONTACT,
+            "oauth_mode": "broker" if effective_oauth_mode(store.get_setting("oauth_mode", "")) == "broker" else "byo",
+            "live_write_enabled": __import__("guard").live_write_enabled(store),
+            "onboarding_pending": __import__("rcflow").onboarding_pending(store),
+            "sandbox_offered": not release_build(),
+            "sandbox_retired_notice": store.get_setting("sandbox_retired_notice") == "1",
+        }
+
+    def render(name: str, **kwargs):
+        return render_template(name, **kwargs)
+
+    def client() -> TikTokAPI:
+        api = api_client()
+        if not api.access_token:
+            raise TikTokError("Chưa kết nối TikTok.")
+        return api
+
+    def app_credentials() -> tuple[str, str]:
+        app_id = config.app_id or store.get_setting("app_id")
+        secret = config.app_secret or store.get_secret_setting("app_secret")
+        if config.mode == "mock" and not app_id:
+            app_id, secret = "mock-app", secret or "mock-secret"
+        return app_id, secret
+
+    def _sandbox_notice() -> str:
+        return "không hỗ trợ trên Sandbox" if config.mode == "sandbox" else ""
+
+    def sync_from_tiktok() -> list[str]:
+        api = client()
+        if config.mode == "sandbox":
+            _sync_sandbox_accounts(api)
+            return []
+        warnings = sync_catalog(api, store)
+        note = f"{len(store.list_accounts())} tài khoản"
+        if warnings:
+            note += ". " + " ".join(warnings)
+        store.audit("sync", note, _actor(), request.remote_addr or "")
+        return warnings
+
+    def _sync_sandbox_accounts(api: TikTokAPI) -> None:
+        """Sandbox không có Business Center. Đồng bộ đúng các advertiser id đã dán."""
+        ids = [str(item) for item in (store.token_meta("sandbox").get("advertiser_ids") or []) if str(item).strip()]
+        store.replace_bcs([])
+        accounts = [
+            {
+                "advertiser_id": adv,
+                "bc_id": "",
+                "name": adv,
+                "status": "",
+                "currency": "VND",
+                "balance": 0,
+            }
+            for adv in ids
+        ]
+        sync_error = ""
+        if accounts:
+            try:
+                info = api.advertiser_info([row["advertiser_id"] for row in accounts])
+                by_id = {str(row.get("advertiser_id")): row for row in info.get("list") or []}
+            except TikTokError as exc:
+                by_id = {}
+                sync_error = redact(str(exc))
+            for row in accounts:
+                extra = by_id.get(row["advertiser_id"]) or {}
+                row["name"] = extra.get("name") or extra.get("advertiser_name") or row["name"]
+                row["status"] = extra.get("status") or row["status"]
+                row["currency"] = extra.get("currency") or row["currency"]
+                row["balance"] = extra.get("balance") if extra.get("balance") is not None else row["balance"]
+        store.replace_accounts(accounts)
+        pixels = []
+        identities = []
+        for account in accounts:
+            try:
+                pixel_data = api.pixel_list(account["advertiser_id"])
+                for pixel in pixel_data.get("pixels") or pixel_data.get("list") or []:
+                    pixel["bc_id"] = ""
+                    pixel["advertiser_id"] = account["advertiser_id"]
+                    pixels.append(pixel)
+            except TikTokError as exc:
+                sync_error = sync_error or redact(str(exc))
+            try:
+                ident = api.identity_get(account["advertiser_id"])
+                for row in ident.get("identity_list") or []:
+                    identities.append(_stamp_identity(row, account["advertiser_id"]))
+            except TikTokError as exc:
+                sync_error = sync_error or redact(str(exc))
+        store.replace_pixels(pixels)
+        store.replace_identities(identities)
+        if sync_error:
+            store.audit("sync_failed", f"sandbox {sync_error}", _actor(), request.remote_addr or "")
+            raise TikTokError(sync_error)
+        store.audit("sync", f"sandbox {len(accounts)} tài khoản", _actor(), request.remote_addr or "")
+
+    def _actor() -> str:
+        user = getattr(g, "user", None)
+        return user["email"] if user else ""
+
+    def _remember_draft(spec: dict, name: str) -> str:
+        draft_id = secrets.token_hex(16)
+        session["wizard_draft_id"] = draft_id
+        session.pop("wizard_spec", None)
+        store.save_wizard_draft(draft_id, spec, name, _actor())
+        return draft_id
+
+    def _load_draft() -> dict | None:
+        draft_id = session.get("wizard_draft_id") or ""
+        if not draft_id:
+            return None
+        draft = store.get_wizard_draft(draft_id)
+        if not draft or not isinstance(draft.get("spec"), dict):
+            return None
+        return draft["spec"]
+
+    def _consume_draft() -> None:
+        draft_id = session.pop("wizard_draft_id", None)
+        if draft_id:
+            store.delete_wizard_draft(draft_id)
+
+    def _telegram_note(text: str) -> None:
+        try:
+            result = monitor_mod.send_telegram_message(
+                env("ADFLOW_TELEGRAM_BOT_TOKEN", ""),
+                env("ADFLOW_TELEGRAM_CHAT_ID", ""),
+                text,
+                api_base=telegram_api_base(),
+            )
+            if not result.get("skipped"):
+                store.set_setting("telegram_last_error", "")
+        except Exception as exc:
+            message = report_telegram_failure(store, exc)
+            if has_request_context():
+                flash(message)
+
+    def guard_account_count(count: int):
+        lic = license_state()
+        if not lic.valid:
+            return "Chưa có giấy phép hợp lệ."
+        if lic.max_ad_accounts and count > lic.max_ad_accounts:
+            return f"Gói {lic.tier} chỉ được thao tác tối đa {lic.max_ad_accounts} tài khoản quảng cáo."
+        return ""
+
+    @app.get("/healthz")
+    def healthz():
+        return jsonify({"ok": True, "mode": config.mode})
+
+    @app.route("/login", methods=["GET", "POST"])
+    def login():
+        if request.method == "POST":
+            ip = request.remote_addr or "?"
+            now = time.time()
+            hits = [item for item in _login_hits.get(ip, []) if now - item < 300]
+            if len(hits) >= 8:
+                abort(429)
+            _login_hits[ip] = hits
+            email = (request.form.get("email") or "").strip().lower()
+            password = request.form.get("password") or ""
+            def _fail_login():
+                hits.append(now)
+                _login_hits[ip] = hits
+
+            if config.mode != "mock" and password == "Adflow@123":
+                _fail_login()
+                flash(
+                    "Mật khẩu mặc định không dùng được ngoài chế độ mock. "
+                    "Chạy AdFlowPro.exe --reset-admin-password. "
+                    "Xem mục Đặt lại mật khẩu quản trị trong Hướng dẫn sử dụng."
+                )
+                return render("login.html"), 401
+            user = store.get_user(email)
+            if not user or not verify_password(password, user["password_hash"]):
+                _fail_login()
+                flash("Sai email hoặc mật khẩu.")
+                return render("login.html"), 401
+            if user.get("totp_secret"):
+                code = (request.form.get("code") or "").strip()
+                if not code:
+                    flash("Nhập mã 2FA.")
+                    return render("login.html", need_2fa=True, email=email), 401
+                if not totp_verify(user["totp_secret"], code):
+                    _fail_login()
+                    flash("Mã 2FA không đúng.")
+                    return render("login.html", need_2fa=True, email=email), 401
+            session["user_id"] = user["id"]
+            session["auth_epoch"] = int(user.get("session_epoch") or 0)
+            session["logged_in"] = True
+            session["csrf"] = secrets.token_hex(16)
+            nxt = request.form.get("next") or "/accounts"
+            if not nxt.startswith("/") or nxt.startswith("//"):
+                nxt = "/accounts"
+            return redirect(nxt)
+        if "label" in request.args and current_user():
+            return auth_start()
+        return render("login.html", next=request.args.get("next") or "/accounts")
+
+    @app.post("/logout")
+    def logout():
+        user = getattr(g, "user", None)
+        if user:
+            store.bump_session_epoch(user["email"])
+            store.audit("logout", "thu hồi phiên", user["email"], request.remote_addr or "")
+        session.clear()
+        return redirect(url_for("login"))
+
+    @app.get("/")
+    def home():
+        return redirect(url_for("index"))
+
+    @app.get("/accounts")
+    @feature_required("accounts")
+    def index():
+        rows = store.list_accounts()
+        query = (request.args.get("q") or "").strip().lower()
+        status = request.args.get("status") or ""
+        if query:
+            rows = [row for row in rows if query in row["name"].lower() or query in row["advertiser_id"]]
+        if status:
+            rows = [row for row in rows if row["status"] == status]
+        bcs = store.list_bcs()
+        counts: dict[str, int] = {}
+        advertisers = []
+        for row in rows:
+            membership = _memberships(row)
+            for bc_id in membership:
+                counts[bc_id] = counts.get(bc_id, 0) + 1
+            advertisers.append(
+                {
+                    "advertiser_id": row["advertiser_id"],
+                    "name": row.get("name") or "",
+                    "status": row.get("status") or "",
+                    "currency": row.get("currency") or "?",
+                    "timezone": "Asia/Ho_Chi_Minh",
+                    "balance": row.get("balance"),
+                    "company": "",
+                    "role": "",
+                    "bc_id_list": membership,
+                    "bc_names": row.get("bc_name") or "",
+                    "connections": ["TikTok"] if store.token_meta("sandbox" if config.mode == "sandbox" else "live").get("connected") else [],
+                    "authorized": False,
+                }
+            )
+        for bc in bcs:
+            bc["advertiser_count"] = counts.get(bc["bc_id"], 0)
+        meta = store.token_meta("sandbox" if config.mode == "sandbox" else "live")
+        connections = []
+        if meta.get("connected"):
+            connections.append(
+                {
+                    "id": 1,
+                    "label": "Kết nối TikTok",
+                    "bc_count": len(bcs),
+                    "adv_count": len(advertisers),
+                    "created_at": meta.get("obtained_at") or "",
+                    "last_sync_at": meta.get("obtained_at") or "",
+                    "last_error": None,
+                }
+            )
+        ready = bool(app_credentials()[0]) or (effective_oauth_mode(store.get_setting("oauth_mode", "")) == "broker" and broker_ready())
+        templates = []
+        for item in store.list_templates():
+            templates.append({**item, "data": item.get("spec") or {}, "updated_at": item.get("updated_at") or item.get("created_at") or ""})
+        return render(
+            "index.html",
+            connections=connections,
+            advertisers=advertisers,
+            bcs=bcs,
+            config_ready=ready or config.mode == "mock",
+            templates=templates,
+        )
+
+    @app.post("/sync")
+    @feature_required("accounts")
+    def sync():
+        try:
+            warnings = sync_from_tiktok() or []
+            message = "Đã đồng bộ Business Center và tài khoản quảng cáo."
+            if warnings:
+                secret = store.read_token("sandbox" if config.mode == "sandbox" else "live")
+                app_secret = config.app_secret or store.get_secret_setting("app_secret")
+                message += " " + _redact_secrets(" ".join(warnings), secret, app_secret)
+            flash(message)
+        except Exception as exc:
+            secret = store.read_token("sandbox" if config.mode == "sandbox" else "live")
+            app_secret = config.app_secret or store.get_secret_setting("app_secret")
+            detail = _safe_detail(exc, secret, app_secret)
+            _log.error("sync failed: %s", detail)
+            flash(f"Đồng bộ thất bại: {detail or 'lỗi không xác định'}")
+        return redirect(url_for("index"))
+
+    @app.post("/accounts/sync")
+    @feature_required("accounts")
+    def accounts_sync():
+        return sync()
+
+    @app.post("/accounts/select")
+    @feature_required("accounts")
+    def accounts_select():
+        ids = request.form.getlist("advertiser_ids")
+        message = guard_account_count(len(ids))
+        if message:
+            flash(message)
+            return redirect(url_for("index"))
+        session["selected"] = ids
+        store.audit("select_accounts", ",".join(ids), _actor(), request.remote_addr or "")
+        return redirect(url_for("template_edit"))
+
+    def _template_to_spec(template):
+        return builder.template_to_spec(template)
+
+    def _present_media(template):
+        rows = store.list_media()
+        by_id = {str(row["id"]): row for row in rows}
+        by_video = {str(row["video_id"]): row for row in rows if row.get("video_id")}
+        videos = [str(item) for item in (getattr(template, "videos", None) or []) if str(item).strip()]
+        raw_video = str(getattr(template, "video_id", "") or "")
+        if raw_video and raw_video not in videos:
+            match = by_video.get(raw_video)
+            token = str(match["id"]) if match else raw_video
+            if token not in videos:
+                videos.insert(0, token)
+        template.videos = videos
+        media = {}
+        for key, row in by_id.items():
+            media[key] = {
+                "id": row["id"],
+                "filename": row["filename"],
+                "size": int(row["size"] or 0),
+                "video_id": row.get("video_id") or "",
+                "owner_email": row.get("owner_email") or "",
+            }
+        for key in videos:
+            if key not in media:
+                media[key] = {"filename": key, "size": 0, "video_id": key}
+        library = [
+            {
+                "id": row["id"],
+                "filename": row["filename"],
+                "video_id": row.get("video_id") or "",
+                "size": int(row["size"] or 0),
+                "owner_email": row.get("owner_email") or "",
+            }
+            for row in rows
+            if (row.get("kind") or "video") == "video" and row.get("video_id")
+        ]
+        return media, library
+
+    def _write_video_blob(safe_name: str, blob: bytes) -> tuple[str, str]:
+        digest = hashlib.sha256(blob).hexdigest()
+        owner = (getattr(g, "user", None) or {}).get("email") or ""
+        existing = store.find_media_by_hash(digest, owner)
+        if existing:
+            return str(existing["id"]), str(existing.get("video_id") or "")
+        folder = config.data_dir / "uploads"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{secrets.token_hex(6)}-{safe_name}"
+        path.write_bytes(blob)
+        accounts = store.list_accounts()
+        selected = [item for item in (session.get("selected") or []) if item]
+        advertiser_id = selected[0] if selected else (accounts[0]["advertiser_id"] if accounts else "")
+        video_id = ""
+        try:
+            if advertiser_id and store.read_token("sandbox" if config.mode == "sandbox" else "live"):
+                data = client().upload_video(advertiser_id, str(path))
+                video_id = file_upload_id(data, "video_id")
+        except Exception:
+            path.unlink(missing_ok=True)
+            raise
+        media_id = store.add_media(safe_name, len(blob), str(path), video_id, "video", owner, digest)
+        if video_id and advertiser_id:
+            store.save_media_video(int(media_id), advertiser_id, video_id)
+        return str(media_id), video_id
+
+    def _read_new_videos() -> tuple[list[tuple[str, bytes]], list[str]]:
+        blobs: list[tuple[str, bytes]] = []
+        errors: list[str] = []
+        for upload in request.files.getlist("new_videos"):
+            if not upload or not upload.filename:
+                continue
+            safe_name = _safe_filename(upload.filename)
+            blob = upload.read()
+            if not safe_name.lower().endswith((".mp4", ".mov")) or not _magic_ok(safe_name, blob):
+                errors.append(f"{safe_name or 'video'} không phải mp4/mov hợp lệ.")
+                continue
+            blobs.append((safe_name, blob))
+        return blobs, errors
+
+    def _write_image_blob(safe_name: str, blob: bytes) -> tuple[str, str]:
+        digest = hashlib.sha256(blob).hexdigest()
+        owner = (getattr(g, "user", None) or {}).get("email") or ""
+        existing = store.find_media_by_hash(digest, owner)
+        if existing:
+            return str(existing["id"]), str(existing.get("video_id") or "")
+        folder = config.data_dir / "uploads"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{secrets.token_hex(6)}-{safe_name}"
+        path.write_bytes(blob)
+        accounts = store.list_accounts()
+        selected = [item for item in (session.get("selected") or []) if item]
+        advertiser_id = selected[0] if selected else (accounts[0]["advertiser_id"] if accounts else "")
+        image_id = ""
+        try:
+            if advertiser_id and store.read_token("sandbox" if config.mode == "sandbox" else "live"):
+                data = client().upload_image(advertiser_id, str(path))
+                image_id = file_upload_id(data, "image_id")
+        except TikTokError:
+            image_id = ""
+        media_id = store.add_media(safe_name, len(blob), str(path), image_id, "image", owner, digest)
+        return str(media_id), image_id
+
+    def _apply_posted_cover(template) -> str | None:
+        if request.form.get("remove_cover") == "1":
+            template.cover_media = None
+            return None
+        upload = request.files.get("new_cover")
+        if not upload or not upload.filename:
+            return None
+        safe_name = _safe_filename(upload.filename)
+        blob = upload.read()
+        if not safe_name.lower().endswith((".jpg", ".jpeg", ".png")) or not _magic_ok(safe_name, blob):
+            return "Ảnh bìa không phải jpg hoặc png hợp lệ."
+        media_id, _image_id = _write_image_blob(safe_name, blob)
+        template.cover_media = int(media_id) if str(media_id).isdigit() else media_id
+        return None
+
+    def _apply_posted_videos(template, blobs: list[tuple[str, bytes]] | None = None) -> list[str]:
+        errors: list[str] = []
+        rows = store.list_media()
+        by_id = {str(row["id"]): row for row in rows}
+        by_video = {str(row["video_id"]): row for row in rows if row.get("video_id")}
+        chosen: list[str] = []
+        seen: set[str] = set()
+
+        def add(key: str) -> None:
+            key = str(key or "").strip()
+            if not key or key in seen:
+                return
+            seen.add(key)
+            chosen.append(key)
+
+        for key in request.form.getlist("keep_videos"):
+            add(key)
+        add(request.form.get("library_video") or "")
+        posted_file = bool(blobs)
+        for safe_name, blob in blobs or []:
+            try:
+                media_id, video_id = _write_video_blob(safe_name, blob)
+            except (ValueError, TikTokError) as exc:
+                errors.append(redact(str(exc)))
+                continue
+            row = {"id": media_id, "video_id": video_id}
+            by_id[media_id] = row
+            if video_id:
+                by_video[video_id] = row
+            add(media_id)
+        if not chosen and not posted_file:
+            return errors
+        normalized: list[str] = []
+        video_id = ""
+        for key in chosen:
+            row = by_id.get(key) or by_video.get(key)
+            if row:
+                normalized.append(str(row["id"]))
+                video_id = video_id or str(row.get("video_id") or "")
+            else:
+                normalized.append(key)
+                video_id = video_id or key
+        template.videos = normalized
+        template.video_id = video_id
+        return errors
+
+    def _template_context(template, errors=None, name="", tid=None):
+        selected = session.get("selected") or []
+        chosen = [row for row in store.list_accounts() if not selected or row["advertiser_id"] in selected]
+        pixels = store.list_pixels()
+        by_account = {}
+        for account in chosen:
+            owned = builder.pixels_for_account(pixels, account["advertiser_id"])
+            by_account[account["advertiser_id"]] = [
+                {"pixel_id": item["pixel_id"], "name": item.get("name") or item.get("pixel_name"), "events": [builder.event_code(ev) for ev in item.get("events") or []]}
+                for item in owned
+            ]
+        if getattr(template, "mode", None) == "manual":
+            template.mode = "legacy"
+        media, library = _present_media(template)
+        return dict(
+            t=template,
+            name=name,
+            tid=tid,
+            errors=errors or [],
+            media=media,
+            library=library,
+            objectives=builder.objectives_for_ui(),
+            accounts=[{"id": row["advertiser_id"], "name": row["name"]} for row in chosen],
+            accounts_scope="selected" if selected else "connected",
+            pixels_by_account=by_account,
+            bc_pixels=[
+                {"pixel_id": item["pixel_id"], "name": item.get("name"), "events": [builder.event_code(ev) for ev in item.get("events") or []]}
+                for item in pixels
+            ],
+            apps=[{"app_id": "app-demo-android", "name": "Demo Android", "platform": "ANDROID"}, {"app_id": "app-demo-ios", "name": "Demo iOS", "platform": "IOS"}],
+            lead_forms=[{"form_id": "form-demo", "name": "Form liên hệ demo"}],
+            catalogs=[{"catalog_id": "cat-demo", "name": "Catalog thời trang"}],
+            stores=[{"store_id": "store-demo", "name": "Shop demo"}],
+            shop_identities=_shop_identity_options(store.list_identities()),
+            custom_identities=[
+                row for row in store.list_identities() if (row.get("identity_type") or "") in ("", "CUSTOMIZED_USER")
+            ],
+            web_and_app_allowed=builder.web_and_app_allowed(),
+        )
+
+    @app.get("/templates")
+    @feature_required("templates")
+    def templates_list():
+        rows = []
+        for item in store.list_templates():
+            rows.append({**item, "data": item.get("spec") or {}, "updated_at": item.get("updated_at") or item.get("created_at") or ""})
+        return render_template("templates_list.html", templates=rows)
+
+    @app.route("/wizard", methods=["GET", "POST"])
+    @app.route("/campaigns/new", methods=["GET", "POST"])
+    @app.route("/templates/<int:tid>", methods=["GET", "POST"])
+    @feature_required("wizard")
+    def template_edit(tid=None):
+        stored = None
+        if tid is not None:
+            stored = store.get_template(tid)
+            if not stored:
+                abort(404)
+        current = builder.TemplateData((stored or {}).get("spec")) if stored else builder.TemplateData()
+        name = (stored or {}).get("name") or ""
+        errors = []
+        if request.method == "POST":
+            current = builder.form_to_template(request.form)
+            blobs, magic_errors = _read_new_videos()
+            cover_error = _apply_posted_cover(current)
+            if cover_error:
+                magic_errors.append(cover_error)
+            has_video = bool(
+                blobs
+                or request.form.getlist("keep_videos")
+                or (request.form.get("library_video") or "").strip()
+                or current.video_id
+            )
+            if has_video and not current.video_id:
+                current.video_id = "pending-video"
+            name = (request.form.get("name") or "").strip()
+            errors = magic_errors + builder.validate_template(current)
+            if current.video_id == "pending-video":
+                current.video_id = ""
+            if not name:
+                errors.insert(0, "Thiếu tên mẫu.")
+            use_now = request.form.get("action") == "use" or not g.license.allows("templates")
+            if use_now and not name:
+                name = (request.form.get("campaign_name") or "Chiến dịch").strip()
+                errors = [item for item in errors if item != "Thiếu tên mẫu."]
+            upload_errors: list[str] = []
+            if not errors:
+                try:
+                    upload_errors = _apply_posted_videos(current, blobs)
+                except (AttributeError, TypeError):
+                    upload_errors = ["TikTok trả dữ liệu tải lên không đúng định dạng."]
+                if upload_errors:
+                    errors = upload_errors
+                    for message in upload_errors:
+                        flash(message)
+                    if any("không đúng định dạng" in message for message in upload_errors):
+                        _remember_draft(_template_to_spec(current), name or "Chiến dịch")
+            if not errors:
+                _remember_draft(_template_to_spec(current), name)
+                session["wizard_template_name"] = name
+                if use_now:
+                    flash("Đã áp dụng mẫu cho lần chạy này, không lưu vào thư viện.")
+                    return redirect(url_for("bulk_prepare"))
+                if tid is not None:
+                    if not store.update_template(tid, name, current.as_dict()):
+                        abort(404)
+                    store.audit("update_template", f"{tid} {name}", _actor(), request.remote_addr or "")
+                    flash("Đã cập nhật mẫu.")
+                else:
+                    store.save_template(name, current.as_dict())
+                    store.audit("save_template", name, _actor(), request.remote_addr or "")
+                    flash("Đã lưu mẫu.")
+                return redirect(url_for("templates_list"))
+        return render_template("template_edit.html", **_template_context(current, errors, name, tid))
+
+    def _fold_query(text: str) -> str:
+        import unicodedata
+
+        folded = unicodedata.normalize("NFD", text or "")
+        return "".join(ch for ch in folded if unicodedata.category(ch) != "Mn").casefold()
+
+    def _targeting_limit() -> int:
+        try:
+            return min(200, max(1, int(request.args.get("limit") or 50)))
+        except (TypeError, ValueError):
+            return 50
+
+    def _targeting_advertiser() -> str:
+        posted = (request.args.get("advertiser_id") or "").strip()
+        if posted:
+            return posted
+        selected = session.get("selected") or []
+        if selected:
+            return str(selected[0])
+        rows = store.list_accounts()
+        return str(rows[0]["advertiser_id"]) if rows else ""
+
+    def _static_targeting() -> dict:
+        from appconfig import targeting_static_path
+
+        candidates = [targeting_static_path()]
+        for item in candidates:
+            if item.is_file():
+                try:
+                    return json.loads(item.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+        return {"countries": [], "languages": []}
+
+    @app.get("/api/targeting/regions")
+    @feature_required("wizard")
+    def api_targeting_regions():
+        query = _fold_query(request.args.get("q") or "")
+        limit = _targeting_limit()
+        placement = request.args.get("placement") or "tiktok"
+        _, places = builder.placements_from_ui(placement if placement in ("tiktok", "automatic", "tiktok_pangle") else "tiktok")
+        catalog, warning = None, ""
+        try:
+            catalog, warning = builder.load_targeting_catalog(
+                store,
+                client(),
+                _targeting_advertiser(),
+                effective_mode(),
+                request.args.get("objective") or "TRAFFIC",
+                places or ["PLACEMENT_TIKTOK"],
+            )
+        except Exception:
+            catalog, warning = builder.fallback_catalog(), builder.FALLBACK_TARGETING_WARNING
+        items = []
+        seen = set()
+        for row in (catalog or {}).get("regions") or []:
+            code = str(row.get("region_code") or "")
+            item = {
+                "id": str(row.get("location_id") or ""),
+                "name": row.get("name") or code,
+                "region_code": code,
+                "level": row.get("level") or ("COUNTRY" if code else ""),
+                "parent_id": str(row.get("parent_id") or ""),
+            }
+            if not item["id"] or item["id"] in builder.mock_location_ids():
+                continue
+            blob = _fold_query(item["name"] + " " + code)
+            if query and query not in blob:
+                continue
+            if item["id"] in seen:
+                continue
+            seen.add(item["id"])
+            items.append(item)
+        return jsonify({
+            "ok": True,
+            "fallback": bool((catalog or {}).get("fallback")),
+            "warning": warning or "",
+            "items": items[:limit],
+        })
+
+    @app.get("/api/targeting/languages")
+    @feature_required("wizard")
+    def api_targeting_languages():
+        query = _fold_query(request.args.get("q") or "")
+        limit = _targeting_limit()
+        items = []
+        for row in _static_targeting().get("languages") or []:
+            blob = _fold_query(str(row.get("name") or "") + " " + str(row.get("id") or ""))
+            if query and query not in blob:
+                continue
+            items.append({"id": row.get("id"), "name": row.get("name")})
+        return jsonify({"ok": True, "items": items[:limit]})
+
+    @app.get("/api/targeting/interests")
+    @feature_required("wizard")
+    def api_targeting_interests():
+        query = _fold_query(request.args.get("q") or "")
+        limit = _targeting_limit()
+        catalog, warning = None, ""
+        try:
+            catalog, warning = builder.load_targeting_catalog(
+                store,
+                client(),
+                _targeting_advertiser(),
+                effective_mode(),
+                "TRAFFIC",
+                ["PLACEMENT_TIKTOK"],
+            )
+        except Exception:
+            catalog, warning = builder.fallback_catalog(), builder.FALLBACK_TARGETING_WARNING
+        items = []
+        for row in (catalog or {}).get("interests") or []:
+            name = row.get("name") or ""
+            if query and query not in _fold_query(name + " " + str(row.get("parent_name") or "")):
+                continue
+            items.append({
+                "id": str(row.get("id") or ""),
+                "name": name,
+                "parent_name": row.get("parent_name") or "",
+                "level": row.get("level") or "",
+            })
+        return jsonify({
+            "ok": True,
+            "fallback": bool((catalog or {}).get("fallback")),
+            "warning": warning or ((catalog or {}).get("warning") or ""),
+            "items": items[:limit],
+        })
+
+    @app.get("/api/pixels")
+    @feature_required("wizard")
+    def api_pixels():
+        ids = [part for part in (request.args.get("advertiser_ids") or "").split(",") if part]
+        pixels = store.list_pixels()
+        if not ids:
+            ids = [row["advertiser_id"] for row in store.list_accounts()]
+        return jsonify({"pixels": pixels, "accounts": [row for row in store.list_accounts() if row["advertiser_id"] in ids]})
+
+    @app.post("/wizard/share-pixel")
+    @feature_required("asset_share")
+    def share_pixel_to_accounts():
+        if _sandbox_notice():
+            return jsonify({"ok": False, "error": "không hỗ trợ trên Sandbox"}), 400
+        pixel_id = request.form.get("pixel_id") or ""
+        ids = request.form.getlist("advertiser_ids") or [part for part in (request.form.get("ids") or "").split(",") if part]
+        pixel = next((row for row in store.list_pixels() if row["pixel_id"] == pixel_id), None)
+        if not pixel or not ids:
+            return jsonify({"ok": False, "error": "Thiếu pixel hoặc tài khoản."}), 400
+        owner_bc = pixel.get("bc_id") or request.form.get("bc_id") or ""
+        accounts = {row["advertiser_id"]: row for row in store.list_accounts()}
+        allowed = [adv for adv in ids if owner_bc and owner_bc in _memberships(accounts.get(adv) or {})]
+        rejected = [adv for adv in ids if adv not in allowed]
+        if not allowed:
+            return jsonify({"ok": False, "error": "Chỉ chia sẻ pixel cho tài khoản cùng Business Center.", "rejected": rejected}), 400
+        try:
+            client().bc_pixel_link_update(
+                {
+                    "bc_id": owner_bc,
+                    "pixel_id": pixel_id,
+                    "advertiser_ids": allowed,
+                    "relation_status": "LINK",
+                }
+            )
+        except TikTokError as exc:
+            return jsonify({"ok": False, "error": redact(str(exc))}), 400
+        links = set(pixel.get("linked_advertiser_ids") or [])
+        links.update(allowed)
+        pixel["linked_advertiser_ids"] = sorted(links)
+        current = store.list_pixels()
+        for row in current:
+            if row["pixel_id"] == pixel_id:
+                row["linked_advertiser_ids"] = pixel["linked_advertiser_ids"]
+        store.replace_pixels(current)
+        store.audit("pixel_share", pixel_id, _actor(), request.remote_addr or "")
+        return jsonify({"ok": True, "linked_advertiser_ids": pixel["linked_advertiser_ids"]})
+
+    @app.post("/api/dry-run")
+    @feature_required("wizard")
+    def api_dry_run():
+        spec = builder.spec_from_form(request.form) if request.form else (request.get_json(silent=True) or {}).get("spec")
+        if isinstance(spec, dict) and "campaign" in spec:
+            parsed = spec
+        else:
+            parsed = builder.spec_from_form(request.form)
+        errors = builder.validate(parsed)
+        sample = (session.get("selected") or ["0"])[0]
+        from guard import Verdict, check_spec, load_guard
+
+        account = next((row for row in store.list_accounts() if row["advertiser_id"] == sample), {"advertiser_id": sample, "currency": ""})
+        resolved, budget_error = builder.spec_for_account(parsed, account)
+        if budget_error:
+            errors = list(errors) + [budget_error]
+        checked = resolved if not budget_error else parsed
+        _pixel, event_error = builder.resolve_pixel_event(
+            checked,
+            account,
+            store.list_pixels(),
+            (request.form.get("pixel_id") or "").strip(),
+            (request.form.get("optimization_event") or "").strip(),
+        )
+        if event_error:
+            errors = list(errors) + [event_error]
+        bodies = {}
+        if not errors:
+            version = session.get("wizard_draft_id") or "preview"
+            bodies = _stamp_bodies(builder.payloads(sample, checked), version, sample, 0)
+        verdict = check_spec(load_guard(store), checked, account) if not budget_error else Verdict("block", [budget_error])
+        return jsonify({"ok": not errors, "errors": errors, "payloads": bodies, "guard": {"status": verdict.status, "reasons": verdict.reasons}})
+
+    @app.post("/bulk/row-check")
+    @feature_required("bulk")
+    def bulk_row_check():
+        """Chặn / mở một dòng theo pixel và sự kiện đang chọn. Không ghi nháp, không đổi pixel."""
+        spec = _load_draft()
+        adv = (request.form.get("advertiser_id") or "").strip()
+        if not spec or not adv:
+            return jsonify({"ok": False, "blocked": True, "errors": ["Không còn mẫu nháp."]}), 400
+        account = next((row for row in store.list_accounts() if str(row["advertiser_id"]) == adv), None)
+        if account is None:
+            return jsonify({"ok": False, "blocked": True, "errors": ["Không có tài khoản này."]}), 400
+        pixels = store.list_pixels()
+        identities = store.list_identities()
+        posted_pixel = (request.form.get("pixel_id") or "").strip()
+        posted_event = (request.form.get("event") or "").strip()
+        account_spec, budget_error = builder.spec_for_account(spec, account)
+        errors: list[str] = []
+        chosen_id = ""
+        if budget_error:
+            errors.append(budget_error)
+        else:
+            ident = builder.resolve_identity(account_spec, account, identities)
+            if isinstance(ident, str):
+                errors.append(ident)
+            chosen, event_error = builder.resolve_pixel_event(
+                account_spec, account, pixels, posted_pixel, posted_event
+            )
+            if event_error:
+                errors.append(event_error)
+            elif chosen:
+                chosen_id = str(chosen.get("pixel_id") or "")
+                group = account_spec.setdefault("adgroup", {})
+                group["pixel_id"] = chosen_id
+                group["pixel_by_account"] = {adv: chosen_id}
+                if posted_event:
+                    group["optimization_event"] = posted_event
+            if not event_error:
+                for item in builder.precheck_row(account_spec, account, pixels, identities)["errors"]:
+                    if item not in errors:
+                        errors.append(item)
+        return jsonify(
+            {
+                "ok": True,
+                "blocked": bool(errors),
+                "errors": errors,
+                "pixel_id": chosen_id or posted_pixel,
+                "event": posted_event,
+            }
+        )
+
+    @app.route("/bulk/prepare", methods=["GET", "POST"])
+    @app.route("/bulk_mapping", methods=["GET", "POST"])
+    @app.route("/bulk-mapping", methods=["GET", "POST"])
+    @feature_required("bulk")
+    def bulk_prepare():
+        if request.method == "POST":
+            chosen = request.form.getlist("ids") or request.form.getlist("advertiser_ids")
+            if chosen:
+                session["selected"] = chosen
+            template_id = request.form.get("template_id") or ""
+            if template_id.isdigit():
+                stored = store.get_template(int(template_id))
+                if stored:
+                    spec = stored.get("spec") or {}
+                    if "campaign" in spec:
+                        ready = spec
+                    else:
+                        ready = _template_to_spec(builder.TemplateData(spec))
+                    _remember_draft(ready, stored.get("name") or "Mẫu")
+                    session["wizard_template_id"] = int(template_id)
+                    session["wizard_template_name"] = stored.get("name") or "Mẫu"
+        spec = _load_draft()
+        if spec is None:
+            flash("Không còn mẫu nháp. Hãy tạo lại từ wizard. Không có chiến dịch nào được tạo.")
+            spec = builder.empty_spec()
+        selected = session.get("selected") or []
+        accounts = [row for row in store.list_accounts() if not selected or row["advertiser_id"] in selected]
+        pixels = store.list_pixels()
+        identities = store.list_identities()
+        opts = []
+        for account in accounts:
+            resolved, budget_error = builder.spec_for_account(spec, account)
+            check = builder.precheck_row(spec, account, pixels, identities)
+            from guard import check_spec, load_guard
+
+            if not budget_error:
+                verdict = check_spec(load_guard(store), resolved, account)
+                if verdict.status == "block":
+                    check["errors"].extend(verdict.reasons)
+                elif verdict.status == "warn":
+                    check["warnings"].extend(verdict.reasons)
+            ident = builder.resolve_identity(resolved, account, identities)
+            owned = [item for item in pixels if str(account["advertiser_id"]) in builder.pixel_links(item)]
+            opts.append(
+                {
+                    "advertiser_id": account["advertiser_id"],
+                    "name": account.get("name") or "",
+                    "currency": account.get("currency") or "?",
+                    "pixels": [
+                        {
+                            "pixel_id": item.get("pixel_id"),
+                            "pixel_name": item.get("name") or item.get("pixel_name"),
+                            "activity_status": item.get("activity_status") or "",
+                            "events": [builder.event_code(ev) for ev in item.get("events") or []],
+                        }
+                        for item in owned
+                    ],
+                    "identities": [item for item in identities if str(item.get("advertiser_id")) == str(account["advertiser_id"])],
+                    "errors": check["warnings"],
+                    "precheck": check["errors"],
+                    "auto": {
+                        "pixel_id": str((builder.resolve_pixel_event(spec, account, pixels)[0] or {}).get("pixel_id") or ""),
+                        "optimization_event": (spec.get("adgroup") or {}).get("optimization_event") or "",
+                        "identity_id": ident.get("identity_id") if isinstance(ident, dict) else "",
+                    },
+                }
+            )
+        view = _labels().merged_template(spec)
+        return render(
+            "bulk_mapping.html",
+            tpl={"id": session.get("wizard_template_id") or 0, "name": session.get("wizard_template_name") or "Chiến dịch"},
+            t=view,
+            opts=opts,
+        )
+
+    @app.post("/bulk")
+    @app.post("/bulk/start")
+    @app.post("/run-real")
+    @feature_required("bulk")
+    def bulk_start():
+        spec = _load_draft()
+        if request.form.get("campaign_name"):
+            spec = builder.spec_from_form(request.form)
+            _remember_draft(spec, spec.get("campaign", {}).get("campaign_name") or "Chiến dịch")
+        if not spec or not (spec.get("campaign") or {}).get("campaign_name"):
+            flash("Không còn mẫu nháp. Hãy tạo lại từ wizard. Không có chiến dịch nào được tạo.")
+            return redirect(url_for("template_edit"))
+        explicit_run = request.form.get("action") == "run" or request.path == "/run-real"
+        if request.form.get("action") == "dry_run" or request.form.get("dry_run") in ("1", "on", "true"):
+            dry_run = True
+        elif explicit_run:
+            dry_run = False
+        else:
+            dry_run = True
+        posted_adv = request.form.getlist("adv")
+        posted_ids = request.form.getlist("ids")
+        posted_enabled = request.form.getlist("enabled") or request.form.getlist("advertiser_ids")
+        if posted_adv:
+            enabled = [adv for adv in posted_adv if request.form.get(f"include_{adv}")]
+        elif posted_ids or posted_enabled:
+            enabled = list(posted_ids or posted_enabled)
+        else:
+            enabled = []
+        accounts = {row["advertiser_id"]: row for row in store.list_accounts()}
+        if posted_adv or posted_ids or posted_enabled:
+            enabled = [adv for adv in enabled if adv in accounts]
+        pixel_rows = store.list_pixels()
+        identities = store.list_identities()
+        from guard import check_spec, load_guard
+
+        guard_config = load_guard(store)
+        items = []
+        guard_verdicts = []
+        skipped: list[str] = []
+        selected_budgets: list[float | None] = []
+        for adv_id in enabled:
+            account = accounts.get(adv_id) or {"advertiser_id": adv_id, "currency": ""}
+            preview, preview_error = builder.spec_for_account(spec, account)
+            amount = None
+            if not preview_error:
+                level = preview.get("campaign") if (preview.get("campaign") or {}).get("budget_optimize_on") else preview.get("adgroup")
+                try:
+                    number = float((level or {}).get("budget") or 0)
+                except (TypeError, ValueError):
+                    number = 0
+                amount = number if number > 0 else None
+            selected_budgets.append(amount)
+        for index, adv_id in enumerate(enabled):
+            account = accounts.get(adv_id) or {"advertiser_id": adv_id, "currency": ""}
+            account_spec, budget_error = builder.spec_for_account(spec, account)
+            if budget_error:
+                skipped.append(f"{account.get('name') or adv_id}: {budget_error}")
+                continue
+            posted_identity = (request.form.get(f"identity_{adv_id}") or "").strip()
+            ident = builder.resolve_identity(account_spec, account, identities, posted=posted_identity or None)
+            if isinstance(ident, str):
+                skipped.append(f"{account.get('name') or adv_id}: {ident}")
+                continue
+            account_spec.setdefault("ad", {})
+            account_spec["ad"]["identity_type"] = ident["identity_type"]
+            account_spec["ad"]["identity_id"] = ident["identity_id"]
+            account_spec["ad"]["identity_authorized_bc_id"] = ident.get("identity_authorized_bc_id") or ""
+            posted_pixel = (request.form.get(f"pixel_{adv_id}") or "").strip()
+            wanted_event = (request.form.get(f"event_{adv_id}") or "").strip() or str(
+                (account_spec.get("adgroup") or {}).get("optimization_event") or ""
+            )
+            chosen, event_error = builder.resolve_pixel_event(account_spec, account, pixel_rows, posted_pixel, wanted_event)
+            if event_error:
+                skipped.append(f"{account.get('name') or adv_id}: {event_error}")
+                continue
+            chosen_pixel = str((chosen or {}).get("pixel_id") or "")
+            if chosen_pixel:
+                account_spec.setdefault("adgroup", {})["pixel_id"] = chosen_pixel
+                account_spec["adgroup"]["pixel_by_account"] = {adv_id: chosen_pixel}
+                account_spec["adgroup"]["optimization_event"] = wanted_event
+            row_errors = builder.precheck_row(account_spec, account, pixel_rows, identities)["errors"]
+            if row_errors:
+                skipped.append(f"{account.get('name') or adv_id}: {row_errors[0]}")
+                continue
+            peers = [value for other, value in zip(enabled, selected_budgets) if other != adv_id and value]
+            verdict = check_spec(guard_config, account_spec, account, peers=peers)
+            guard_verdicts.append(verdict)
+            if verdict.status == "block":
+                skipped.append(f"{account.get('name') or adv_id}: {' '.join(verdict.reasons)}")
+                continue
+            resolved = builder.resolve_pixel(account_spec, account, pixel_rows)
+            items.append(
+                {
+                    "advertiser_id": adv_id,
+                    "bc_id": account.get("bc_id") or "",
+                    "overrides": {
+                        "_item_index": len(items),
+                        "campaign_name": (request.form.get(f"name_{adv_id}") or "").strip(),
+                        "budget": str(
+                            (account_spec.get("campaign") or {}).get("budget")
+                            if (account_spec.get("campaign") or {}).get("budget_optimize_on")
+                            else (account_spec.get("adgroup") or {}).get("budget")
+                            or ""
+                        ),
+                        "landing_page_url": (request.form.get(f"url_{adv_id}") or "").strip(),
+                        "pixel_id": chosen_pixel or (resolved["pixel_id"] if resolved else ""),
+                        "optimization_event": str((account_spec.get("adgroup") or {}).get("optimization_event") or ""),
+                        "identity_type": ident["identity_type"],
+                        "identity_id": ident["identity_id"],
+                        "identity_authorized_bc_id": ident.get("identity_authorized_bc_id") or "",
+                    },
+                }
+            )
+        if not items:
+            detail = "; ".join(skipped[:8])
+            flash(("Không có tài khoản nào sẵn sàng. " + detail).strip() if enabled else "Chưa chọn tài khoản.")
+            return redirect(url_for("bulk_prepare"))
+        if skipped:
+            flash("Bỏ qua: " + "; ".join(skipped[:8]))
+        if not dry_run:
+            import guard as guard_mod
+
+            refusal = guard_mod.authorize_money_write(
+                [verdict for verdict in guard_verdicts if verdict.status != "block"],
+                confirmed=request.form.get("guard_confirm") == "1",
+                store=store,
+            )
+            if refusal:
+                flash(refusal)
+                return redirect(url_for("bulk_prepare"))
+        if not dry_run and store.get_setting("launch_halt") == "1":
+            flash("Đang dừng khẩn cấp. Quản trị phải bỏ chặn trước khi tạo chiến dịch.")
+            return redirect(url_for("bulk_prepare"))
+        message = guard_account_count(len(items))
+        if message:
+            flash(message)
+            return redirect(url_for("bulk_prepare"))
+        saved_name = (session.get("wizard_template_name") or "").strip()
+        posted_name = (request.form.get("job_name") or "").strip()
+        if posted_name and "{" not in posted_name:
+            name = posted_name
+        elif saved_name and "{" not in saved_name:
+            name = saved_name
+        else:
+            name = posted_name or saved_name or (spec["campaign"].get("campaign_name") or "Chiến dịch")
+        draft_id = session.get("wizard_draft_id") or ""
+        if not dry_run:
+            if not store.claim_launch(draft_id):
+                flash("Mẫu nháp đã được dùng để tạo thật. Không tạo thêm chiến dịch.")
+                return redirect(url_for("template_edit"))
+            session.pop("wizard_draft_id", None)
+        try:
+            job_id = jobs.enqueue(
+                name,
+                spec,
+                items,
+                dry_run=dry_run,
+                launch_version="" if dry_run else draft_id,
+                name_version=draft_id if dry_run else "",
+            )
+        except Exception:
+            if not dry_run:
+                store.release_launch(draft_id)
+            raise
+        if dry_run and draft_id:
+            store.set_setting(f"job_draft:{job_id}", draft_id)
+        elif not dry_run:
+            store.complete_launch(draft_id, job_id)
+            store.delete_wizard_draft(draft_id)
+        store.audit("bulk" if dry_run else "run-real", f"job {job_id}", _actor(), request.remote_addr or "")
+        flash("Đã tạo tác vụ kiểm tra." if dry_run else "Đã chạy tạo chiến dịch thật.")
+        return redirect(url_for("job_view", jid=job_id))
+
+    @app.get("/jobs")
+    @feature_required("bulk")
+    def jobs_list():
+        rows = []
+        for job in store.list_jobs():
+            job["ok"] = job.get("success_count") or 0
+            job["failed"] = job.get("failed_count") or 0
+            job["template_name"] = _display_job_name(job, store)
+            rows.append(job)
+        return render("jobs_list.html", jobs=rows, launch_halted=store.get_setting("launch_halt") == "1")
+
+    def _job_view_template(spec: dict):
+        return _labels().merged_template(spec or {})
+
+    @app.get("/jobs/<int:jid>")
+    @feature_required("bulk")
+    def job_view(jid: int):
+        job = store.get_job(jid)
+        if not job:
+            abort(404)
+        job["template_name"] = _display_job_name(job, store)
+        version = store.get_setting(f"job_draft:{jid}") or store.get_setting(f"job_version:{jid}") or ""
+        promoted = store.get_setting(f"launched:{version}") if version else ""
+        covered = store.covered_advertisers(version) if version else set()
+        followup = []
+        recheck = []
+        for item in job["items"]:
+            if item["status"] != "success" or str(item["advertiser_id"]) in covered:
+                continue
+            claim = store.get_launch_claim(version, str(item["advertiser_id"])) if version else None
+            if claim and claim.get("status") == "unknown":
+                recheck.append(item)
+            else:
+                followup.append(item)
+        conflicts = []
+        if version:
+            for item in job["items"]:
+                claim = store.get_launch_claim(version, str(item["advertiser_id"]))
+                if claim and claim.get("status") == "conflict":
+                    conflicts.append({"advertiser_id": item["advertiser_id"], "error": item.get("error") or ""})
+        return render(
+            "job_view.html",
+            job=job,
+            t=_job_view_template(job.get("spec") or {}),
+            promoted_job_id=promoted if promoted.isdigit() else "",
+            launch_pending=str(promoted).startswith("pending"),
+            followup_count=len(followup) if promoted.isdigit() else 0,
+            recheck_count=len(recheck) if promoted.isdigit() else 0,
+            conflicts=conflicts,
+            launch_halted=store.get_setting("launch_halt") == "1",
+        )
+
+    @app.get("/api/jobs/<int:jid>")
+    @feature_required("bulk")
+    def job_api(jid: int):
+        job = store.get_job(jid)
+        if not job:
+            abort(404)
+        names = {row["advertiser_id"]: row for row in store.list_accounts()}
+        summary: dict[str, int] = {}
+        items = []
+        for index, item in enumerate(job["items"], start=1):
+            if item["status"] == "success" and (item.get("result") or {}).get("unconfirmed"):
+                status = "unconfirmed"
+            elif item["status"] == "success":
+                status = "ok" if job.get("dry_run") else "done"
+            else:
+                status = {"running": "checking"}.get(item["status"], item["status"])
+            summary[status] = summary.get(status, 0) + 1
+            result = item.get("result") or {}
+            created = result.get("created") or {}
+            payloads = result.get("payloads") or {}
+            sent_name = str((payloads.get("campaign") or {}).get("campaign_name") or "")
+            account = names.get(item["advertiser_id"]) or {}
+            note = item["error"] or ""
+            if job.get("dry_run") and sent_name and not note:
+                note = f"Tên gửi TikTok: {sent_name}"
+            warning = str(result.get("warning") or "")
+            items.append(
+                {
+                    "id": item["id"],
+                    "idx": index,
+                    "advertiser_id": item["advertiser_id"],
+                    "account_name": account.get("name") or item["advertiser_id"],
+                    "currency": account.get("currency") or "",
+                    "status": status,
+                    "error": item["error"],
+                    "campaign_id": created.get("campaign_id") or "",
+                    "adgroup_id": created.get("adgroup_id") or "",
+                    "ad_ids": created.get("ad_ids") or [],
+                    "error_vi": note,
+                    "warning": warning,
+                    "campaign_name": sent_name,
+                    "error_raw": "",
+                }
+            )
+        version = store.get_setting(f"job_version:{jid}") or ""
+        wait_note = ""
+        if version:
+            for item in job["items"]:
+                claim = store.get_launch_claim(version, str(item["advertiser_id"])) or {}
+                left = _seconds_until(str(claim.get("late_until") or ""))
+                if left and left > 0:
+                    wait_note = f"Đang chờ request trước đó có thể vẫn tới TikTok (còn khoảng {int(left) + 1} giây). Chưa tạo thêm."
+                    break
+            if not wait_note and store.late_reconcile_active(version):
+                wait_note = "Đang đối soát trễ. Bản tới muộn sẽ được tắt, rồi bật lại nếu mẫu chọn bật."
+        reenable_state = store.get_setting(f"reenable_state:{jid}") or ""
+        if reenable_state == "pending":
+            reenable_note = "Đang bật lại các object tới muộn."
+        elif reenable_state == "done":
+            reenable_note = "Đã bật lại xong."
+        else:
+            reenable_note = ""
+        return jsonify(
+            {
+                "id": job["id"],
+                "status": job["status"],
+                "dry_run": job["dry_run"],
+                "wait_note": wait_note,
+                "reenable_state": reenable_state,
+                "reenable_note": reenable_note,
+                "running": job["status"] in ("queued", "running"),
+                "summary": summary,
+                "items": items,
+            }
+        )
+
+    @app.get("/jobs/<int:jid>/export.csv")
+    @feature_required("bulk")
+    def job_export(jid: int):
+        job = store.get_job(jid)
+        if not job:
+            abort(404)
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        writer.writerow(["item_id", "advertiser_id", "status", "error", "result"])
+        for item in job["items"]:
+            writer.writerow([csv_cell(item["id"]), csv_cell(item["advertiser_id"]), csv_cell(item["status"]), csv_cell(item["error"] or ""), csv_cell(json.dumps(item["result"], ensure_ascii=False))])
+        data = io.BytesIO(buffer.getvalue().encode("utf-8-sig"))
+        return send_file(data, mimetype="text/csv", as_attachment=True, download_name=f"job-{jid}.csv")
+
+    @app.post("/jobs/<int:jid>/resolve")
+    @admin_required
+    def job_resolve(jid: int):
+        job = store.get_job(jid)
+        if not job:
+            abort(404)
+        version = store.get_setting(f"job_version:{jid}") or store.get_setting(f"job_draft:{jid}") or ""
+        advertiser_id = (request.form.get("advertiser_id") or "").strip()
+        campaign_id = (request.form.get("campaign_id") or "").strip()
+        adgroup_id = (request.form.get("adgroup_id") or "").strip()
+        ad_id = (request.form.get("ad_id") or "").strip()
+        advertisers = {str(item["advertiser_id"]) for item in job["items"]}
+        claim = store.get_launch_claim(version, advertiser_id) if version and advertiser_id else None
+        if advertiser_id not in advertisers or not claim or claim.get("status") != "conflict":
+            flash("Chỉ ghi nhận khi tài khoản thuộc lượt chạy này và đang trùng dấu. Chưa ghi nhận.")
+            return redirect(url_for("job_view", jid=jid))
+        if not campaign_id:
+            flash("Cần campaign ID đúng của tài khoản đó. Chưa ghi nhận.")
+            return redirect(url_for("job_view", jid=jid))
+        try:
+            owned = jobs.runner.owns(advertiser_id, {"campaign_id": campaign_id, "adgroup_id": adgroup_id, "ad_ids": [ad_id] if ad_id else []})
+        except TikTokError as exc:
+            flash(f"Không đọc được TikTok để kiểm ID: {exc}")
+            return redirect(url_for("job_view", jid=jid))
+        if owned.get("campaign_id") != campaign_id or (adgroup_id and owned.get("adgroup_id") != adgroup_id) or (ad_id and ad_id not in (owned.get("ad_ids") or [])):
+            flash("ID không thuộc tài khoản này. Chưa ghi nhận.")
+            return redirect(url_for("job_view", jid=jid))
+        if not store.resolve_launch_claim(version, advertiser_id, campaign_id, owned.get("adgroup_id") or "", (owned.get("ad_ids") or [""])[0]):
+            flash("Không ghi nhận được vì claim không còn ở trạng thái trùng dấu.")
+            return redirect(url_for("job_view", jid=jid))
+        store.audit("resolve-claim", f"{version} {advertiser_id} {campaign_id}", _actor(), request.remote_addr or "")
+        flash("Đã ghi nhận ID. Bấm Chạy lại để tạo phần còn thiếu.")
+        return redirect(url_for("job_view", jid=jid))
+
+    @app.post("/jobs/<int:jid>/retry")
+    @feature_required("bulk")
+    def job_retry(jid: int):
+        if store.get_setting("launch_halt") == "1":
+            flash("Đang dừng khẩn cấp. Quản trị phải bỏ chặn trước khi chạy lại.")
+            return redirect(url_for("job_view", jid=jid))
+        item_id = request.form.get("item_id")
+        refusal = jobs.retry_failed(jid, int(item_id) if item_id else None, confirmed=request.form.get("guard_confirm") == "1")
+        if refusal:
+            flash(refusal)
+            return redirect(url_for("job_view", jid=jid))
+        store.audit("retry", str(jid), _actor(), request.remote_addr or "")
+        return redirect(url_for("job_view", jid=jid))
+
+    @app.post("/jobs/<int:jid>/run-real")
+    @feature_required("bulk")
+    def job_run_real(jid: int):
+        job = store.get_job(jid)
+        if not job:
+            abort(404)
+        if not job.get("dry_run"):
+            flash("Chỉ chạy thật từ một lượt kiểm tra trước chưa tạo quảng cáo.")
+            return redirect(url_for("job_view", jid=jid))
+        if store.get_setting("launch_halt") == "1":
+            flash("Đang dừng khẩn cấp. Quản trị phải bỏ chặn trước khi tạo chiến dịch.")
+            return redirect(url_for("job_view", jid=jid))
+        ready = [item for item in job["items"] if item["status"] == "success"]
+        message = guard_account_count(len(ready))
+        if message:
+            flash(message)
+            return redirect(url_for("job_view", jid=jid))
+        if not ready:
+            flash("Không có tài khoản đạt kiểm tra.")
+            return redirect(url_for("job_view", jid=jid))
+        import guard as guard_mod
+
+        paired = list(zip(ready, guard_mod.verdicts_for_launch(store, job.get("spec") or {}, ready)))
+        ready = [item for item, verdict in paired if verdict.status != "block"]
+        refusal = guard_mod.authorize_money_write(
+            [verdict for _, verdict in paired if verdict.status != "block"],
+            confirmed=request.form.get("guard_confirm") == "1",
+            store=store,
+        )
+        if refusal or not ready:
+            if not refusal:
+                reasons = [reason for _, verdict in paired if verdict.status == "block" for reason in (verdict.reasons or [])]
+                refusal = ("Budget Guard chặn: " + " ".join(reasons)) if reasons else "Budget Guard chặn mọi tài khoản của lượt này."
+            flash(refusal)
+            return redirect(url_for("job_view", jid=jid))
+        try:
+            pixels = store.list_pixels()
+        except Exception:
+            flash("Không đọc được danh sách pixel. Đồng bộ lại rồi thử.")
+            return redirect(url_for("job_view", jid=jid))
+        accounts = {row["advertiser_id"]: row for row in store.list_accounts()}
+        kept_ready = []
+        pixel_notes = []
+        for item in ready:
+            account = accounts.get(str(item.get("advertiser_id"))) or {"advertiser_id": item.get("advertiser_id"), "currency": ""}
+            overrides = item.get("overrides") or {}
+            _pixel, event_error = builder.resolve_pixel_event(
+                job.get("spec") or {},
+                account,
+                pixels,
+                str(overrides.get("pixel_id") or ""),
+                str(overrides.get("optimization_event") or ""),
+            )
+            if event_error:
+                pixel_notes.append(f"{account.get('name') or item.get('advertiser_id')}: {event_error}")
+            else:
+                kept_ready.append(item)
+        ready = kept_ready
+        if pixel_notes and ready:
+            flash("Bỏ qua: " + "; ".join(pixel_notes[:8]))
+        if not ready:
+            flash("; ".join(pixel_notes[:8]) or "Sự kiện tối ưu không thuộc pixel đã chọn.")
+            return redirect(url_for("job_view", jid=jid))
+        version = store.get_setting(f"job_draft:{jid}") or f"job:{jid}"
+        existing = store.get_setting(f"launched:{version}")
+        if existing.startswith("pending"):
+            flash("Đang tạo thật. Nếu trạng thái bị kẹt, quản trị dùng Gỡ kẹt.")
+            return redirect(url_for("job_view", jid=jid))
+        if not existing:
+            if not store.claim_launch(version):
+                flash("Lượt kiểm tra này đã được chạy thật. Không tạo thêm chiến dịch.")
+                return redirect(url_for("job_view", jid=jid))
+            chosen = ready
+            claimed: list[str] = []
+        else:
+            covered = store.covered_advertisers(version)
+            stuck = store.stuck_pending_jobs(version)
+            stuck_accounts: set[str] = set()
+            resumed = False
+            cancelled_stuck = False
+            for stuck_id in stuck:
+                if store.get_setting(f"job_cancel:{stuck_id}") == "1":
+                    cancelled_stuck = True
+                    continue
+                stuck_job = store.get_job(stuck_id) or {}
+                for stuck_item in stuck_job.get("items") or []:
+                    if stuck_item["status"] == "pending":
+                        stuck_accounts.add(str(stuck_item["advertiser_id"]))
+                if jobs.resume_stuck(stuck_id, confirmed=request.form.get("guard_confirm") == "1"):
+                    resumed = True
+            chosen = [item for item in ready if str(item["advertiser_id"]) not in covered and str(item["advertiser_id"]) not in stuck_accounts]
+            claimed = store.claim_accounts(version, [str(item["advertiser_id"]) for item in chosen])
+            chosen = [item for item in chosen if str(item["advertiser_id"]) in claimed]
+            if not chosen:
+                store.release_cancelled_account_locks(version, [str(item["advertiser_id"]) for item in ready])
+                chosen = [item for item in ready if str(item["advertiser_id"]) not in covered and str(item["advertiser_id"]) not in stuck_accounts]
+                claimed = store.claim_accounts(version, [str(item["advertiser_id"]) for item in chosen])
+                chosen = [item for item in chosen if str(item["advertiser_id"]) in claimed]
+            if not chosen:
+                waiting = False
+                for real_id in store.real_job_ids(version):
+                    real_job = store.get_job(real_id) or {}
+                    if real_job.get("status") in ("queued", "running"):
+                        waiting = True
+                if not waiting:
+                    for item in ready:
+                        claim = store.get_launch_claim(version, str(item["advertiser_id"])) or {}
+                        left = _seconds_until(str(claim.get("late_until") or ""))
+                        if (left and left > 0) or int(claim.get("inflight_job") or 0):
+                            waiting = True
+                if resumed:
+                    flash("Đang chạy lại tài khoản bị kẹt.")
+                elif cancelled_stuck:
+                    flash("Lượt đã huỷ.")
+                elif waiting:
+                    flash("Đang chờ request trước đó trên TikTok. Chưa tạo thêm.")
+                else:
+                    flash("Không còn tài khoản chưa có chiến dịch.")
+                return redirect(url_for("job_view", jid=jid))
+        try:
+            fresh = jobs.enqueue(
+                job.get("name") or "Tạo thật",
+                job.get("spec") or {},
+                [{"advertiser_id": item["advertiser_id"], "bc_id": item.get("bc_id") or "", "overrides": item.get("overrides") or {}} for item in chosen],
+                dry_run=False,
+                launch_version=version,
+            )
+        except Exception:
+            if not existing:
+                store.release_launch(version)
+            for advertiser_id in claimed:
+                store.release_account(version, advertiser_id)
+            raise
+        store.complete_launch(version, fresh)
+        if not version.startswith("job:"):
+            store.delete_wizard_draft(version)
+            if session.get("wizard_draft_id") == version:
+                session.pop("wizard_draft_id", None)
+        return redirect(url_for("job_view", jid=fresh))
+
+    @app.post("/jobs/<int:jid>/unstick")
+    @admin_required
+    @feature_required("bulk")
+    def job_unstick(jid: int):
+        job = store.get_job(jid)
+        if not job:
+            abort(404)
+        version = store.get_setting(f"job_draft:{jid}") or f"job:{jid}"
+        before = len(store.list_jobs())
+        changed = store.recover_stuck_launches(90, only_version=version)
+        if not changed:
+            current = store.get_setting(f"launched:{version}")
+            if current.isdigit():
+                flash(f"Lượt này đã gắn với job {current}. Không tạo thêm.")
+            elif str(current).startswith("pending"):
+                flash("Đang tạo, thử lại sau 90 giây.")
+            else:
+                flash("Không có trạng thái kẹt để gỡ.")
+        else:
+            flash("Đã gỡ trạng thái kẹt. Không tạo chiến dịch mới.")
+        if len(store.list_jobs()) != before:
+            flash("Gỡ kẹt không được tạo chiến dịch mới.")
+        return redirect(url_for("job_view", jid=jid))
+
+    @app.post("/jobs/launch-halt/clear")
+    @admin_required
+    def clear_launch_halt():
+        store.set_setting("launch_halt", "0")
+        store.audit("launch_halt_clear", "admin bỏ chặn tạo chiến dịch", _actor(), request.remote_addr or "")
+        jobs.resume_after_halt(confirmed=request.form.get("guard_confirm") == "1")
+        flash("Đã bỏ chặn. Lượt đang kẹt sẽ được chạy lại.")
+        return redirect(url_for("jobs_list"))
+
+    @app.post("/jobs/<int:jid>/cancel")
+    @feature_required("bulk")
+    def job_cancel(jid: int):
+        job = store.get_job(jid)
+        if not job:
+            abort(404)
+        if job["status"] not in ("queued", "running", "stopped"):
+            flash("Chỉ huỷ được lượt đang chờ, đang chạy hoặc đã dừng.")
+            return redirect(url_for("job_view", jid=jid))
+        store.set_setting(f"job_cancel:{jid}", "1")
+        version = store.get_setting(f"job_version:{jid}") or store.get_setting(f"job_draft:{jid}") or ""
+        store.release_job_claims(version, jid)
+        store.update_job_status(jid, "cancelled")
+        for item in job["items"]:
+            if item["status"] in ("pending", "queued"):
+                store.update_item(item["id"], "cancelled", error="Đã huỷ.")
+        store.audit("job_cancel", str(jid), _actor(), request.remote_addr or "")
+        flash("Đã huỷ lượt chạy. Lượt này sẽ không tự tạo tiếp.")
+        return redirect(url_for("job_view", jid=jid))
+
+    @app.post("/jobs/<int:jid>/campaigns/delete")
+    @admin_required
+    @feature_required("bulk")
+    def job_delete_campaign(jid: int):
+        job = store.get_job(jid)
+        if not job:
+            abort(404)
+        if request.form.get("irreversible") != "1":
+            return ("Cần đánh dấu «Tôi hiểu thao tác này không hoàn tác được» trước khi xoá.", 400)
+        advertiser_id = (request.form.get("advertiser_id") or "").strip()
+        campaign_id = (request.form.get("campaign_id") or "").strip()
+        owned = False
+        for item in job["items"]:
+            created = ((item.get("result") or {}).get("created")) or {}
+            if str(item.get("advertiser_id")) == advertiser_id and str(created.get("campaign_id") or "") == campaign_id:
+                owned = True
+                break
+        if not owned or not campaign_id:
+            flash("Chỉ xoá chiến dịch do lượt này tạo.")
+            return redirect(url_for("job_view", jid=jid))
+        try:
+            import money_gateway
+
+            api = client()
+            money_gateway.send_status(
+                api,
+                advertiser_id,
+                "campaign",
+                [campaign_id],
+                "DELETE",
+                "",
+                money_gateway.Intent(
+                    store=store,
+                    kind="delete",
+                    advertiser_id=advertiser_id,
+                    level="campaign",
+                    object_id=campaign_id,
+                    field="operation_status",
+                    user_confirmed=True,
+                    actor=_actor(),
+                    source="campaign_delete",
+                    allow_cancelled=True,
+                ),
+            )
+        except money_gateway.MoneyRefused as exc:
+            flash(str(exc))
+            return redirect(url_for("job_view", jid=jid))
+        except TikTokError as exc:
+            flash(f"Không xoá được chiến dịch: {exc}")
+            return redirect(url_for("job_view", jid=jid))
+        note_status_write("campaign", [campaign_id], "DELETE")
+        store.audit("campaign_delete", f"{advertiser_id} {campaign_id}", _actor(), request.remote_addr or "")
+        flash("Đã gửi lệnh xoá. Danh sách TikTok có thể còn hiện chiến dịch khoảng 1 phút.")
+        return redirect(url_for("job_view", jid=jid))
+
+    @app.post("/jobs/<int:jid>/reenable")
+    @admin_required
+    @feature_required("bulk")
+    def job_reenable(jid: int):
+        job = store.get_job(jid)
+        if not job:
+            abort(404)
+        if job.get("dry_run"):
+            flash("Lượt kiểm tra không có quảng cáo để bật lại.")
+            return redirect(url_for("job_view", jid=jid))
+        if job.get("status") != "cancelled":
+            flash("Chỉ bật lại được lượt đã huỷ.")
+            return redirect(url_for("job_view", jid=jid))
+        if store.get_setting("launch_halt") == "1":
+            flash("Đang dừng khẩn cấp. Không bật lại.")
+            return redirect(url_for("job_view", jid=jid))
+        from guard import authorize_money_write
+
+        locked = authorize_money_write([], confirmed=True, store=store)
+        if locked:
+            flash(locked)
+            return redirect(url_for("job_view", jid=jid))
+        desired = str(((job.get("spec") or {}).get("campaign") or {}).get("operation_status") or "DISABLE").upper()
+        if desired != "ENABLE":
+            flash("Mẫu chọn tắt, không bật lại.")
+            return redirect(url_for("job_view", jid=jid))
+        version = store.get_setting(f"job_version:{jid}") or ""
+        spec = job.get("spec") or {}
+        mode = spec.get("mode") or ""
+
+        if version:
+            for item in job["items"]:
+                adv = str(item["advertiser_id"])
+                claim = store.get_launch_claim(version, adv)
+                owner = int((claim or {}).get("job_id") or 0)
+                if owner != jid and jobs._owner_is_live(owner):
+                    continue
+                with jobs.late_lock(version, adv):
+                    store.protect_late_reconcile(version, adv)
+        api = client()
+        errors: list[str] = []
+        turned = 0
+        saw_group = False
+        saw_ad = False
+        armed_late = False
+        enabled: list[tuple[str, dict]] = []
+        id_notes: list[str] = []
+        bodies = {
+            "mode": mode,
+            "campaign": spec.get("campaign") or {"operation_status": desired},
+            "adgroup": spec.get("adgroup") or {},
+            "ad": spec.get("ad") or {},
+        }
+        halted_midway = False
+        attempted: list[tuple[str, dict]] = []
+        for item in job["items"]:
+            if store.get_setting("launch_halt") == "1":
+                halted_midway = True
+                break
+            adv = str(item["advertiser_id"])
+            created = dict(((item.get("result") or {}).get("created")) or {})
+            claim = store.get_launch_claim(version, adv) if version else None
+            late = store.get_late_reconcile(version, adv) if version else None
+            late_created = dict((late or {}).get("created") or {})
+            owner = int((claim or {}).get("job_id") or 0)
+            late_owner = int((late or {}).get("job_id") or 0)
+            ours = late_owner in (0, jid)
+            if owner != jid and jobs._owner_is_live(owner):
+                continue
+            if late and ours and (int(late.get("arm_enable") or 0) or int(late.get("protect_claim") or 0)):
+                armed_late = True
+            if owner not in (0, jid):
+                created = late_created if ours else {}
+            elif claim or late_created:
+                created = {
+                    "campaign_id": created.get("campaign_id") or (claim or {}).get("campaign_id") or late_created.get("campaign_id") or "",
+                    "adgroup_id": created.get("adgroup_id") or (claim or {}).get("adgroup_id") or late_created.get("adgroup_id") or "",
+                    "ad_ids": list(
+                        created.get("ad_ids")
+                        or ([claim["ad_id"]] if claim and claim.get("ad_id") else late_created.get("ad_ids") or [])
+                    ),
+                }
+            if not (created.get("campaign_id") or created.get("adgroup_id") or created.get("ad_ids")):
+                continue
+            if store.get_setting("launch_halt") == "1":
+                halted_midway = True
+                break
+            locked = authorize_money_write([], confirmed=True, store=store)
+            if locked:
+                flash(locked)
+                break
+            attempted.append((adv, created))
+            note = jobs.runner._reenable_parents(api, adv, created, bodies)
+            if note:
+                errors.append(note)
+            else:
+                turned += 1
+                enabled.append((adv, created))
+                parts = [f"campaign {created['campaign_id']}"] if created.get("campaign_id") else []
+                if created.get("adgroup_id"):
+                    saw_group = True
+                    parts.append(f"adgroup {created['adgroup_id']}")
+                if created.get("ad_ids"):
+                    saw_ad = True
+                    parts.append("ad " + ",".join(str(item_id) for item_id in created["ad_ids"]))
+                if parts:
+                    id_notes.append(f"{adv} " + " ".join(parts))
+        if version and not (halted_midway or store.get_setting("launch_halt") == "1"):
+            still_armed = False
+            for item in job["items"]:
+                adv = str(item["advertiser_id"])
+                late = store.get_late_reconcile(version, adv) or {}
+                if int(late.get("job_id") or 0) in (0, jid):
+                    store.mark_late_due(version, adv)
+            jobs.reconcile_late()
+            for item in job["items"]:
+                adv = str(item["advertiser_id"])
+                late = store.get_late_reconcile(version, adv) or {}
+                if int(late.get("job_id") or 0) in (0, jid) and int(late.get("arm_enable") or 0):
+                    still_armed = True
+                    store.schedule_late_next(version, adv, 1, bump=False)
+            if still_armed:
+                store.set_setting(f"reenable_state:{jid}", "pending")
+            elif turned or armed_late:
+                store.set_setting(f"reenable_state:{jid}", "done")
+        if halted_midway or store.get_setting("launch_halt") == "1":
+            warnings: list[str] = []
+            for adv, created in attempted:
+                warnings.extend(jobs.runner._disable_all(api, adv, created, mode) or [])
+                if version:
+                    if not store.get_late_reconcile(version, adv):
+                        store.schedule_late_reconcile(version, adv, jid, 0, mode or "manual", bodies, created, False, 30)
+                    store.mark_late_due(version, adv)
+            detail = f"{jid} dừng khẩn cấp trong lúc bật lại"
+            if warnings:
+                detail += " " + "; ".join(warnings)
+            store.audit("reenable_failed", detail, _actor(), request.remote_addr or "")
+            failed = [note for note in errors if "Không tắt" in note]
+            failed.extend(warnings)
+            if failed:
+                flash("Đang dừng khẩn cấp. Chưa tắt được: " + "; ".join(failed))
+            else:
+                flash("Đang dừng khẩn cấp. Đã tắt lại những gì vừa bật.")
+            return redirect(url_for("job_view", jid=jid))
+        if errors:
+            detail = "; ".join(errors)
+            store.audit("reenable_failed", f"{jid} {detail}", _actor(), request.remote_addr or "")
+            flash("Không bật lại được: " + detail)
+        elif not turned and armed_late:
+            enabled_bits: list[str] = []
+            if version:
+                for item in job["items"]:
+                    late = store.get_late_reconcile(version, str(item["advertiser_id"])) or {}
+                    created = late.get("created") or {}
+                    bits = []
+                    if created.get("campaign_id"):
+                        bits.append(f"campaign {created['campaign_id']}")
+                    if created.get("adgroup_id"):
+                        bits.append(f"adgroup {created['adgroup_id']}")
+                    ads = [str(ad_id) for ad_id in (created.get("ad_ids") or []) if ad_id]
+                    if ads:
+                        bits.append("ad " + ",".join(ads))
+                    if bits:
+                        enabled_bits.append(str(item["advertiser_id"]) + " " + " ".join(bits))
+            if enabled_bits and store.get_setting(f"reenable_state:{jid}") == "done":
+                store.audit("reenable", f"{jid} bật lại qua đối soát trễ: " + "; ".join(enabled_bits), _actor(), request.remote_addr or "")
+            else:
+                store.audit("reenable", f"{jid} giao đối soát trễ bật lại", _actor(), request.remote_addr or "")
+            flash("Đã giao cho đối soát trễ bật lại các object tới muộn.")
+        elif not turned:
+            flash("Không có chiến dịch của lượt này để bật lại.")
+        else:
+            detail = f"{jid} bật lại {turned} tài khoản"
+            if id_notes:
+                detail += ": " + "; ".join(id_notes)
+            store.audit("reenable", detail, _actor(), request.remote_addr or "")
+            label = "chiến dịch"
+            if saw_group:
+                label += ", nhóm"
+            if saw_ad:
+                label += " và quảng cáo"
+            flash(f"Đã bật lại {label}.")
+        return redirect(url_for("job_view", jid=jid))
+
+    @app.post("/delete")
+    def delete_route():
+        kind = request.form.get("kind") or "job"
+        raw_id = request.form.get("id") or ""
+        if not raw_id.isdigit():
+            abort(400)
+        if kind == "template":
+            if not g.license.allows("templates"):
+                abort(403)
+            store.delete_template(int(raw_id))
+            store.audit("delete_template", raw_id, _actor(), request.remote_addr or "")
+            return redirect(url_for("template_edit"))
+        store.delete_job(int(raw_id))
+        store.audit("delete", raw_id, _actor(), request.remote_addr or "")
+        flash("Đã xoá tác vụ.")
+        return redirect(url_for("jobs_list"))
+
+    @app.post("/quit")
+    @admin_required
+    def quit_app():
+        _revoke_broker_tokens()
+        store.clear_token()
+        store.audit("quit", "ngắt kết nối", _actor(), request.remote_addr or "")
+        session.pop("selected", None)
+        session.pop("wizard_draft_id", None)
+        session.pop("wizard_spec", None)
+        return redirect(url_for("bye"))
+
+    @app.get("/bye")
+    def bye():
+        return render("bye.html", message="Đã ngắt kết nối TikTok. Bạn có thể đóng cửa sổ này.")
+
+    def save_config(app_id: str, secret: str, mode: str, confirmed: bool = False) -> bool:
+        if release_build() and str(mode or "").strip().lower() == "sandbox":
+            flash("TikTok không còn hỗ trợ Sandbox. AdFlow không lưu chế độ này và không gửi request.")
+            return False
+        mode = normalize_mode(mode, config.mode)
+        if app_id:
+            store.set_setting("app_id", app_id)
+            config.app_id = app_id
+        if secret:
+            store.set_secret_setting("app_secret", secret)
+            config.app_secret = secret
+        if mode and mode != config.mode:
+            if _cross_mode(config.mode, mode) and not confirmed:
+                return False
+            if not apply_mode(mode):
+                return "busy"
+            store.set_setting("preferred_mode", config.mode)
+        return True
+
+    def apply_mode(mode: str) -> bool:
+        requested = normalize_mode(mode, config.mode)
+        if requested == config.mode:
+            return True
+        reason = jobs.try_begin_mode_switch()
+        if reason:
+            flash(reason)
+            return False
+        try:
+            apply_config_mode(config, requested)
+            if config.mode == "mock":
+                ensure_mock(config)
+        finally:
+            jobs.finish_mode_switch()
+        return True
+
+    @app.post("/mode")
+    @admin_required
+    def switch_mode():
+        raw_mode = (request.form.get("mode") or request.form.get("app_mode") or "").strip().lower()
+        if release_build() and raw_mode == "sandbox":
+            flash("TikTok không còn hỗ trợ Sandbox. AdFlow không chuyển sang Sandbox và không gửi request.")
+            return redirect(url_for("settings"))
+        requested = normalize_mode(raw_mode, config.mode)
+        if request.form.get("cancel") == "1":
+            flash("Đã huỷ chuyển chế độ.")
+            return redirect(url_for("settings"))
+        if _cross_mode(config.mode, requested) and request.form.get("confirm") != "1":
+            return render(
+                "mode_confirm.html",
+                target_mode=requested,
+                target_label=_mode_label(requested),
+            )
+        if not apply_mode(requested):
+            return redirect(url_for("settings"))
+        store.set_setting("preferred_mode", config.mode)
+        flash(f"Đã chuyển chế độ {_mode_label(config.mode)}.")
+        target = request.referrer or ""
+        from urllib.parse import urlsplit
+        referrer_path = urlsplit(target).path.rstrip("/") if target else ""
+        if (not target.startswith(request.host_url)) or referrer_path == "/mode":
+            target = url_for("settings")
+        return redirect(target)
+
+    @app.route("/settings", methods=["GET", "POST"])
+    def settings():
+        if request.method == "POST":
+            action = request.form.get("action") or ""
+            minimum_fields = [key for key in request.form if str(key).startswith("min_")]
+            if action == "budget_guard":
+                if not g.user or g.user.get("role") != "admin":
+                    abort(403)
+                if not g.license.allows("guard"):
+                    flash("Gói hiện tại không có tính năng này. Mở trang Giấy phép để nâng cấp.")
+                    return redirect(url_for("license_page"))
+                import math as _math
+
+                from guard import DEFAULT_MAX, load_guard
+
+                current = load_guard(store)
+                updated = {"max_daily": {"campaign": dict(current.max_daily["campaign"]), "adgroup": dict(current.max_daily["adgroup"])}, "zero_factor": current.zero_factor}
+                minimums = load_minimums(store)
+                try:
+                    factor = float(request.form.get("zero_factor") or current.zero_factor)
+                except ValueError:
+                    flash("Hệ số Budget Guard phải là số.")
+                    return redirect(url_for("settings"))
+                if not _math.isfinite(factor) or factor <= 0:
+                    flash("Hệ số Budget Guard phải là số hữu hạn lớn hơn 0.")
+                    return redirect(url_for("settings"))
+                updated["zero_factor"] = factor
+                for level in ("campaign", "adgroup"):
+                    floor_key = "campaign_daily" if level == "campaign" else "adgroup_daily"
+                    for currency in ("VND", "USD", "GBP", "EUR"):
+                        key = f"guard_{level}_{currency}"
+                        if key not in request.form:
+                            continue
+                        raw = (request.form.get(key) or "").strip()
+                        if not raw:
+                            continue
+                        try:
+                            value = float(raw)
+                        except ValueError:
+                            flash("Trần Budget Guard phải là số.")
+                            return redirect(url_for("settings"))
+                        if not _math.isfinite(value) or value <= 0:
+                            flash("Trần Budget Guard phải là số hữu hạn lớn hơn 0.")
+                            return redirect(url_for("settings"))
+                        floor = (minimums.get(floor_key) or {}).get(currency)
+                        if floor is not None and value < float(floor):
+                            flash("Trần Budget Guard phải lớn hơn hoặc bằng mức tối thiểu.")
+                            return redirect(url_for("settings"))
+                        updated["max_daily"][level][currency] = value
+                store.set_setting("budget_guard", json.dumps(updated))
+                flash("Đã lưu Budget Guard.")
+                return redirect(url_for("settings"))
+            if action in ("allow_live_bulk_writes", "live_write"):
+                if not g.user or g.user.get("role") != "admin":
+                    abort(403)
+                from guard import live_write_enabled
+
+                chosen = request.form.getlist("allow_live_bulk_writes") + request.form.getlist("allow_live_write")
+                enabled = "1" if "1" in chosen else "0"
+                if enabled == "1" and request.form.get("confirm") != "1":
+                    flash("Bật ghi trên tài khoản thật cần xác nhận.")
+                    return redirect(url_for("settings"))
+                previous = "1" if live_write_enabled(store) else "0"
+                store.set_setting("allow_live_write", enabled)
+                store.set_setting("allow_live_bulk_writes", enabled)
+                store.audit("live_write", enabled, _actor(), request.remote_addr or "")
+                store.log_change(
+                    actor=_actor(),
+                    source="settings",
+                    mode=config.mode,
+                    field="allow_live_write",
+                    old_value=previous,
+                    new_value=enabled,
+                    outcome="success",
+                )
+                flash("Đã bật ghi trên tài khoản thật." if enabled == "1" else "Đã tắt ghi trên tài khoản thật.")
+                return redirect(url_for("settings"))
+            if action == "minimums" or (not action and minimum_fields):
+                if not g.user or g.user.get("role") != "admin":
+                    abort(403)
+                minimums = load_minimums(store)
+                for level in ("campaign_daily", "adgroup_daily"):
+                    for currency in ("VND", "USD", "GBP", "EUR"):
+                        key = f"min_{level}_{currency}"
+                        if key in request.form:
+                            raw = (request.form.get(key) or "").strip()
+                            if not raw:
+                                continue
+                            try:
+                                value = float(raw)
+                            except ValueError:
+                                flash("Ngưỡng ngân sách phải là số.")
+                                return redirect(url_for("settings"))
+                            if not math.isfinite(value):
+                                flash("Ngưỡng ngân sách phải là số hữu hạn.")
+                                return redirect(url_for("settings"))
+                            if value < 0:
+                                flash("Ngưỡng ngân sách phải lớn hơn hoặc bằng 0.")
+                                return redirect(url_for("settings"))
+                            from guard import load_guard
+
+                            ceiling = (load_guard(store).max_daily.get("campaign" if level == "campaign_daily" else "adgroup") or {}).get(currency)
+                            if ceiling is not None and value > float(ceiling):
+                                flash("Mức tối thiểu không được cao hơn trần Budget Guard.")
+                                return redirect(url_for("settings"))
+                            minimums[level][currency] = value
+                store.set_setting("budget_minimums", json.dumps(minimums))
+                flash("Đã lưu ngưỡng ngân sách.")
+                return redirect(url_for("settings"))
+            if action == "oauth_mode":
+                if not g.user or g.user.get("role") != "admin":
+                    abort(403)
+                requested = (request.form.get("oauth_mode") or "").strip().lower()
+                if requested not in ("byo", "broker"):
+                    flash("Cách kết nối không hợp lệ.")
+                    return redirect(url_for("settings"))
+                if requested == "broker" and not broker_public_key_pem():
+                    flash("Kết nối qua AdFlow chưa được bật trên bản này.")
+                    return redirect(url_for("settings"))
+                if requested == "broker" and not broker_url():
+                    flash("Chưa có địa chỉ AdFlow hợp lệ.")
+                    return redirect(url_for("settings"))
+                if request.form.get("confirm") != "1":
+                    pending = ""
+                    if g.user:
+                        raw_pending = store.get_setting("pending_totp:" + g.user["email"], "")
+                        if raw_pending.startswith("enc:"):
+                            pending = decrypt(store.token_key, raw_pending[4:])
+                    from guard import load_guard
+
+                    return render(
+                        "settings.html",
+                        settings={
+                            "app_id": config.app_id or store.get_setting("app_id"),
+                            "has_secret": bool(config.app_secret or store.get_secret_setting("app_secret")),
+                            "preferred_mode": store.get_setting("preferred_mode", config.mode),
+                        },
+                        minimums=load_minimums(store),
+                        guard=load_guard(store),
+                        data_dir=str(config.data_dir),
+                        ready=bool(store.token_meta("sandbox" if config.mode == "sandbox" else "live").get("connected")),
+                        app_id=config.app_id or store.get_setting("app_id") or "",
+                        redirect_uri=config.redirect_uri,
+                        token=store.token_meta("sandbox" if config.mode == "sandbox" else "live"),
+                        users=store.list_users() if g.license.allows("roles") else [],
+                        pending_totp=pending,
+                        otpauth_uri=otpauth_uri(g.user["email"], pending) if pending and g.user else "",
+                        totp_qr=qr_svg(otpauth_uri(g.user["email"], pending)) if pending and g.user else "",
+                        audit=store.recent_audit(20),
+                        oauth_mode=_oauth_is_broker() and "broker" or "byo",
+                        broker_ready=broker_ready(),
+                        oauth_confirm=requested,
+                    )
+                store.set_setting("oauth_mode", requested)
+                store.audit("oauth_mode", requested, _actor(), request.remote_addr or "")
+                flash("Đã đổi cách kết nối TikTok.")
+                return redirect(url_for("settings"))
+            if action == "save":
+                if not g.user or g.user.get("role") != "admin":
+                    abort(403)
+                requested_mode = (request.form.get("mode") or config.mode).strip().lower()
+                saved = save_config(
+                    (request.form.get("app_id") or "").strip(),
+                    request.form.get("app_secret") or "",
+                    requested_mode,
+                    confirmed=request.form.get("confirm") == "1",
+                )
+                if saved == "busy":
+                    return redirect(url_for("settings"))
+                if not saved:
+                    target = normalize_mode(requested_mode, config.mode)
+                    return render(
+                        "mode_confirm.html",
+                        target_mode=target,
+                        target_label=_mode_label(target),
+                    )
+                if (request.form.get("oauth_mode") or "").strip().lower() == "byo":
+                    store.set_setting("oauth_mode", "byo")
+                    store.audit("oauth_mode", "byo", _actor(), request.remote_addr or "")
+                flash("Đã lưu cấu hình.")
+                if request.form.get("next") == "onboarding":
+                    return redirect(url_for("onboarding", step="connect"))
+            elif action == "password":
+                user = g.user
+                if not user or not verify_password(request.form.get("old_password") or "", user["password_hash"]):
+                    flash("Mật khẩu hiện tại không đúng.")
+                else:
+                    new_password = request.form.get("new_password") or ""
+                    from rcflow import password_problem
+
+                    problem = password_problem(new_password, new_password, user["email"])
+                    if problem:
+                        flash(problem)
+                    else:
+                        store.upsert_user(user["email"], hash_password(new_password), user["role"])
+                        session["auth_epoch"] = store.bump_session_epoch(user["email"])
+                        session["user_id"] = user["id"]
+                        flash("Đã đổi mật khẩu. Các phiên đăng nhập khác đã bị đăng xuất.")
+            elif action == "totp":
+                user = g.user
+                pending_key = "pending_totp:" + user["email"]
+                if request.form.get("enable") == "1":
+                    secret = new_totp_secret()
+                    store.set_setting(pending_key, "enc:" + encrypt(store.token_key, secret))
+                    flash("Quét mã rồi nhập OTP để bật 2FA.")
+                elif request.form.get("confirm") == "1":
+                    raw = store.get_setting(pending_key, "")
+                    secret = decrypt(store.token_key, raw[4:]) if raw.startswith("enc:") else ""
+                    if secret and totp_verify(secret, request.form.get("code") or ""):
+                        store.set_totp(user["email"], secret)
+                        store.set_setting(pending_key, "")
+                        flash("Đã bật 2FA.")
+                    else:
+                        flash("OTP chưa đúng.")
+                else:
+                    password_ok = verify_password(request.form.get("password") or "", user["password_hash"])
+                    otp_ok = bool(user.get("totp_secret")) and totp_verify(user["totp_secret"], request.form.get("code") or "")
+                    if not password_ok and not otp_ok:
+                        flash("Cần mật khẩu hoặc OTP hiện tại để tắt 2FA.")
+                    else:
+                        store.set_totp(user["email"], None)
+                        flash("Đã tắt 2FA.")
+            elif action == "user":
+                if not g.user or g.user.get("role") != "admin":
+                    abort(403)
+                if not g.license.allows("roles"):
+                    flash("Gói hiện tại không có nhiều người dùng.")
+                else:
+                    email = (request.form.get("email") or "").strip().lower()
+                    role = request.form.get("role") or "staff"
+                    password = request.form.get("password") or ""
+                    from rcflow import password_problem
+
+                    problem = password_problem(password, password, email)
+                    if role not in ("admin", "staff", "approver") or "@" not in email or problem:
+                        flash(problem or "Email, vai trò hoặc mật khẩu không hợp lệ.")
+                    else:
+                        store.upsert_user(email, hash_password(password), role)
+                        epoch = store.bump_session_epoch(email)
+                        if g.user and g.user["email"] == email:
+                            session["auth_epoch"] = epoch
+                        store.audit("user_upsert", email, _actor(), request.remote_addr or "")
+                        flash("Đã lưu người dùng.")
+            return redirect(url_for("settings"))
+        pending = ""
+        if g.user:
+            raw_pending = store.get_setting("pending_totp:" + g.user["email"], "")
+            if raw_pending.startswith("enc:"):
+                pending = decrypt(store.token_key, raw_pending[4:])
+        minimums = load_minimums(store)
+        from guard import load_guard
+
+        guard_config = load_guard(store)
+        from guard import live_write_enabled
+
+        meta = store.token_meta("sandbox" if config.mode == "sandbox" else "live")
+        mode_name = "broker" if _oauth_is_broker() else "byo"
+        return render(
+            "settings.html",
+            settings={
+                "app_id": config.app_id or store.get_setting("app_id"),
+                "has_secret": bool(config.app_secret or store.get_secret_setting("app_secret")),
+                "preferred_mode": store.get_setting("preferred_mode", config.mode),
+            },
+            minimums=minimums,
+            guard=guard_config,
+            allow_live_bulk_writes=live_write_enabled(store),
+            live_write_enabled=live_write_enabled(store),
+            connection={
+                "id": 1,
+                "connected": bool(meta.get("connected")),
+                "account_count": len(store.list_accounts()),
+                "connected_at": "",
+                "oauth_mode": mode_name,
+            },
+            data_dir=str(config.data_dir),
+            ready=bool(meta.get("connected")),
+            app_id=config.app_id or store.get_setting("app_id") or "",
+            redirect_uri=config.redirect_uri,
+            token=store.token_meta("sandbox" if config.mode == "sandbox" else "live"),
+            users=store.list_users() if g.license.allows("roles") else [],
+            pending_totp=pending,
+            otpauth_uri=otpauth_uri(g.user["email"], pending) if pending and g.user else "",
+            totp_qr=qr_svg(otpauth_uri(g.user["email"], pending)) if pending and g.user else "",
+            audit=store.recent_audit(20),
+            oauth_mode=mode_name,
+            broker_ready=broker_ready(),
+            oauth_confirm="",
+        )
+
+    @app.route("/campaigns")
+    @feature_required("bulk_edit")
+    def campaigns_manage():
+        import bulkedit
+
+        try:
+            context = bulkedit.campaigns_context(store, client(), request.args)
+        except TikTokError as exc:
+            context = bulkedit.campaigns_context(store, client(), {})
+            context["load_error"] = redact(str(exc))
+            context["rows"] = []
+        return render("campaigns_manage.html", **context)
+
+    @app.post("/campaigns/bulk/preview")
+    @feature_required("bulk_edit")
+    def bulk_edit_preview():
+        import bulkedit
+
+        context, status = bulkedit.build_preview(store, client(), request.form, _actor())
+        return render("bulk_edit_preview.html", **context), status
+
+    @app.post("/campaigns/bulk/execute")
+    @feature_required("bulk_edit")
+    def bulk_edit_execute():
+        import bulkedit
+
+        kind, payload, status = bulkedit.execute_plan(store, client(), request.form, _actor())
+        if kind == "redirect":
+            return redirect(url_for("bulk_edit_result", plan_id=payload["plan_id"]))
+        return render("bulk_edit_preview.html", **payload), status
+
+    @app.get("/campaigns/bulk/result/<plan_id>")
+    @feature_required("bulk_edit")
+    def bulk_edit_result(plan_id: str):
+        import bulkedit
+
+        context, status = bulkedit.result_context(store, plan_id)
+        return render("bulk_edit_result.html", **context), status
+
+    @app.post("/campaigns/bulk/retry")
+    @feature_required("bulk_edit")
+    def bulk_edit_retry():
+        import bulkedit
+
+        context, status = bulkedit.retry_preview(store, client(), request.form, _actor())
+        return render("bulk_edit_preview.html", **context), status
+
+    @app.route("/changes")
+    @feature_required("log")
+    @admin_required
+    def changes_page():
+        filters = {
+            "advertiser_id": (request.args.get("advertiser_id") or "").strip(),
+            "outcome": (request.args.get("outcome") or "").strip(),
+            "date_from": (request.args.get("date_from") or "").strip(),
+            "date_to": (request.args.get("date_to") or "").strip(),
+        }
+        if request.args.get("export") == "csv":
+            import csv as _csv
+            import io as _io
+
+            buffer = _io.StringIO()
+            writer = _csv.writer(buffer)
+            writer.writerow(["created_at", "advertiser_id", "field", "old_value", "new_value", "outcome", "guard_status", "guard_reasons", "request_id", "tiktok_code", "tiktok_message"])
+            for row in store.list_changes(filters, limit=20000, offset=0):
+                writer.writerow([
+                    csv_cell(row.get("created_at")),
+                    csv_cell(row.get("advertiser_id")),
+                    csv_cell(row.get("field")),
+                    csv_cell(row.get("old_value")),
+                    csv_cell(row.get("new_value")),
+                    csv_cell(row.get("outcome")),
+                    csv_cell(row.get("guard_status")),
+                    csv_cell(row.get("guard_reasons")),
+                    csv_cell(row.get("request_id")),
+                    csv_cell(row.get("tiktok_code")),
+                    csv_cell(row.get("tiktok_message")),
+                ])
+            response = make_response(buffer.getvalue())
+            response.headers["Content-Type"] = "text/csv; charset=utf-8"
+            response.headers["Content-Disposition"] = "attachment; filename=change_log.csv"
+            return response
+        try:
+            page = max(1, int(request.args.get("page") or 1))
+        except ValueError:
+            page = 1
+        rows = store.list_changes(filters, limit=50, offset=(page - 1) * 50)
+        return render("changes.html", rows=rows, filters=filters, page=page)
+
+    @app.route("/sandbox/token", methods=["GET", "POST"])
+    @admin_required
+    def sandbox_token():
+        if release_build() or config.mode != "sandbox":
+            if release_build():
+                flash("TikTok không còn hỗ trợ Sandbox.")
+            else:
+                flash("Chỉ dán token khi chế độ đang là Sandbox.")
+            return redirect(url_for("settings"))
+        if request.method == "POST":
+            token = (request.form.get("access_token") or "").strip()
+            raw_ids = request.form.get("advertiser_ids") or ""
+            ids = _split_ids(raw_ids)
+            if not token or not ids:
+                flash("Cần access token và ít nhất một advertiser ID.")
+                return render("sandbox_token.html", advertiser_ids=raw_ids), 400
+            store.save_token(token, ids, "sandbox")
+            store.audit("sandbox_token", "đã lưu token sandbox mã hoá", _actor(), request.remote_addr or "")
+            try:
+                sync_from_tiktok()
+            except Exception as exc:
+                detail = _safe_detail(exc, token)
+                _log.error("sandbox sync failed: %s", detail)
+                flash(f"Đã lưu token, đồng bộ thất bại: {detail or 'lỗi không xác định'}")
+                return redirect(url_for("index"))
+            flash("Đã lưu token Sandbox.")
+            return redirect(url_for("index"))
+        return render("sandbox_token.html", advertiser_ids="")
+
+    def _oauth_is_broker() -> bool:
+        return effective_oauth_mode(store.get_setting("oauth_mode", "")) == "broker"
+
+    def _revoke_broker_tokens(*modes: str) -> None:
+        if not _oauth_is_broker():
+            return
+        base = broker_url()
+        if not base:
+            flash("Đã xoá kết nối trên máy này. Thu hồi token phía TikTok chưa thành công.")
+            return
+        warned = False
+        for slot in modes or ("live", "sandbox"):
+            token = store.read_token(slot)
+            if not token:
+                continue
+            try:
+                broker_revoke(
+                    base,
+                    {
+                        "license": store.read_license_token(),
+                        "installation_id": store.installation_id(),
+                        "access_token": token,
+                    },
+                )
+            except BrokerError:
+                if not warned:
+                    flash("Đã xoá kết nối trên máy này. Thu hồi token phía TikTok chưa thành công.")
+                    warned = True
+
+    def _broker_screen(connect: dict, status: int = 200):
+        store.set_setting(
+            "connect_result",
+            json.dumps(
+                {
+                    "state": connect.get("state") or "idle",
+                    "error_code": connect.get("error_code") or "",
+                    "request_id": connect.get("request_id") or "",
+                    "retry_after": int(connect.get("retry_after") or 300),
+                    "account_count": int(connect.get("account_count") or 0),
+                },
+                ensure_ascii=False,
+            ),
+        )
+        active = not (onboarding_state_done())
+        page = render(
+            "broker_finish.html",
+            connect=connect,
+            onboarding_active=active,
+        )
+        response = app.make_response(page)
+        response.status_code = status
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    def onboarding_state_done() -> bool:
+        return bool(store.get_setting("onboarding_completed_at"))
+
+    def _broker_error(error_code: str, request_id: str = "", status: int = 400):
+        return _broker_screen(
+            {
+                "state": "error",
+                "error_code": error_code,
+                "request_id": request_id,
+                "retry_after": 300,
+                "accounts": [],
+                "account_count": 0,
+            },
+            status,
+        )
+
+    def _broker_finish_values(token_r: str, signature: str, nonce: str):
+        if not token_r or not signature or not nonce:
+            return _broker_error("verify_failed")
+        pem = broker_public_key_pem()
+        if not pem:
+            return _broker_error("verify_failed")
+        if not signature_ok(token_r, signature, nonce, pem):
+            return _broker_error("verify_failed")
+        priv_b64 = store.consume_broker_session(nonce)
+        if not priv_b64:
+            return _broker_error("state_expired")
+        try:
+            data = open_sealed(token_r, signature, nonce, pem, base64.b64decode(priv_b64), store.installation_id())
+        except BrokerError as exc:
+            code = "verify_failed" if exc.code in {"install", "signature", "decrypt", "broker"} else "tiktok_error"
+            return _broker_error(code)
+        except ValueError:
+            return _broker_error("verify_failed")
+        saved = str(data.get("access_token") or "")
+        if not saved:
+            return _broker_error("tiktok_error")
+        store.save_token(saved, list(data.get("advertiser_ids") or []), data.get("scope"))
+        store.audit("oauth", "broker", _actor(), request.remote_addr or "")
+        try:
+            warnings = sync_from_tiktok() or []
+        except Exception as exc:
+            detail = _safe_detail(exc, saved)
+            _log.error("oauth sync failed: %s", detail)
+            flash("Đồng bộ sau OAuth thất bại: " + (detail or "lỗi không xác định"))
+        else:
+            if warnings:
+                flash(_redact_secrets(" ".join(warnings), saved))
+        accounts = [
+            {"advertiser_id": row.get("advertiser_id") or "", "name": row.get("name") or ""}
+            for row in store.list_accounts()
+        ]
+        flash("Đã kết nối TikTok.")
+        return _broker_screen({"state": "success", "accounts": accounts, "account_count": len(accounts), "retry_after": 300})
+
+    @app.get("/auth")
+    @app.get("/login/tiktok")
+    @feature_required("oauth")
+    def auth_start():
+        if _oauth_is_broker():
+            return _auth_start_broker()
+        if config.mode == "sandbox":
+            flash("Sandbox không đổi token bằng OAuth. Dán access token tạo ở developer portal.")
+            return redirect(url_for("sandbox_token"))
+        app_id, _secret = app_credentials()
+        if not app_id:
+            flash("Nhập App ID trong Cài đặt trước khi kết nối.")
+            return redirect(url_for("settings"))
+        try:
+            assert_safe_redirect(config.redirect_uri)
+        except ValueError:
+            return redirect(url_for("auth_error", code="redirect"))
+        state = secrets.token_urlsafe(24)
+        store.put_state(state)
+        session["oauth_state"] = state
+        api = TikTokAPI(config.api_base)
+        return redirect(api.auth_url(config.auth_base, app_id, config.redirect_uri, state))
+
+    def _auth_start_broker():
+        result = license_state()
+        iid = store.installation_id()
+        if not result.valid or not result.allows("oauth"):
+            flash("Cần giấy phép còn hạn, có quyền kết nối, trước khi kết nối qua AdFlow.")
+            return redirect(url_for("license_page"))
+        if not result.installation_id or result.installation_id != iid:
+            flash("Giấy phép chưa gắn với máy này.")
+            return redirect(url_for("license_page"))
+        base = broker_url()
+        if not base or not broker_public_key_pem():
+            flash("Kết nối qua AdFlow chưa sẵn sàng trên bản này.")
+            return redirect(url_for("settings"))
+        der, pub, nonce = new_exe_key()
+        store.put_broker_session(nonce, encrypt(store.token_key, pkcs8_b64(der)))
+        try:
+            authorize = broker_start(
+                base,
+                {
+                    "license": store.read_license_token(),
+                    "installation_id": iid,
+                    "exe_pub": b64u_encode(pub),
+                    "port": int(config.port),
+                    "nonce": nonce,
+                },
+                timeout=START_TIMEOUT,
+            )
+        except BrokerError as exc:
+            flash(str(exc))
+            return redirect(url_for("settings"))
+        return redirect(authorize)
+
+    @app.get("/broker/finish")
+    def broker_finish():
+        if request.args.get("error"):
+            code = re.sub(r"[^0-9A-Za-z_-]", "", request.args.get("error") or "")[:40]
+            rid = re.sub(r"[^0-9A-Za-z_-]", "", request.args.get("rid") or "")[:80]
+            mapped = {
+                "access_denied": "access_denied",
+            }.get(code, "tiktok_error" if code else "unknown")
+            if code in {"40100", "40016"}:
+                mapped = "rate_limited"
+            return _broker_error(mapped, rid)
+        return _broker_finish_values(request.args.get("r") or "", request.args.get("sig") or "", request.args.get("n") or "")
+
+    @app.get("/callback")
+    def callback():
+        if request.args.get("error"):
+            return redirect(url_for("auth_error", code="tiktok"))
+        return _finish_oauth(request.args.get("auth_code") or request.args.get("code") or "", request.args.get("state") or "")
+
+    @app.route("/manual-code", methods=["GET", "POST"])
+    @app.route("/manual_code", methods=["GET", "POST"])
+    def manual_code():
+        if _oauth_is_broker():
+            abort(404)
+        if not config.support_manual_code:
+            abort(404)
+        if not g.license.allows("oauth"):
+            abort(403)
+        from rcflow import auth_code_from_text, is_broker_paste
+
+        state = session.get("oauth_state") or ""
+        if request.method == "POST":
+            pasted = (request.form.get("redirect_text") or "").strip()
+            auth_code = (request.form.get("auth_code") or "").strip()
+            if is_broker_paste(pasted) or is_broker_paste(auth_code):
+                return render(
+                    "manual_code.html",
+                    state=state,
+                    support_enabled=True,
+                    oauth_mode="byo",
+                    manual_error="Không nhận mã dán tay cho kết nối AdFlow. Hãy thử lại.",
+                ), 400
+            if not auth_code:
+                auth_code = auth_code_from_text(pasted)
+            if not state or request.form.get("state") != state:
+                flash("State OAuth không khớp. Hãy bấm Kết nối TikTok lại.")
+                return render("manual_code.html", state=state, support_enabled=True, oauth_mode="byo", manual_error="State OAuth không khớp. Hãy bấm Kết nối TikTok lại."), 400
+            return _finish_oauth(auth_code, state)
+        return render("manual_code.html", state=state, support_enabled=True, oauth_mode="byo")
+
+    def _finish_oauth(auth_code: str, state: str):
+        try:
+            bound = str(session.get("oauth_state") or "")
+            if not auth_code or not state or not bound or len(bound) != len(state) or not hmac.compare_digest(bound, state):
+                return redirect(url_for("auth_error", code="state"))
+            if not store.consume_state(state):
+                return redirect(url_for("auth_error", code="state"))
+            app_id, secret = app_credentials()
+            if not secret:
+                return redirect(url_for("auth_error", code="secret"))
+            try:
+                data = TikTokAPI(config.api_base).exchange_token(app_id, secret, auth_code)
+                store.save_token(data.get("access_token") or "", data.get("advertiser_ids") or [], data.get("scope"))
+            except TikTokError:
+                return redirect(url_for("auth_error", code="tiktok"))
+            store.audit("oauth", "đã lưu token mã hoá", _actor(), request.remote_addr or "")
+            saved = str(data.get("access_token") or "")
+            try:
+                warnings = sync_from_tiktok() or []
+            except Exception as exc:
+                app_secret = config.app_secret or store.get_secret_setting("app_secret")
+                detail = _safe_detail(exc, saved, app_secret)
+                _log.error("oauth sync failed: %s", detail)
+                flash("Đồng bộ sau OAuth thất bại: " + (detail or "lỗi không xác định"))
+            else:
+                if warnings:
+                    app_secret = config.app_secret or store.get_secret_setting("app_secret")
+                    flash(_redact_secrets(" ".join(warnings), saved, app_secret))
+            flash("Đã kết nối TikTok.")
+            return redirect(url_for("index"))
+        finally:
+            session.pop("oauth_state", None)
+
+    @app.get("/auth_error")
+    @app.get("/auth-error")
+    def auth_error():
+        code = re.sub(r"[^0-9A-Za-z_-]", "", request.args.get("code") or "")[:40]
+        rid = re.sub(r"[^0-9A-Za-z0-9_-]", "", request.args.get("rid") or "")[:80]
+        message = _auth_error_message(code, rid)
+        detail = ""
+        if re.fullmatch(r"\d{1,8}", code):
+            detail = f"code={code}"
+        if re.fullmatch(r"[A-Za-z0-9_-]{4,64}", rid):
+            detail = (detail + " | " if detail else "") + f"request_id={rid}"
+        return render(
+            "auth_error.html",
+            title="Đăng nhập chưa thành công",
+            message=message,
+            detail=detail,
+            seller=[],
+        ), 400
+
+    def _activate_license():
+        if not g.user or g.user.get("role") != "admin":
+            abort(403)
+        token = (request.form.get("license_key") or "").strip()
+        result = _verify_license(
+            token,
+            public_key,
+            mode=config.mode,
+            installation_id=store.installation_id(),
+            require_installation_id=config.mode != "mock",
+        )
+        nxt = request.form.get("next") or ""
+        target = url_for("onboarding", step="license") if nxt == "onboarding" else url_for("license_page")
+        if not result.valid:
+            session["license_error"] = result.reason
+            flash(result.reason)
+        else:
+            session.pop("license_error", None)
+            store.save_license(token)
+            store.audit("license", result.tier, _actor(), request.remote_addr or "")
+            flash(f"Đã kích hoạt gói {result.tier}.")
+        return redirect(target)
+
+    @app.route("/license", methods=["GET", "POST"])
+    @app.route("/license/packages", methods=["GET", "POST"])
+    def license_page():
+        if request.method == "POST":
+            return _activate_license()
+        from rcflow import lic_info
+
+        lic = g.license
+        info = lic_info(lic, store)
+        return render(
+            "license.html",
+            license={
+                "status": info["status"],
+                "plan": info["plan"] or "basic",
+                "key_masked": info["key_masked"],
+                "expires_at": info["expires_at"],
+                "days_left": info["days_left"],
+                "seats_used": store.user_count(),
+                "seats": "",
+                "machine_id": info["installation_id"],
+            },
+            license_error=session.pop("license_error", None),
+            lic_info=info,
+        )
+
+    @app.post("/license/activate")
+    def license_activate():
+        return _activate_license()
+
+    @app.route("/identities", methods=["GET", "POST"])
+    @feature_required("wizard")
+    def identities_page():
+        if request.method == "POST":
+            try:
+                api = client()
+            except TikTokError as exc:
+                flash(str(exc))
+                return redirect(url_for("identities_page"))
+            name = (request.form.get("display_name") or "").strip()
+            advertiser_id = (request.form.get("advertiser_id") or "").strip()
+            upload = request.files.get("avatar")
+            if not name or not advertiser_id or not upload or not upload.filename:
+                flash("Cần tên hiển thị, tài khoản và ảnh đại diện.")
+                return redirect(url_for("identities_page"))
+            blob = upload.read()
+            safe_name = _safe_filename(upload.filename)
+            if not safe_name.lower().endswith((".jpg", ".jpeg", ".png")) or not _magic_ok(safe_name, blob):
+                flash("Ảnh đại diện phải là jpg hoặc png hợp lệ.")
+                return redirect(url_for("identities_page"))
+            folder = config.data_dir / "uploads"
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / f"{secrets.token_hex(4)}-{safe_name}"
+            path.write_bytes(blob)
+            try:
+                image = api.upload_image(advertiser_id, str(path))
+                image_id = file_upload_id(image, "image_id")
+                created = api.identity_create(
+                    {
+                        "advertiser_id": advertiser_id,
+                        "display_name": name,
+                        "image_uri": image_id,
+                        "identity_type": "CUSTOMIZED_USER",
+                    }
+                )
+            except TikTokError as exc:
+                path.unlink(missing_ok=True)
+                flash(str(exc))
+                return redirect(url_for("identities_page"))
+            identity_id = str((created or {}).get("identity_id") or "")
+            if not identity_id:
+                flash("TikTok không trả identity_id.")
+                return redirect(url_for("identities_page"))
+            store.save_identity(
+                {
+                    "identity_id": identity_id,
+                    "advertiser_id": advertiser_id,
+                    "identity_type": "CUSTOMIZED_USER",
+                    "display_name": (created or {}).get("display_name") or name,
+                    "image_uri": image_id,
+                }
+            )
+            flash(f"Đã tạo danh tính {name}.")
+            return redirect(url_for("identities_page"))
+        return render("identities.html", identities=store.list_identities(), accounts=store.list_accounts())
+
+    @app.route("/assets/users", methods=["GET"])
+    @feature_required("asset_share")
+    def assets_users():
+        bc_id = request.args.get("bc_id") or (store.list_bcs()[0]["bc_id"] if store.list_bcs() else "")
+        advertisers = []
+        for row in store.list_accounts():
+            advertisers.append(
+                {
+                    "advertiser_id": row["advertiser_id"],
+                    "name": row.get("name") or "",
+                    "bc_id_list": _memberships(row),
+                    "bc_names": row.get("bc_name") or "",
+                    "role": (row.get("bc_roles") or {}).get(bc_id) or "",
+                    "status": row.get("status") or "",
+                }
+            )
+        invites = [
+            {
+                "created_at": row.get("created_at") or "",
+                "email": row.get("email") or "",
+                "role": row.get("user_role") or row.get("role") or "",
+                "accounts": row.get("bc_id") or "",
+                "status": "sent",
+            }
+            for row in store.list_members(bc_id)
+        ]
+        return render(
+            "assets_users.html",
+            sandbox_notice=_sandbox_notice(),
+            bc_id=bc_id,
+            bcs=store.list_bcs(),
+            members=store.list_members(bc_id),
+            advertisers=advertisers,
+            invites=invites,
+            accounts=store.list_accounts(),
+        )
+
+    @app.post("/assets/users/invite")
+    @feature_required("asset_share")
+    @admin_required
+    def assets_users_invite():
+        if _sandbox_notice():
+            flash("Mời thành viên không hỗ trợ trên Sandbox.")
+            return redirect(url_for("assets_users"))
+        bc_id = request.form.get("bc_id") or ""
+        emails = [part.strip() for part in (request.form.get("emails") or "").split(",") if part.strip()]
+        role = request.form.get("user_role") or "STANDARD"
+        if role not in ("ADMIN", "STANDARD"):
+            role = "STANDARD"
+        try:
+            data = client().bc_member_invite({"bc_id": bc_id, "emails": emails, "user_role": role})
+            for row in data.get("list") or []:
+                store.add_member(bc_id, row.get("email") or "", row.get("user_role") or role, row.get("user_id") or "")
+            flash("Đã mời thành viên vào Business Center.")
+        except TikTokError as exc:
+            flash(str(exc))
+        store.audit("bc_member_invite", bc_id, _actor(), request.remote_addr or "")
+        return redirect(url_for("assets_users", bc_id=bc_id))
+
+    @app.post("/assets/users/assign")
+    @feature_required("asset_share")
+    @admin_required
+    def assets_users_assign():
+        if _sandbox_notice():
+            flash("Gán tài khoản không hỗ trợ trên Sandbox.")
+            return redirect(url_for("assets_users"))
+        body = {
+            "bc_id": request.form.get("bc_id"),
+            "user_id": request.form.get("user_id"),
+            "asset_type": "ADVERTISER",
+            "asset_id": request.form.get("advertiser_id"),
+            "advertiser_role": request.form.get("advertiser_role") or "OPERATOR",
+        }
+        if body["advertiser_role"] not in ("ADMIN", "OPERATOR", "ANALYST"):
+            body["advertiser_role"] = "OPERATOR"
+        try:
+            client().bc_asset_assign(body)
+            flash("Đã gán quyền tài khoản quảng cáo.")
+        except TikTokError as exc:
+            flash(str(exc))
+        store.audit("bc_asset_assign", body["asset_id"] or "", _actor(), request.remote_addr or "")
+        return redirect(url_for("assets_users", bc_id=body["bc_id"]))
+
+    @app.get("/assets/pixels")
+    @feature_required("asset_share")
+    def assets_pixels():
+        bc_id = request.args.get("bc_id") or (store.list_bcs()[0]["bc_id"] if store.list_bcs() else "")
+        account_rows = store.list_accounts()
+        names = {row["advertiser_id"]: row.get("name") or "" for row in account_rows}
+        linked_here = {row["advertiser_id"] for row in account_rows if bc_id and bc_id in _memberships(row)}
+        bc_pixels = []
+        pixel_links = []
+        for row in store.list_pixels():
+            pixel_advs = {str(item) for item in builder.pixel_links(row)}
+            if bc_id and row.get("bc_id") and row.get("bc_id") != bc_id and not (pixel_advs & linked_here):
+                continue
+            events = [builder.event_code(ev) for ev in row.get("events") or []]
+            pixel_bcs: list[str] = []
+            if row.get("bc_id"):
+                pixel_bcs.append(str(row["bc_id"]))
+            accounts_by_id = {item["advertiser_id"]: item for item in account_rows}
+            for adv in pixel_advs:
+                for bc in _memberships(accounts_by_id.get(adv) or {}):
+                    if bc not in pixel_bcs:
+                        pixel_bcs.append(bc)
+            bc_pixels.append(
+                {
+                    "pixel_id": row.get("pixel_id"),
+                    "pixel_name": row.get("name") or row.get("pixel_name"),
+                    "bc_id": row.get("bc_id") or "",
+                    "bc_ids": pixel_bcs,
+                    "activity_status": row.get("activity_status") or "",
+                    "events": events,
+                }
+            )
+            for adv in builder.pixel_links(row):
+                pixel_links.append(
+                    {
+                        "advertiser_id": adv,
+                        "account_name": names.get(adv) or adv,
+                        "pixel_id": row.get("pixel_id"),
+                        "pixel_name": row.get("name") or row.get("pixel_name"),
+                        "events": events,
+                        "status": "shared",
+                    }
+                )
+        return render(
+            "assets_pixels.html",
+            sandbox_notice=_sandbox_notice(),
+            bc_id=bc_id,
+            bcs=store.list_bcs(),
+            pixels=store.list_pixels(),
+            bc_pixels=bc_pixels,
+            pixel_links=pixel_links,
+            advertisers=[
+                {
+                    "advertiser_id": row["advertiser_id"],
+                    "name": row.get("name") or "",
+                    "bc_id_list": _memberships(row),
+                    "bc_names": row.get("bc_name") or "",
+                }
+                for row in account_rows
+            ],
+            accounts=store.list_accounts(),
+        )
+
+    @app.post("/assets/pixels/link")
+    @feature_required("asset_share")
+    def assets_pixels_link():
+        if _sandbox_notice():
+            flash("Liên kết pixel không hỗ trợ trên Sandbox.")
+            return redirect(url_for("assets_pixels"))
+        body = {
+            "bc_id": request.form.get("bc_id"),
+            "pixel_id": request.form.get("pixel_id"),
+            "advertiser_ids": request.form.getlist("advertiser_ids") or request.form.getlist("ids"),
+            "relation_status": request.form.get("relation_status") or "LINK",
+        }
+        if body["relation_status"] not in ("LINK", "UNLINK"):
+            body["relation_status"] = "LINK"
+        pixel = next((row for row in store.list_pixels() if str(row.get("pixel_id")) == str(body["pixel_id"])), None)
+        owner_bc = (pixel or {}).get("bc_id") or body["bc_id"]
+        allowed = {row["advertiser_id"] for row in store.list_accounts() if not owner_bc or owner_bc in _memberships(row)}
+        rejected = [adv for adv in body["advertiser_ids"] if adv not in allowed]
+        body["advertiser_ids"] = [adv for adv in body["advertiser_ids"] if adv in allowed]
+        if rejected:
+            flash("Bỏ qua tài khoản khác Business Center: " + ", ".join(rejected))
+        if rejected and not body["advertiser_ids"]:
+            flash("Chỉ chia sẻ pixel cho tài khoản cùng Business Center.")
+            return redirect(url_for("assets_pixels", bc_id=body["bc_id"]))
+        try:
+            client().bc_pixel_link_update(body)
+            sync_from_tiktok()
+            flash("Đã cập nhật liên kết pixel.")
+        except Exception as exc:
+            secret = store.read_token("sandbox" if config.mode == "sandbox" else "live")
+            detail = _safe_detail(exc, secret)
+            _log.error("pixel link failed: %s", detail)
+            flash(f"Không cập nhật được liên kết pixel: {detail or 'lỗi không xác định'}")
+        store.audit("pixel_link", body["pixel_id"] or "", _actor(), request.remote_addr or "")
+        return redirect(url_for("assets_pixels", bc_id=body["bc_id"]))
+
+    @app.post("/assets/pixels/share")
+    @feature_required("asset_share")
+    def assets_pixels_share():
+        return assets_pixels_link()
+
+    @app.post("/assets/pixels/unlink")
+    @feature_required("asset_share")
+    def assets_pixels_unlink():
+        if _sandbox_notice():
+            flash("Liên kết pixel không hỗ trợ trên Sandbox.")
+            return redirect(url_for("assets_pixels"))
+        request.form  # relation comes from the dedicated field below
+        body = {
+            "bc_id": request.form.get("bc_id") or "",
+            "pixel_id": request.form.get("pixel_id"),
+            "advertiser_ids": [request.form.get("advertiser_id") or ""],
+            "relation_status": "UNLINK",
+        }
+        try:
+            client().bc_pixel_link_update(body)
+            sync_from_tiktok()
+            flash("Đã gỡ pixel khỏi tài khoản.")
+        except Exception as exc:
+            secret = store.read_token("sandbox" if config.mode == "sandbox" else "live")
+            detail = _safe_detail(exc, secret)
+            _log.error("pixel unlink failed: %s", detail)
+            flash(f"Không gỡ được pixel: {detail or 'lỗi không xác định'}")
+        return redirect(url_for("assets_pixels", bc_id=body["bc_id"]))
+
+    @app.post("/connections/<int:cid>/refresh")
+    @feature_required("accounts")
+    def refresh(cid: int):
+        return sync()
+
+    @app.post("/connections/refresh-all")
+    @feature_required("accounts")
+    def refresh_all():
+        return sync()
+
+    @app.post("/connections/<int:cid>/rename")
+    @feature_required("accounts")
+    def rename(cid: int):
+        store.set_setting("connection_label", (request.form.get("label") or "").strip())
+        flash("Đã lưu tên kết nối.")
+        return redirect(url_for("index"))
+
+    @app.post("/connections/<int:cid>/delete")
+    @feature_required("accounts")
+    @admin_required
+    def delete(cid: int):
+        _revoke_broker_tokens("sandbox" if config.mode == "sandbox" else "live")
+        store.clear_token(config.mode)
+        flash("Đã xoá kết nối TikTok khỏi máy này.")
+        return redirect(url_for("index"))
+
+    @app.route("/export.csv", methods=["GET", "POST"])
+    @feature_required("accounts")
+    def export_csv():
+        chosen = set(request.form.getlist("ids"))
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        writer.writerow(["advertiser_id", "name", "status", "currency", "balance", "business_centers"])
+        for row in store.list_accounts():
+            if chosen and row["advertiser_id"] not in chosen:
+                continue
+            writer.writerow([
+                csv_cell(row["advertiser_id"]),
+                csv_cell(row.get("name") or ""),
+                csv_cell(row.get("status") or ""),
+                csv_cell(row.get("currency") or ""),
+                csv_cell(row.get("balance") or 0),
+                csv_cell(row.get("bc_name") or ""),
+            ])
+        data = io.BytesIO(buffer.getvalue().encode("utf-8-sig"))
+        return send_file(data, mimetype="text/csv", as_attachment=True, download_name="advertisers.csv")
+
+    @app.post("/accounts/import")
+    @feature_required("accounts")
+    def accounts_import():
+        upload = request.files.get("file")
+        if not upload:
+            flash("Thiếu file CSV.")
+            return redirect(url_for("index"))
+        raw = upload.read()
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            flash("CSV phải là UTF-8.")
+            return redirect(url_for("index"))
+        reader = csv.DictReader(io.StringIO(text))
+        if not reader.fieldnames or "advertiser_id" not in reader.fieldnames:
+            flash("CSV thiếu cột advertiser_id.")
+            return redirect(url_for("index"))
+        known = {row["advertiser_id"] for row in store.list_accounts()}
+        chosen = []
+        for row in reader:
+            adv = (row.get("advertiser_id") or "").strip()
+            if not adv:
+                continue
+            if adv[:1] in ("=", "+", "-", "@", "\t", "\r"):
+                flash("CSV có ô công thức. Dòng đó bị bỏ.")
+                continue
+            if adv in known:
+                chosen.append(adv)
+        if not chosen:
+            flash("Không có tài khoản hợp lệ trong CSV.")
+            return redirect(url_for("index"))
+        session["selected"] = chosen
+        flash(f"Đã chọn {len(chosen)} tài khoản từ CSV.")
+        return redirect(url_for("index"))
+
+    @app.post("/templates/<int:tid>/duplicate")
+    @feature_required("templates")
+    def template_duplicate(tid: int):
+        stored = store.get_template(tid)
+        if not stored:
+            abort(404)
+        store.save_template(stored["name"] + " (bản sao)", stored.get("spec") or {})
+        flash("Đã nhân bản mẫu.")
+        return redirect(url_for("templates_list"))
+
+    @app.post("/templates/<int:tid>/delete")
+    @feature_required("templates")
+    def template_delete(tid: int):
+        store.delete_template(tid)
+        flash("Đã xoá mẫu.")
+        return redirect(url_for("templates_list"))
+
+    @app.route("/ai", methods=["GET", "POST"])
+    @feature_required("monitor")
+    def ai_page():
+        if request.method == "POST":
+            action = request.form.get("action")
+            if action == "rule":
+                try:
+                    threshold = float(request.form.get("threshold") or 0)
+                    percent = float(request.form.get("action_percent") or 10)
+                    if threshold != threshold or percent != percent:
+                        raise ValueError
+                except (TypeError, ValueError):
+                    flash("Ngưỡng và phần trăm phải là số.")
+                    return redirect(url_for("ai_page"))
+                mode = request.form.get("rule_mode") or "dry_run"
+                if mode not in ("dry_run", "ask", "auto_limited", "full_auto"):
+                    mode = "dry_run"
+                if mode in ("auto_limited", "full_auto") and (not g.user or g.user.get("role") != "admin"):
+                    abort(403)
+                rule_name = request.form.get("name") or "Luật mới"
+                rule_action = request.form.get("rule_action") or "notify_only"
+                store.add_rule(
+                    {
+                        "name": rule_name,
+                        "metric": request.form.get("metric") or "cpa",
+                        "threshold": threshold,
+                        "action": rule_action,
+                        "action_percent": percent,
+                        "mode": mode,
+                        "advertiser_id": request.form.get("advertiser_id") or "",
+                    }
+                )
+                store.audit("ai_rule", f"{mode} {rule_action} {rule_name}", _actor(), request.remote_addr or "")
+                flash("Đã thêm luật.")
+            elif action == "caps":
+                if not g.user or g.user.get("role") not in ("admin", "approver"):
+                    abort(403)
+                try:
+                    caps = monitor_mod.parse_caps(request.form)
+                except ValueError as exc:
+                    flash(str(exc))
+                    return redirect(url_for("ai_page"))
+                monitor_mod.save_caps(store, caps)
+                flash("Đã lưu trần an toàn.")
+            elif action == "run":
+                if not g.user or g.user.get("role") != "admin":
+                    abort(403)
+                results = run_monitor_cycle(app, actor=_actor())
+                store.audit("ai_run", f"{len(results)} hành động", _actor(), request.remote_addr or "")
+                flash("Đã chạy một vòng kiểm tra.")
+            elif action == "emergency":
+                turning_off = request.form.get("enabled") != "1"
+                if turning_off and (not g.user or g.user.get("role") != "admin"):
+                    abort(403)
+                store.set_setting("monitor_emergency", "0" if turning_off else "1")
+                store.audit("ai_emergency", "off" if turning_off else "on", _actor(), request.remote_addr or "")
+                if request.form.get("enabled") == "1":
+                    try:
+                        errors = _stop_all(api_client, store)
+                    except Exception as exc:
+                        secret = store.read_token("sandbox" if config.mode == "sandbox" else "live")
+                        detail = _safe_detail(exc, secret)
+                        _log.error("stopall failed: %s", detail)
+                        errors = [detail or "lỗi không xác định"]
+                    flash("Đã dừng khẩn cấp." if not errors else "Dừng khẩn cấp có lỗi: " + "; ".join(errors))
+                else:
+                    store.set_setting("launch_halt", "0")
+                    store.audit("launch_halt_clear", "bỏ dừng khẩn cấp", _actor(), request.remote_addr or "")
+                    jobs.resume_after_halt(confirmed=request.form.get("guard_confirm") == "1")
+                    flash("Đã bỏ dừng khẩn cấp.")
+            return redirect(url_for("ai_page"))
+        return render(
+            "monitor.html",
+            rules=store.list_rules(),
+            actions=store.list_actions(),
+            caps=monitor_mod.load_caps(store),
+            emergency=store.get_setting("monitor_emergency") == "1",
+            accounts=store.list_accounts(),
+        )
+
+    @app.post("/ai/actions/<int:action_id>/approve")
+    @feature_required("monitor")
+    def approve_action(action_id: int):
+        if not g.user or g.user.get("role") not in ("admin", "approver"):
+            abort(403)
+        error = _resolve_action(store, api_client, action_id, approved=True, actor=_actor())
+        flash(error or "Đã duyệt hành động.")
+        return redirect(url_for("ai_page"))
+
+    @app.post("/ai/actions/<int:action_id>/reject")
+    @feature_required("monitor")
+    def reject_action(action_id: int):
+        if not g.user or g.user.get("role") not in ("admin", "approver"):
+            abort(403)
+        _resolve_action(store, api_client, action_id, approved=False, actor=_actor())
+        return redirect(url_for("ai_page"))
+
+    @app.post("/telegram/webhook")
+    def telegram_webhook():
+        expected = env("ADFLOW_TELEGRAM_SECRET", "")
+        sent = request.headers.get("X-Telegram-Bot-Api-Secret-Token") or ""
+        if not expected or len(sent) != len(expected) or not hmac.compare_digest(sent, expected):
+            abort(404)
+        update = request.get_json(silent=True) or {}
+        message = update.get("message") or {}
+        callback = update.get("callback_query") or {}
+        chat = str((message.get("chat") or (callback.get("message") or {}).get("chat") or {}).get("id") or "")
+        sender = str((message.get("from") or callback.get("from") or {}).get("id") or "")
+        allowed_chat = env("ADFLOW_TELEGRAM_CHAT_ID", "")
+        allowed_users = {part.strip() for part in env("ADFLOW_TELEGRAM_USER_IDS", "").split(",") if part.strip()}
+        if not allowed_chat or len(chat) != len(allowed_chat) or not hmac.compare_digest(chat, allowed_chat):
+            store.audit("telegram_denied", chat or "?", _actor(), request.remote_addr or "")
+            abort(403)
+        if allowed_users and sender not in allowed_users:
+            abort(403)
+        text = (message.get("text") or "").strip().lower()
+        if text in ("/stopall", "/stop"):
+            store.set_setting("monitor_emergency", "1")
+            store.set_setting("launch_halt", "1")
+            if not store.read_token("sandbox" if config.mode == "sandbox" else "live"):
+                errors = ["Chưa kết nối TikTok."]
+            else:
+                errors = _stop_all(api_client, store, source="telegram", actor=f"{sender} chat:{chat}")
+            detail = "; ".join(errors) if errors else "ok"
+            store.audit("telegram_stopall", f"chat:{chat} {detail}", f"{sender} chat:{chat}", request.remote_addr or "")
+            if errors:
+                _telegram_note("Dừng khẩn cấp có lỗi: " + detail)
+                return jsonify({"ok": False, "stopped": False, "errors": errors})
+            _telegram_note("Đã dừng khẩn cấp.")
+            return jsonify({"ok": True, "stopped": True})
+        data = callback.get("data") or ""
+        if ":" in data:
+            kind, raw = data.split(":", 1)
+            if raw.isdigit():
+                error = _resolve_action(store, api_client, int(raw), approved=kind == "approve", actor=f"telegram:{sender}")
+                if error:
+                    _telegram_note(f"Duyệt hành động {raw} thất bại: {error}")
+                    return jsonify({"ok": False, "error": error})
+        return jsonify({"ok": True})
+
+    @app.get("/creatives")
+    @feature_required("wizard")
+    def media_library():
+        actor = getattr(g, "user", None) or {}
+        rows = []
+        for row in store.list_media():
+            owner = (row.get("owner_email") or "").strip().lower()
+            actor_email = (actor.get("email") or "").strip().lower()
+            rows.append({**row, "can_delete": actor.get("role") == "admin" or (owner and owner == actor_email)})
+        return render("media_library.html", rows=rows)
+
+    @app.post("/creatives/upload")
+    @feature_required("wizard")
+    def upload_creative():
+        upload = request.files.get("file")
+        if not upload or not upload.filename:
+            abort(400)
+        safe_name = _safe_filename(upload.filename)
+        if not safe_name.lower().endswith((".mp4", ".mov", ".jpg", ".jpeg", ".png")):
+            flash("Chỉ nhận mp4, mov, jpg, png.")
+            return redirect(url_for("media_library"))
+        blob = upload.read()
+        if not _magic_ok(safe_name, blob):
+            flash("Nội dung file không khớp định dạng ảnh hoặc video.")
+            return redirect(url_for("media_library"))
+        digest = hashlib.sha256(blob).hexdigest()
+        owner = (getattr(g, "user", None) or {}).get("email") or ""
+        existing = store.find_media_by_hash(digest, owner)
+        if existing:
+            flash("File này đã có trong thư viện.")
+            return redirect(url_for("media_library"))
+        folder = config.data_dir / "uploads"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{secrets.token_hex(6)}-{safe_name}"
+        path.write_bytes(blob)
+        media_id = None
+        try:
+            selected = [item for item in (session.get("selected") or []) if item]
+            advertiser_id = selected[0] if selected else ((store.list_accounts() or [{}])[0].get("advertiser_id") or "")
+            api = client()
+            if safe_name.lower().endswith((".jpg", ".jpeg", ".png")):
+                data = api.upload_image(advertiser_id, str(path))
+                image_id = file_upload_id(data, "image_id")
+                store.add_media(safe_name, len(blob), str(path), image_id, "image", owner, digest)
+                flash(f"Đã tải ảnh. image_id = {image_id}")
+            else:
+                data = api.upload_video(advertiser_id, str(path))
+                video_id = file_upload_id(data, "video_id")
+                media_id = store.add_media(safe_name, len(blob), str(path), video_id, "video", owner, digest)
+                if video_id and advertiser_id:
+                    store.save_media_video(int(media_id), advertiser_id, video_id)
+                flash(f"Đã tải video. video_id = {video_id}")
+        except Exception as exc:
+            path.unlink(missing_ok=True)
+            if media_id:
+                store.delete_media(int(media_id))
+            if isinstance(exc, TikTokError):
+                flash(str(exc))
+                return redirect(url_for("media_library"))
+            raise
+        return redirect(url_for("media_library"))
+
+    @app.post("/media/<int:mid>/delete")
+    @feature_required("wizard")
+    def delete_media(mid: int):
+        row = store.get_media(mid)
+        if not row:
+            abort(404)
+        actor = (getattr(g, "user", None) or {})
+        owner = (row.get("owner_email") or "").strip().lower()
+        actor_email = (actor.get("email") or "").strip().lower()
+        if actor.get("role") != "admin" and (not owner or owner != actor_email):
+            abort(403)
+        used = store.media_is_referenced(mid)
+        if used:
+            flash(used)
+            return redirect(_safe_return_path(request.referrer, url_for("media_library")))
+        path = Path(row.get("path") or "")
+        uploads = (config.data_dir / "uploads").resolve()
+        others = [item for item in store.list_media() if item["id"] != mid and item.get("path") == row.get("path")]
+        if not others:
+            try:
+                resolved = path.resolve()
+                if resolved.is_relative_to(uploads) and resolved.is_file():
+                    resolved.unlink()
+            except OSError:
+                pass
+        store.delete_media(mid)
+        store.audit("delete_media", str(mid), _actor(), request.remote_addr or "")
+        flash("Đã xoá video khỏi thư viện.")
+        return redirect(_safe_return_path(request.referrer, url_for("template_edit")))
+
+    @app.errorhandler(400)
+    def bad(err):
+        if request.path.startswith("/api/"):
+            return jsonify({"ok": False, "error": "CSRF hoặc dữ liệu không hợp lệ."}), 400
+        return render("auth_error.html", message="Yêu cầu bị từ chối (CSRF hoặc dữ liệu)."), 400
+
+    @app.errorhandler(403)
+    def denied(err):
+        return render("auth_error.html", message="Bạn không có quyền thực hiện thao tác này."), 403
+
+    @app.errorhandler(404)
+    def missing(err):
+        return render("auth_error.html", message="Không tìm thấy trang."), 404
+
+    @app.errorhandler(413)
+    def too_large(err):
+        return render("auth_error.html", message="File vượt quá 50MB. Hãy nén video rồi tải lại."), 413
+
+    @app.errorhandler(429)
+    def limited(err):
+        return render("auth_error.html", title="Đăng nhập tạm khoá", message="Bạn đã thử đăng nhập quá nhiều lần. Hãy đợi vài phút rồi thử lại."), 429
+
+    store.purge_wizard_drafts(24)
+    store.recover_stuck_launches(0)
+    warning = telegram_config_warning()
+    if warning:
+        logging.getLogger("adflow").warning(warning)
+    if start_scheduler:
+        _start_scheduler(app)
+    jobs.resume_incomplete()
+    from rcflow import attach
+
+    attach(
+        app,
+        store=store,
+        config=config,
+        render=render,
+        license_state=license_state,
+        oauth_is_broker=_oauth_is_broker,
+    )
+    return app
+
+
+class _Labels:
+    LEGACY_DEADLINE = "31/12/2026"
+    CURRENCIES = ["VND", "USD", "GBP", "EUR"]
+    AGE_GROUPS = [
+        ("AGE_13_17", "13–17"),
+        ("AGE_18_24", "18–24"),
+        ("AGE_25_34", "25–34"),
+        ("AGE_35_44", "35–44"),
+        ("AGE_45_54", "45–54"),
+        ("AGE_55_100", "55+"),
+    ]
+    GENDERS = [("GENDER_UNLIMITED", "Tất cả"), ("GENDER_MALE", "Nam"), ("GENDER_FEMALE", "Nữ")]
+    OPT_EVENTS = [
+        ("COMPLETE_PAYMENT", "Hoàn tất thanh toán"),
+        ("ADD_TO_CART", "Thêm vào giỏ"),
+        ("FORM", "Gửi form"),
+        ("INITIATE_CHECKOUT", "Bắt đầu thanh toán"),
+        ("PAGE_VIEW", "Xem trang"),
+        ("CONTACT", "Liên hệ"),
+        ("SHOPPING", "Mua sắm"),
+        ("ON_WEB_DETAIL", "Xem nội dung"),
+        ("BUTTON", "Bấm nút"),
+        ("ON_WEB_REGISTER", "Đăng ký trên web"),
+        ("CONSULT", "Tư vấn"),
+        ("ON_WEB_SUBSCRIBE", "Đăng ký nhận tin"),
+    ]
+    CTAS = [("SHOP_NOW", "Mua ngay"), ("LEARN_MORE", "Tìm hiểu thêm"), ("SIGN_UP", "Đăng ký"), ("CONTACT_US", "Liên hệ")]
+
+    @staticmethod
+    def objective_label(key):
+        return builder.objective_label(str(key or ""))
+
+    @staticmethod
+    def merged_template(data):
+        base = {
+            "mode": "smart_plus",
+            "objective": "WEB_CONVERSIONS",
+            "budget_level": "adgroup",
+            "budget_type": "daily",
+            "budgets": {"VND": 0, "USD": 0, "GBP": 0, "EUR": 0},
+            "videos": [],
+            "status": "DISABLE",
+            "identity_mode": "tiktok",
+        }
+        incoming = data or {}
+        if isinstance(incoming, dict) and "campaign" in incoming and "objective" not in incoming:
+            camp = incoming.get("campaign") or {}
+            stored_map = camp.get("budget_by_currency") if isinstance(camp.get("budget_by_currency"), dict) else None
+            if stored_map:
+                budgets = {"VND": 0, "USD": 0, "GBP": 0, "EUR": 0}
+                for key, value in stored_map.items():
+                    try:
+                        budgets[str(key)] = float(value or 0)
+                    except (TypeError, ValueError):
+                        budgets[str(key)] = 0
+            else:
+                budgets = {"VND": 0, "USD": 0, "GBP": 0, "EUR": 0}
+            base.update(
+                {
+                    "mode": "smart_plus" if incoming.get("mode") == "smart_plus" else "legacy",
+                    "objective": camp.get("objective_type") or "TRAFFIC",
+                    "budget_level": "campaign" if camp.get("budget_optimize_on") else "adgroup",
+                    "budget_type": "lifetime" if camp.get("budget_mode") == "BUDGET_MODE_TOTAL" else "daily",
+                    "budgets": budgets,
+                    "status": camp.get("operation_status") or "DISABLE",
+                    "identity_mode": "custom" if ((incoming.get("ad") or {}).get("identity_type") == "CUSTOMIZED_USER") else "tiktok",
+                }
+            )
+        else:
+            for key, value in incoming.items():
+                if key == "budgets" and isinstance(value, dict):
+                    base["budgets"].update(value)
+                else:
+                    base[key] = value
+        return base
+
+
+def _labels():
+    return _Labels
+
+
+def _nav(lic) -> list[dict]:
+    items = [
+        {"href": "/accounts", "label": "Tài khoản QC", "feature": "accounts"},
+        {"href": "/campaigns/new", "label": "Tạo chiến dịch", "feature": "wizard"},
+        {"href": "/bulk-mapping", "label": "Mapping", "feature": "bulk"},
+        {"href": "/jobs", "label": "Tác vụ", "feature": "bulk"},
+        {"href": "/assets/users", "label": "Thành viên BC", "feature": "asset_share"},
+        {"href": "/assets/pixels", "label": "Pixel", "feature": "asset_share"},
+        {"href": "/ai", "label": "Giám sát", "feature": "monitor"},
+        {"href": "/settings", "label": "Cài đặt", "feature": ""},
+        {"href": "/license", "label": "Giấy phép", "feature": ""},
+    ]
+    for item in items:
+        item["locked"] = bool(item["feature"] and lic and not lic.allows(item["feature"]))
+    return items
+
+
+def _ensure_admin(store: Storage, mode: str = "mock") -> None:
+    if store.user_count():
+        return
+    email = env("ADFLOW_ADMIN_EMAIL", "admin@adflow.local").strip().lower()
+    password = env("ADFLOW_ADMIN_PASSWORD", "")
+    if mode == "mock":
+        password = password or "Adflow@123"
+    elif not password or password == "Adflow@123":
+        password = secrets.token_urlsafe(18)
+        store.upsert_user(email, hash_password(password), "admin")
+        store.set_setting("must_set_admin_password", "1")
+        return
+    store.upsert_user(email, hash_password(password), "admin")
+
+
+def _protect_flask_secret(data_dir: Path, token_key: bytes) -> str:
+    path = Path(data_dir) / "flask_secret"
+    if path.exists():
+        raw = path.read_text(encoding="utf-8").strip()
+        if raw.startswith("enc:"):
+            return decrypt(token_key, raw[4:])
+        secret = raw or secrets.token_hex(32)
+    else:
+        secret = secrets.token_hex(32)
+    path.write_text("enc:" + encrypt(token_key, secret), encoding="utf-8")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return secret
+
+
+def _display_job_name(job: dict, store: Storage) -> str:
+    raw = (job.get("name") or "Chiến dịch").strip()
+    if "{" not in raw:
+        return raw
+    first = (job.get("items") or [{}])[0]
+    advertiser_id = str(first.get("advertiser_id") or "")
+    account = next((row for row in store.list_accounts() if str(row.get("advertiser_id")) == advertiser_id), {})
+    spec = {"campaign": {"campaign_name": raw}, "adgroup": {}, "ad": {}}
+    builder.fill_name_tokens(
+        spec,
+        account.get("name") or advertiser_id or "tài khoản",
+        advertiser_id,
+        (first.get("overrides") or {}).get("_item_index", 0),
+        account.get("currency") or "",
+    )
+    return spec["campaign"]["campaign_name"] or raw
+
+
+def csv_cell(value) -> str:
+    text = "" if value is None else str(value)
+    probe = text.lstrip(" \t")
+    if text[:1] in ("\t", "\r") or probe[:1] in ("=", "+", "-", "@"):
+        return "'" + text
+    return text
+
+
+def _safe_return_path(referrer: str | None, fallback: str) -> str:
+    """Chỉ quay lại đường dẫn tương đối cùng origin. Không theo Referer ngoài."""
+    from urllib.parse import urlparse
+
+    raw = (referrer or "").strip()
+    if not raw:
+        return fallback
+    parsed = urlparse(raw)
+    if parsed.scheme or parsed.netloc:
+        if parsed.netloc and parsed.netloc != (request.host or ""):
+            return fallback
+        path = parsed.path or ""
+        query = parsed.query
+    else:
+        path = parsed.path or raw
+        query = parsed.query
+    if not path.startswith("/") or path.startswith("//") or "\\" in path or "\n" in path or "\r" in path:
+        return fallback
+    if query:
+        return path + "?" + query
+    return path
+
+
+def _safe_filename(name: str) -> str:
+    base = Path(name or "").name.replace("\\", "/").split("/")[-1]
+    cleaned = "".join(ch if ch.isascii() and (ch.isalnum() or ch in "._-") else "_" for ch in base)
+    cleaned = cleaned.strip("._")[:120]
+    return cleaned or "video.mp4"
+
+
+_HTML_MARKERS = (
+    b"<html",
+    b"<script",
+    b"<!doctype",
+    b"<svg",
+    b"<iframe",
+    b"<body",
+    b"<img",
+    b"<object",
+    b"<math",
+    b"<style",
+    b"<meta",
+    b"onload=",
+    b"onerror=",
+    b"onclick=",
+    b"onmouseover=",
+    b"javascript:",
+    b"@import",
+    b"xlink:",
+)
+
+
+_UTF16_TOKENS = tuple(
+    token.decode("ascii").encode(encoding)
+    for token in (b"<script", b"<object", b"<img", b"<svg", b"<iframe", b"<html", b"<embed", b"<form")
+    for encoding in ("utf-16le", "utf-16be")
+)
+# Không có \s* lồng nhau. '<' + khoảng trắng không được làm regex quay lui.
+_DANGEROUS_RE = re.compile(
+    r"</?(?:[\w.-]+:)?(?:script|iframe|object|embed|svg|html|body|img|a|form|meta|link|style|base|frame|math|xml-stylesheet|button|input|portal|applet|isindex|video|audio|source|track)\b"
+    r"|<\?xml-stylesheet"
+    r"|(?<![\w:.-])on[a-z]{3,}="
+    r"|formaction=|javascript:|data:text/html",
+    re.I,
+)
+_MAX_MEDIA_ELEMENTS = 10000
+_TEXT_BOXES = {b"free", b"skip", b"udta"}
+_KNOWN_MEDIA_BOXES = _TEXT_BOXES | {
+    b"ftyp", b"moov", b"moof", b"mdat", b"mfra", b"wide", b"uuid", b"meta", b"traf", b"trak",
+    b"mdia", b"minf", b"stbl", b"edts", b"dinf", b"mvhd", b"tkhd", b"mdhd", b"hdlr", b"stsd",
+    b"stts", b"stsc", b"stsz", b"stco", b"co64", b"stss", b"ctts", b"sidx", b"mfhd", b"tfhd",
+    b"tfdt", b"trun", b"trex", b"mehd", b"smhd", b"vmhd", b"dref", b"iods", b"esds", b"avc1",
+    b"hvc1", b"mp4a", b"encv", b"enca", b"mvex", b"pssh",
+}
+
+
+_SCAN_CHUNK = 256 * 1024
+_SCAN_OVERLAP = 512
+_JS_TARGET = "javascript:"
+
+
+def _pause_scan() -> None:
+    """Nhường GIL giữa các khối để /healthz không đứng suốt lúc quét file lớn."""
+    time.sleep(0)
+
+
+def _chunk_has(blob: bytes, token: bytes, fold: bool = False) -> bool:
+    if not blob or not token:
+        return False
+    needle = token.lower() if fold else token
+    overlap = max(len(token) - 1, 1)
+    offset = 0
+    size = len(blob)
+    while offset < size:
+        end = min(size, offset + _SCAN_CHUNK)
+        begin = 0 if offset == 0 else max(0, offset - overlap)
+        window = blob[begin:end]
+        if fold:
+            window = window.lower()
+        if needle in window:
+            return True
+        _pause_scan()
+        if end >= size:
+            break
+        offset = end
+    return False
+
+
+def _chunk_has_stripped(blob: bytes, token: bytes, fold: bool = False) -> bool:
+    """Tìm token kể cả khi NUL chèn giữa các byte. Vẫn nhường GIL theo khối."""
+    if not blob or not token:
+        return False
+    needle = token.lower() if fold else token
+    carry = b""
+    offset = 0
+    size = len(blob)
+    keep = max(len(token) - 1, 1)
+    while offset < size:
+        end = min(size, offset + _SCAN_CHUNK)
+        piece = (carry + blob[offset:end]).replace(b"\x00", b"")
+        window = piece.lower() if fold else piece
+        if needle in window:
+            return True
+        carry = piece[-keep:]
+        _pause_scan()
+        offset = end
+    return False
+
+
+def _mostly_text(blob: bytes) -> bool:
+    if not blob:
+        return False
+    printable = 0
+    offset = 0
+    size = len(blob)
+    while offset < size:
+        end = min(size, offset + _SCAN_CHUNK)
+        part = blob[offset:end]
+        printable += sum(1 for byte in part if 32 <= byte < 127 or byte in (9, 10, 13))
+        _pause_scan()
+        offset = end
+    return printable / size >= 0.9
+
+
+def _region_is_text(blob: bytes) -> bool:
+    printable = 0
+    nuls = 0
+    offset = 0
+    size = len(blob)
+    while offset < size:
+        end = min(size, offset + _SCAN_CHUNK)
+        for byte in blob[offset:end]:
+            if byte == 0:
+                nuls += 1
+            elif 32 <= byte < 127 or byte in (9, 10, 13):
+                printable += 1
+        _pause_scan()
+        offset = end
+    if printable / size >= 0.9:
+        return True
+    stripped = size - nuls
+    return bool(stripped) and printable / stripped >= 0.9 and stripped * 3 <= size
+
+
+def _looks_like_xmp(blob: bytes) -> bool:
+    return any(_chunk_has_stripped(blob, token, fold=True) for token in (b"<?xpacket", b"<x:xmpmeta", b"<xmpmeta"))
+
+
+_ON_HANDLER = re.compile(r"(?<![\w:.-])on[a-z]{3,}=")
+
+
+def _handler_after_any_tag(text: str, lookback: int = 240, tags: tuple[str, ...] | None = None) -> bool:
+    """Một lượt tìm on*=, rồi nhìn lùi xem có <word. O(n) trên cả vùng. tags giới hạn tên thẻ khi quét byte nhị phân."""
+    low = text.lower()
+    for match in _ON_HANDLER.finditer(low):
+        window = low[max(0, match.start() - lookback) : match.start()]
+        marker = window.rfind("<")
+        if marker < 0:
+            continue
+        cursor = marker + 1
+        if cursor < len(window) and window[cursor] == "/":
+            cursor += 1
+        name: list[str] = []
+        while cursor < len(window) and (window[cursor].isalnum() or window[cursor] in "-:"):
+            name.append(window[cursor])
+            cursor += 1
+        tag = "".join(name)
+        if not tag or not tag[0].isalpha():
+            continue
+        if tags is not None and tag not in tags:
+            continue
+        return True
+    return False
+
+
+def _advance_js(text: str, index: int = 0) -> tuple[bool, int]:
+    target = _JS_TARGET
+    for char in text.lower():
+        if char.isspace():
+            continue
+        if index < len(target) and char == target[index]:
+            index += 1
+            if index == len(target):
+                return True, index
+        else:
+            index = 1 if char == "j" else 0
+    return False, index
+
+
+def _walk_javascript(text: str) -> str:
+    found, _index = _advance_js(text, 0)
+    return _JS_TARGET if found else ""
+
+
+def _dangerous_markup(blob: bytes) -> bool:
+    """Quét cả vùng, từng khối, và nhường GIL sau mỗi khối. Không cắt ở 1 MB."""
+    js = 0
+    offset = 0
+    size = len(blob)
+    while offset < size:
+        end = min(size, offset + _SCAN_CHUNK)
+        begin = 0 if offset == 0 else max(0, offset - _SCAN_OVERLAP)
+        window = html.unescape(blob[begin:end].replace(b"\x00", b"").decode("utf-8", "ignore"))
+        if _DANGEROUS_RE.search(window) or _handler_after_any_tag(window):
+            return True
+        fresh = html.unescape(blob[offset:end].replace(b"\x00", b"").decode("utf-8", "ignore"))
+        found, js = _advance_js(fresh, js)
+        if found:
+            return True
+        _pause_scan()
+        offset = end
+    return False
+
+
+def _html_in_region(blob: bytes, aggressive: bool = False) -> bool:
+    """Vùng chữ chỉ chặn thẻ nguy hiểm. XMP và chú thích ảnh hợp lệ được giữ. Không quét mdat."""
+    if not blob:
+        return False
+    if _looks_like_xmp(blob):
+        return _dangerous_markup(blob)
+    for token in _HTML_MARKERS:
+        if _chunk_has_stripped(blob, token, fold=True):
+            return True
+    for token in _UTF16_TOKENS:
+        if _chunk_has_stripped(blob, token, fold=False):
+            return True
+    if _region_is_text(blob):
+        return _dangerous_markup(blob)
+
+    def run_hit(run: bytearray) -> bool:
+        if not run:
+            return False
+        raw = bytes(run)
+        if len(raw) < 8 or b"<" not in raw:
+            return False
+        text = html.unescape(raw.replace(b"\x00", b"").decode("utf-8", "ignore"))
+        if _handler_after_any_tag(text, lookback=48, tags=("details", "marquee", "video", "audio", "body", "svg")) or _walk_javascript(text) == "javascript:":
+            return True
+        for match in _DANGEROUS_RE.finditer(text):
+            token = match.group(0).lstrip().lower()
+            # `<a` đứng một mình rất hay gặp trong byte ngẫu nhiên, không phải thẻ.
+            if token in ("<a", "</a"):
+                continue
+            start = match.start()
+            if "<" in text[max(0, start - 6) : start + 1] or token.startswith("<"):
+                return True
+        return False
+
+    run = bytearray()
+    offset = 0
+    size = len(blob)
+    while offset < size:
+        end = min(size, offset + _SCAN_CHUNK)
+        for byte in blob[offset:end]:
+            if 32 <= byte < 127:
+                run.append(byte)
+                continue
+            if run_hit(run):
+                return True
+            run.clear()
+        _pause_scan()
+        offset = end
+    return run_hit(run)
+
+
+def _mp4_clean(blob: bytes) -> bool:
+    """ISO-BMFF: ftyp đầu file, kích thước box hợp lệ, không dữ liệu thừa. Không quét payload mdat."""
+    if len(blob) < 16 or blob[4:8] != b"ftyp":
+        return False
+    offset = 0
+    size_total = len(blob)
+    saw_media = False
+    regions: list[bytes] = []
+    boxes = 0
+    while offset + 8 <= size_total:
+        boxes += 1
+        if boxes > _MAX_MEDIA_ELEMENTS:
+            return False
+        box_size = int.from_bytes(blob[offset : offset + 4], "big")
+        box_type = blob[offset + 4 : offset + 8]
+        header = 8
+        if box_size == 1:
+            if offset + 16 > size_total:
+                return False
+            box_size = int.from_bytes(blob[offset + 8 : offset + 16], "big")
+            header = 16
+        elif box_size == 0:
+            box_size = size_total - offset
+        if box_size < header or offset + box_size > size_total:
+            return False
+        if not all(32 <= byte < 127 for byte in box_type):
+            return False
+        if box_type in (b"mdat", b"moov", b"moof"):
+            saw_media = True
+        if box_type == b"mdat":
+            regions.append((blob[offset : offset + header], False))
+        else:
+            payload = blob[offset + header : offset + box_size]
+            regions.append((payload, _mostly_text(payload)))
+        offset += box_size
+    if offset != size_total or not saw_media:
+        return False
+    return not any(_html_in_region(part, aggressive) for part, aggressive in regions)
+
+
+def _jpeg_clean(blob: bytes) -> bool:
+    if len(blob) < 4 or not blob.startswith(b"\xff\xd8"):
+        return False
+    index = 2
+    total = len(blob)
+    regions = [blob[:2]]
+    saw_eoi = False
+    segments = 0
+    while index < total:
+        segments += 1
+        if segments > _MAX_MEDIA_ELEMENTS:
+            return False
+        if blob[index] != 0xFF:
+            return False
+        while index < total and blob[index] == 0xFF:
+            index += 1
+        if index >= total:
+            return False
+        marker = blob[index]
+        index += 1
+        if marker == 0xD9:
+            saw_eoi = True
+            break
+        if marker == 0xDA:
+            if index + 2 > total:
+                return False
+            length = int.from_bytes(blob[index : index + 2], "big")
+            if length < 2 or index + length > total:
+                return False
+            regions.append(blob[index : index + length])
+            index += length
+            while index + 1 < total:
+                if blob[index] != 0xFF:
+                    index += 1
+                    continue
+                nxt = blob[index + 1]
+                if nxt == 0x00 or 0xD0 <= nxt <= 0xD7:
+                    index += 2
+                    continue
+                if nxt == 0xD9:
+                    index += 2
+                    saw_eoi = True
+                    break
+                break
+            if saw_eoi:
+                break
+            continue
+        if marker in (0x01,) or 0xD0 <= marker <= 0xD7:
+            continue
+        if index + 2 > total:
+            return False
+        length = int.from_bytes(blob[index : index + 2], "big")
+        if length < 2 or index + length > total:
+            return False
+        regions.append(blob[index : index + length])
+        index += length
+    if not saw_eoi or index != total:
+        return False
+    return not any(_html_in_region(part, _mostly_text(part)) for part in regions)
+
+
+def _png_clean(blob: bytes) -> bool:
+    signature = b"\x89PNG\r\n\x1a\n"
+    if not blob.startswith(signature) or len(blob) < 8:
+        return False
+    index = 8
+    total = len(blob)
+    regions = [blob[:8]]
+    saw_iend = False
+    chunks = 0
+    while index + 12 <= total:
+        chunks += 1
+        if chunks > _MAX_MEDIA_ELEMENTS:
+            return False
+        length = int.from_bytes(blob[index : index + 4], "big")
+        kind = blob[index + 4 : index + 8]
+        if not all(65 <= byte <= 90 or 97 <= byte <= 122 for byte in kind):
+            return False
+        if index + 12 + length > total:
+            return False
+        if kind != b"IDAT":
+            regions.append(kind + blob[index + 8 : index + 8 + length])
+        index += 12 + length
+        if kind == b"IEND":
+            saw_iend = True
+            break
+    if not saw_iend or index != total:
+        return False
+    return not any(_html_in_region(part, _mostly_text(part)) for part in regions)
+
+
+def _split_ids(raw: str) -> list[str]:
+    ids: list[str] = []
+    for part in (raw or "").replace(";", ",").replace("\n", ",").split(","):
+        item = part.strip()
+        if item and item not in ids:
+            ids.append(item)
+    return ids
+
+
+def _apply_sandbox_env(store: Storage, config) -> None:
+    """Headless sandbox: token từ env, lưu mã hoá, không ghi ra log."""
+    if getattr(config, "mode", "") != "sandbox":
+        return
+    token = (env("ADFLOW_SANDBOX_ACCESS_TOKEN") or "").strip()
+    if not token:
+        return
+    store.save_token(token, _split_ids(env("ADFLOW_SANDBOX_ADVERTISER_IDS") or ""), "sandbox")
+
+
+def _magic_ok(name: str, blob: bytes) -> bool:
+    lower = name.lower()
+    if lower.endswith(".png"):
+        return _png_clean(blob)
+    if lower.endswith((".jpg", ".jpeg")):
+        return _jpeg_clean(blob)
+    if lower.endswith((".mp4", ".mov")):
+        return _mp4_clean(blob)
+    return False
+
+
+def _shop_identity_options(rows: list[dict]) -> list[dict]:
+    """Một identity Shop chỉ một dòng. Giá trị dropdown là identity_id, không nhân theo tài khoản."""
+    options = []
+    seen: set[str] = set()
+    for row in rows:
+        if row.get("identity_type") not in ("TT_USER", "BC_AUTH_TT"):
+            continue
+        identity_id = str(row.get("identity_id") or "")
+        if not identity_id or identity_id in seen:
+            continue
+        seen.add(identity_id)
+        label = str(row.get("display_name") or identity_id)
+        account = str(row.get("advertiser_id") or "")
+        if account:
+            label = f"{label} · {account}"
+        options.append({"id": identity_id, "name": label})
+    return options
+
+
+def _stamp_identity(row: dict, advertiser_id: str) -> dict:
+    """Sandbox không gắn advertiser_id trên từng identity. Gán theo tài khoản vừa hỏi."""
+    if not isinstance(row, dict):
+        raise TikTokError("Phản hồi TikTok không đúng dạng.")
+    stamped = dict(row)
+    stamped["advertiser_id"] = str(stamped.get("advertiser_id") or advertiser_id)
+    return stamped
+
+
+def normalize_bc_item(row: dict) -> dict | None:
+    """Nhận cả bc_info lồng nhau của v1.3 và bản phẳng. Bỏ item không có id."""
+    if not isinstance(row, dict):
+        return None
+    info = row.get("bc_info") if isinstance(row.get("bc_info"), dict) else row
+    bc_id = str(info.get("bc_id") or row.get("bc_id") or "").strip()
+    if not bc_id:
+        return None
+    name = str(info.get("name") or info.get("bc_name") or row.get("name") or row.get("bc_name") or "")
+    return {
+        "bc_id": bc_id,
+        "name": name,
+        "bc_name": name,
+        "status": str(info.get("status") or row.get("status") or ""),
+        "type": str(info.get("type") or row.get("type") or ""),
+        "currency": str(info.get("currency") or row.get("currency") or ""),
+        "timezone": str(info.get("timezone") or row.get("timezone") or ""),
+        "user_role": str(row.get("user_role") or info.get("user_role") or ""),
+    }
+
+
+def _response_rows(data, *keys: str, dicts: bool = False) -> list:
+    """Chỉ nhận list thật. Chuỗi, dict, None hoặc thiếu data là lỗi đọc, không phải danh sách rỗng."""
+    if not isinstance(data, dict):
+        raise TikTokError("Phản hồi TikTok không đúng dạng.")
+    for key in keys:
+        if key not in data:
+            continue
+        rows = data[key]
+        if not isinstance(rows, list):
+            raise TikTokError("Phản hồi TikTok không đúng dạng.")
+        if dicts and any(not isinstance(row, dict) for row in rows):
+            raise TikTokError("Phản hồi TikTok không đúng dạng.")
+        return rows
+    raise TikTokError("Phản hồi TikTok không đúng dạng.")
+
+
+def _page_done(row_count: int, page_size: int = 50) -> bool:
+    """Trang đủ page_size thì đọc tiếp, kể cả khi total_page nói đã hết. Trang ngắn thì dừng."""
+    return row_count < page_size
+
+
+def _account_row(row: dict) -> dict:
+    adv = str(row.get("advertiser_id") or "")
+    return {
+        "advertiser_id": adv,
+        "bc_id": str(row.get("bc_id") or ""),
+        "name": row.get("name") or adv,
+        "status": row.get("status") or "",
+        "currency": row.get("currency") or "",
+        "balance": row.get("balance") if row.get("balance") is not None else 0,
+    }
+
+
+def _collect_bcs(api) -> list[dict]:
+    found: list[dict] = []
+    seen: set[str] = set()
+    for page in range(1, 41):
+        rows = _response_rows(api.bc_get(page=page, page_size=50), "list", dicts=True)
+        added = 0
+        for row in rows:
+            item = normalize_bc_item(row)
+            if not item or item["bc_id"] in seen:
+                continue
+            seen.add(item["bc_id"])
+            found.append(item)
+            added += 1
+        if _page_done(len(rows)) or added == 0:
+            break
+    return found
+
+
+def _collect_assets(api, bc_id: str) -> list[dict]:
+    found: list[dict] = []
+    seen: set[str] = set()
+    for page in range(1, 41):
+        rows = _response_rows(api.bc_asset_get(bc_id, "ADVERTISER", page=page), "list", dicts=True)
+        added = 0
+        for row in rows:
+            asset_id = str(row.get("asset_id") or row.get("advertiser_id") or "").strip()
+            if not asset_id or asset_id in seen:
+                continue
+            seen.add(asset_id)
+            added += 1
+            found.append(
+                {
+                    "advertiser_id": asset_id,
+                    "bc_id": str(bc_id),
+                    "name": str(row.get("asset_name") or row.get("name") or row.get("advertiser_name") or ""),
+                    "status": str(row.get("status") or ""),
+                    "currency": str(row.get("currency") or ""),
+                    "balance": row.get("balance") or 0,
+                    "owner_bc_id": str(row.get("owner_bc_id") or ""),
+                    "advertiser_role": str(row.get("advertiser_role") or row.get("role") or ""),
+                }
+            )
+        if _page_done(len(rows)) or added == 0:
+            break
+    return found
+
+
+def _token_advertiser_ids(store: Storage, mode: str | None) -> list[str]:
+    raw = (store.token_meta(mode).get("advertiser_ids") or [])
+    ids: list[str] = []
+    for item in raw:
+        text = str(item).strip()
+        if text and text not in ids:
+            ids.append(text)
+    return ids
+
+
+def _fill_advertiser_info(api, accounts: dict[str, dict], synced_bc_ids: set[str], warnings: list[str], secrets: tuple[str, ...] = ()) -> tuple[int, int]:
+    ids = list(accounts)
+    batches = 0
+    failures = 0
+    for start in range(0, len(ids), 100):
+        chunk = ids[start:start + 100]
+        batches += 1
+        try:
+            payload = api.advertiser_info(chunk)
+            info_rows = _response_rows(payload, "list", dicts=True)
+        except TikTokError as exc:
+            failures += 1
+            labels = []
+            for adv in chunk:
+                known = accounts.get(adv) or {}
+                labels.append(f"{known.get('name') or adv} ({adv})")
+            notice = _friendly_notice(exc, "info", labels)
+            detail = notice or _sync_error_text(exc, *secrets)
+            _warn_section(warnings, f"Không đọc được chi tiết {len(chunk)} tài khoản. {detail}", *secrets)
+            continue
+        by_id = {
+            str(row.get("advertiser_id")): row
+            for row in info_rows
+            if isinstance(row, dict) and row.get("advertiser_id")
+        }
+        for adv in chunk:
+            extra = by_id.get(adv) or {}
+            row = accounts[adv]
+            row["name"] = extra.get("name") or extra.get("advertiser_name") or row.get("name") or adv
+            row["status"] = extra.get("status") or row.get("status") or ""
+            row["currency"] = extra.get("currency") or row.get("currency") or ""
+            if extra.get("balance") is not None:
+                row["balance"] = extra.get("balance")
+            elif row.get("balance") is None:
+                row["balance"] = 0
+            owner = str(extra.get("owner_bc_id") or row.get("owner_bc_id") or "")
+            if owner:
+                row["owner_bc_id"] = owner
+            if not row.get("bc_id") and owner and owner in synced_bc_ids:
+                row["bc_id"] = owner
+    return batches, failures
+
+
+def _sync_secrets(api, store) -> tuple[str, ...]:
+    """Token và app secret đang lưu. Chỉ để xoá khỏi câu lỗi, không đưa ra UI."""
+    found: list[str] = []
+
+    def add(value: str) -> None:
+        if value and len(value) >= 6 and value not in found:
+            found.append(value)
+
+    add(getattr(api, "access_token", "") or "")
+    if store is not None:
+        add(store.read_token() or "")
+        add(store.read_token("sandbox") or "")
+        add(store.get_secret_setting("app_secret") or "")
+    return tuple(found)
+
+
+def _sync_error_text(exc: BaseException, *secrets: str) -> str:
+    """Chỉ mã, message và request_id. Không URL, query, header hay access_token."""
+    if isinstance(exc, TikTokError):
+        parts = []
+        if exc.code not in (None, ""):
+            parts.append(f"mã {exc.code}")
+        message = _redact_secrets(str(exc), *secrets)
+        if message:
+            parts.append(message)
+        if exc.request_id:
+            parts.append("request_id=" + _redact_secrets(str(exc.request_id), *secrets))
+        return " ".join(parts).strip()
+    return _redact_secrets(str(exc), *secrets)
+
+
+_TOKEN_CODES = {"40102", "40104", "40105", "40115"}
+_APP_THROTTLE_CODES = {"40100", "40016"}
+_ACCOUNT_THROTTLE_CODES = {"40133"}
+
+
+def _error_kind(exc: BaseException) -> str:
+    """permission: nhờ cấp Admin. token: kết nối lại. 40100/40016 là giới hạn app, không phải token hỏng."""
+    if not isinstance(exc, TikTokError):
+        return ""
+    code = str(getattr(exc, "code", "") or "")
+    text = str(exc).lower()
+    if code in _APP_THROTTLE_CODES:
+        return "app_throttle"
+    if code in _ACCOUNT_THROTTLE_CODES:
+        return "account_throttle"
+    if code in _TOKEN_CODES or any(phrase in text for phrase in ("access token", "invalid token", "token is invalid", "token expired", "revoked")):
+        return "token"
+    if code == "40001" or any(word in text for word in ("permission", "no permission", "scope", "access denied", "unauthorized", "not authorized")):
+        return "permission"
+    return ""
+
+
+def _is_permission_error(exc: BaseException) -> bool:
+    return _error_kind(exc) == "permission"
+
+
+def _support_line(exc: TikTokError) -> str:
+    bits = []
+    if exc.code not in (None, ""):
+        bits.append(str(exc.code))
+    if exc.request_id:
+        bits.append("request_id=" + _redact_secrets(str(exc.request_id)))
+    if not bits:
+        return ""
+    return "Mã hỗ trợ: " + " · ".join(bits)
+
+
+def _bc_label(bc: dict) -> str:
+    name = str(bc.get("name") or bc.get("bc_name") or bc.get("bc_id") or "")
+    bc_id = str(bc.get("bc_id") or "")
+    if name and name != bc_id:
+        return f"{name} ({bc_id})"
+    return bc_id or name
+
+
+def _section_lead(kind: str, labels: list[str]) -> str:
+    joined = ", ".join(label for label in labels if label)
+    if kind == "members":
+        return f"Không đọc được thành viên của Business Center {joined}."
+    if kind == "assets":
+        return f"Không đọc được tài khoản của Business Center {joined}."
+    if kind == "bcs":
+        return "Không đọc được Business Center."
+    if kind == "info":
+        return f"Không đọc được chi tiết tài khoản {joined}."
+    return f"Không đọc được pixel hoặc danh tính của {joined}."
+
+
+def _token_text(kind: str, labels: list[str]) -> str:
+    return (
+        _section_lead(kind, labels)
+        + " Token TikTok không dùng được hoặc không đúng môi trường. Hãy bấm Kết nối lại TikTok."
+    )
+
+
+def _permission_text(kind: str, labels: list[str]) -> str:
+    joined = ", ".join(label for label in labels if label)
+    if kind == "members":
+        return (
+            f"Không đọc được thành viên của Business Center {joined}. "
+            "Tài khoản TikTok đang kết nối chưa có quyền Admin ở Business Center này, "
+            "nên không có quyền xem thành viên. "
+            "Hãy nhờ chủ Business Center cấp quyền Admin, rồi bấm Kết nối lại TikTok."
+        )
+    if kind == "assets":
+        return (
+            f"Không đọc được tài khoản của Business Center {joined}. "
+            "Tài khoản TikTok đang kết nối chưa có quyền Admin ở Business Center này. "
+            "Hãy nhờ chủ Business Center cấp quyền Admin hoặc gán tài khoản quảng cáo, "
+            "rồi bấm Kết nối lại TikTok và tick các tài khoản."
+        )
+    if kind == "bcs":
+        return (
+            "Không đọc được Business Center. "
+            "Tài khoản TikTok đang kết nối chưa có quyền xem danh sách Business Center. "
+            "Hãy nhờ chủ Business Center cấp quyền Admin, rồi bấm Kết nối lại TikTok và tick các tài khoản."
+        )
+    if kind == "info":
+        return (
+            f"Không đọc được chi tiết tài khoản {joined}. "
+            "Tài khoản TikTok đang kết nối chưa có quyền đọc các tài khoản này. "
+            "Hãy nhờ chủ Business Center gán tài khoản quảng cáo, rồi bấm Kết nối lại TikTok và tick các tài khoản."
+        )
+    return (
+        f"Không đọc được pixel hoặc danh tính của {joined}. "
+        "Tài khoản TikTok đang kết nối chưa có quyền trên tài khoản này. "
+        "Hãy nhờ chủ Business Center cấp quyền hoặc gán tài khoản quảng cáo, "
+        "rồi bấm Kết nối lại TikTok và tick các tài khoản."
+    )
+
+
+def _warn_grouped(warnings: list[str], section: str, pairs: list[tuple[dict, TikTokError]], secrets: tuple[str, ...]) -> None:
+    if not pairs:
+        return
+    labels = [_bc_label(bc) for bc, _exc in pairs]
+    text = _friendly_notice(pairs[0][1], section, labels)
+    extra = " ".join(_support_line(exc) for _bc, exc in pairs[1:] if _support_line(exc))
+    if extra:
+        text = f"{text} {extra}"
+    _warn_section(warnings, text, *secrets)
+
+
+def _friendly_notice(exc: TikTokError, section: str, labels: list[str]) -> str:
+    kind = _error_kind(exc)
+    if kind == "permission":
+        body = _permission_text(section, labels)
+    elif kind == "token":
+        body = _token_text(section, labels)
+    elif kind == "app_throttle":
+        body = "TikTok đang giới hạn tốc độ của app, thử lại sau 5 phút"
+    elif kind == "account_throttle":
+        body = "TikTok đang giới hạn tốc độ theo tài khoản quảng cáo này. Hãy giảm số lần gọi của tài khoản rồi thử lại."
+    else:
+        return ""
+    support = _support_line(exc)
+    return body + (" " + support if support else "")
+
+
+def _memberships(row: dict) -> list[str]:
+    found = [str(item) for item in (row.get("bc_ids") or []) if str(item)]
+    if found:
+        return found
+    one = str(row.get("bc_id") or "")
+    return [one] if one else []
+
+
+def _warn_section(warnings: list[str], text: str, *secrets: str) -> None:
+    safe = _redact_secrets(text, *secrets)
+    warnings.append(safe)
+    _log.warning("%s", safe)
+
+
+def _fail_section(warnings: list[str], label: str, exc: Exception, *secrets: str) -> None:
+    """Ghi traceback của replace_*. Đổi message trước khi log để không dính token."""
+    safe = _redact_secrets(f"{type(exc).__name__}: {exc}", *secrets)
+    try:
+        exc.args = (safe,)
+    except Exception:
+        pass
+    _log.exception("%s: %s", label, safe)
+    warnings.append(f"{label}. {safe}")
+
+
+def _collect_members(api, bc_id: str) -> list[dict]:
+    """Danh sách thành viên. Payload sai kiểu thì ném TikTokError để giữ bản cũ."""
+    found: list[dict] = []
+    seen: set[str] = set()
+    for page in range(1, 41):
+        data = api.bc_member_get(bc_id, page=page, page_size=20)
+        rows = _response_rows(data, "list")
+        usable = [row for row in rows if isinstance(row, dict)]
+        if rows and not usable:
+            raise TikTokError("Phản hồi TikTok không đúng dạng.")
+        added = 0
+        for row in usable:
+            key = str(row.get("user_id") or row.get("user_email") or row.get("email") or "")
+            if key and key in seen:
+                continue
+            if key:
+                seen.add(key)
+            found.append(row)
+            added += 1
+        if _page_done(len(rows), 20) or added == 0:
+            break
+    return found
+
+
+def sync_catalog(api, store: Storage) -> list[str]:
+    """Đồng bộ BC và tài khoản. Mọi request là GET. Lỗi một BC hoặc một lô chi tiết không xoá phần còn lại."""
+    warnings: list[str] = []
+    secrets = _sync_secrets(api, store)
+    try:
+        bcs = _collect_bcs(api)
+    except TikTokError as exc:
+        notice = _friendly_notice(exc, "bcs", [])
+        detail = notice or ("Không đọc được Business Center. " + _sync_error_text(exc, *secrets))
+        _warn_section(warnings, detail, *secrets)
+        bcs = None
+    accounts: dict[str, dict] = {}
+    if bcs is None:
+        synced = {str(row["bc_id"]) for row in store.list_bcs() if row.get("bc_id")}
+        for row in store.list_accounts():
+            adv = str(row.get("advertiser_id") or "")
+            if not adv:
+                continue
+            accounts[adv] = {
+                "advertiser_id": adv,
+                "bc_id": str(row.get("bc_id") or ""),
+                "name": row.get("name") or adv,
+                "status": row.get("status") or "",
+                "currency": row.get("currency") or "",
+                "balance": row.get("balance") if row.get("balance") is not None else 0,
+            }
+    else:
+        synced = {row["bc_id"] for row in bcs}
+        link_plan: dict[str, list[dict] | None] = {}
+        asset_denied: list[tuple[dict, TikTokError]] = []
+        asset_token: list[tuple[dict, TikTokError]] = []
+        saved_accounts = store.list_accounts()
+        for bc in bcs:
+            try:
+                assets = _collect_assets(api, bc["bc_id"])
+            except TikTokError as exc:
+                if _error_kind(exc) == "permission":
+                    asset_denied.append((bc, exc))
+                elif _error_kind(exc) == "token":
+                    asset_token.append((bc, exc))
+                else:
+                    detail = _sync_error_text(exc, *secrets)
+                    _warn_section(
+                        warnings,
+                        f"Không đọc được tài khoản của Business Center {_bc_label(bc)}. {detail}",
+                        *secrets,
+                    )
+                link_plan[bc["bc_id"]] = None
+                for row in saved_accounts:
+                    if str(bc["bc_id"]) not in _memberships(row):
+                        continue
+                    adv = str(row.get("advertiser_id") or "")
+                    if adv:
+                        accounts.setdefault(adv, _account_row(row))
+                continue
+            link_plan[bc["bc_id"]] = [
+                {"advertiser_id": asset["advertiser_id"], "advertiser_role": asset.get("advertiser_role") or ""}
+                for asset in assets
+            ]
+            for asset in assets:
+                current = accounts.get(asset["advertiser_id"])
+                if current is None:
+                    accounts[asset["advertiser_id"]] = asset
+                    continue
+                if not current.get("bc_id"):
+                    current["bc_id"] = asset["bc_id"]
+                for key in ("name", "status", "currency"):
+                    if not current.get(key) and asset.get(key):
+                        current[key] = asset[key]
+        _warn_grouped(warnings, "assets", asset_denied, secrets)
+        _warn_grouped(warnings, "assets", asset_token, secrets)
+    slot = "sandbox" if getattr(api, "mode", "") == "sandbox" else None
+    existing = {str(row["advertiser_id"]): row for row in store.list_accounts()}
+    for adv in _token_advertiser_ids(store, slot):
+        prior = existing.get(adv) or {}
+        accounts.setdefault(
+            adv,
+            {
+                "advertiser_id": adv,
+                "bc_id": str(prior.get("bc_id") or ""),
+                "name": prior.get("name") or adv,
+                "status": prior.get("status") or "",
+                "currency": prior.get("currency") or "",
+                "balance": prior.get("balance") if prior.get("balance") is not None else 0,
+            },
+        )
+    batches, failures = _fill_advertiser_info(api, accounts, synced, warnings, secrets)
+    if bcs is None and failures == batches:
+        detail = next((item for item in warnings if item), "")
+        raise TikTokError(detail or "Không kết nối được TikTok API.")
+    if bcs is not None:
+        try:
+            store.replace_bcs(bcs)
+        except Exception as exc:
+            _fail_section(warnings, "Không ghi được Business Center", exc, *secrets)
+    rows = list(accounts.values())
+    try:
+        store.replace_accounts(rows)
+    except Exception as exc:
+        _fail_section(warnings, "Không ghi được tài khoản quảng cáo", exc, *secrets)
+    else:
+        if bcs is not None:
+            try:
+                store.apply_bc_links(link_plan, {str(bc["bc_id"]) for bc in bcs})
+            except Exception as exc:
+                _fail_section(warnings, "Không ghi được liên kết Business Center", exc, *secrets)
+    old_pixels = store.list_pixels()
+    old_identities = store.list_identities()
+    pixels = []
+    identities = []
+    catalog_gap = False
+    catalog_notes: list[str] = []
+    for account in rows:
+        adv = str(account["advertiser_id"])
+        try:
+            pixel_rows = _response_rows(api.pixel_list(adv), "pixels", "list", dicts=True)
+            for pixel in pixel_rows:
+                if not isinstance(pixel, dict):
+                    continue
+                item = dict(pixel)
+                item["bc_id"] = account["bc_id"]
+                item["advertiser_id"] = adv
+                pixels.append(item)
+        except TikTokError as exc:
+            catalog_gap = True
+            label = f"{account.get('name') or adv} ({adv})"
+            notice = _friendly_notice(exc, "catalog", [label])
+            catalog_notes.append(notice or f"{label}: " + _sync_error_text(exc, *secrets))
+            for old in old_pixels:
+                linked = {str(item) for item in (old.get("linked_advertiser_ids") or [])}
+                if str(old.get("advertiser_id") or "") == adv or adv in linked:
+                    pixels.append(old)
+        try:
+            for row in _response_rows(api.identity_get(adv), "identity_list", "list", dicts=True):
+                identities.append(_stamp_identity(row, adv))
+        except TikTokError as exc:
+            catalog_gap = True
+            label = f"{account.get('name') or adv} ({adv})"
+            notice = _friendly_notice(exc, "catalog", [label])
+            catalog_notes.append(notice or f"{label}: " + _sync_error_text(exc, *secrets))
+            for old in old_identities:
+                if str(old.get("advertiser_id") or "") == adv:
+                    identities.append(old)
+    if catalog_gap:
+        shown = catalog_notes if len(catalog_notes) <= 8 else catalog_notes[:3]
+        extra = f" (+{len(catalog_notes) - 3} lỗi nữa)" if len(catalog_notes) > 8 else ""
+        _warn_section(
+            warnings,
+            f"Không đọc được pixel hoặc danh tính của {len(catalog_notes)} tài khoản. {' '.join(shown)}{extra}",
+            *secrets,
+        )
+    try:
+        store.replace_pixels(pixels)
+    except Exception as exc:
+        _fail_section(warnings, "Không ghi được pixel", exc, *secrets)
+    try:
+        store.replace_identities(identities)
+    except Exception as exc:
+        _fail_section(warnings, "Không ghi được danh tính", exc, *secrets)
+    member_denied: list[tuple[dict, TikTokError]] = []
+    member_token: list[tuple[dict, TikTokError]] = []
+    for bc in bcs or []:
+        try:
+            store.replace_members(bc["bc_id"], _collect_members(api, bc["bc_id"]))
+        except Exception as exc:
+            kind = _error_kind(exc) if isinstance(exc, TikTokError) else ""
+            if kind == "permission":
+                member_denied.append((bc, exc))
+            elif kind == "token":
+                member_token.append((bc, exc))
+            elif isinstance(exc, TikTokError):
+                detail = _sync_error_text(exc, *secrets)
+                _warn_section(warnings, f"Không đọc được thành viên của Business Center {_bc_label(bc)}. {detail}", *secrets)
+            else:
+                _fail_section(warnings, f"Không ghi được thành viên của BC {bc['bc_id']}", exc, *secrets)
+    _warn_grouped(warnings, "members", member_denied, secrets)
+    _warn_grouped(warnings, "members", member_token, secrets)
+    return warnings
+
+
+def load_minimums(store=None) -> dict:
+    """Ngưỡng ngày. Hành vi cũ: thiếu JSON hoặc sai kiểu thì trả mặc định."""
+    base = {
+        "campaign_daily": {"USD": 50, "GBP": 50, "EUR": 50, "VND": 500000},
+        "adgroup_daily": {"USD": 20, "GBP": 20, "EUR": 20, "VND": 200000},
+    }
+    if store is None:
+        return base
+    raw = store.get_setting("budget_minimums")
+    if not raw:
+        return base
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return base
+    if "campaign_daily" not in data or "adgroup_daily" not in data:
+        return base
+    for level in base:
+        for currency, value in base[level].items():
+            try:
+                data[level][currency] = float(data[level].get(currency, value) or 0)
+            except (TypeError, ValueError, AttributeError):
+                data[level][currency] = value
+    return data
+
+
+def seed_mock_connection(app: Flask) -> None:
+    ext = app.extensions["adflow"]
+    store: Storage = ext["store"]
+    config = ext["config"]
+    if store.read_token():
+        return
+    app_id, secret = config.app_id or "mock-app", config.app_secret or store.get_secret_setting("app_secret") or "mock-secret"
+    if not store.get_setting("app_id"):
+        store.set_setting("app_id", app_id)
+        store.set_secret_setting("app_secret", secret)
+    data = TikTokAPI(config.api_base).exchange_token(app_id, secret, "bootstrap")
+    store.save_token(data["access_token"], data.get("advertiser_ids") or [])
+    api = TikTokAPI(config.api_base, store.read_token(), file_base=config.file_base, mode=config.mode)
+    sync_catalog(api, store)
+
+
+def run_monitor_cycle(app: Flask, actor: str = "scheduler") -> list[dict]:
+    ext = app.extensions["adflow"]
+    store: Storage = ext["store"]
+    config = ext["config"]
+    lic = _verify_license(
+        store.read_license_token(),
+        ext["public_key"],
+        mode=config.mode,
+        installation_id=store.installation_id(),
+        require_installation_id=config.mode != "mock",
+    )
+    if not lic.allows("monitor"):
+        return []
+    slot = "sandbox" if config.mode == "sandbox" else "live"
+    token = store.read_token(slot)
+    owned = store.token_meta(slot).get("token_mode")
+    if not token or (config.mode in ("sandbox", "live") and owned != slot):
+        return []
+    api = TikTokAPI(config.api_base, token, file_base=config.file_base, mode=config.mode)
+    caps = monitor_mod.load_caps(store)
+    emergency = store.get_setting("monitor_emergency") == "1"
+    actions_10 = store.recent_action_count(600)
+    changed = store.budget_change_pct_24h()
+    provider = monitor_mod.provider_from_env()
+    results = []
+    accounts = store.list_accounts()
+    for rule in store.list_rules():
+        if not rule["enabled"]:
+            continue
+        targets = [rule["advertiser_id"]] if rule["advertiser_id"] else [row["advertiser_id"] for row in accounts]
+        for advertiser_id in targets:
+            if not advertiser_id:
+                continue
+            try:
+                report = api.report_integrated(advertiser_id)
+            except Exception as exc:
+                detail = _safe_detail(exc, token)
+                _log.error("monitor report failed: %s", detail)
+                store.audit("monitor_failed", f"{advertiser_id}: {detail}"[:500], actor, "")
+                continue
+            metrics = (report.get("list") or [{}])[0].get("metrics") or {}
+            metrics["roas"] = metrics.get("complete_payment_roas") or metrics.get("roas") or 0
+            decision = monitor_mod.evaluate_rule(
+                rule,
+                metrics,
+                caps,
+                emergency=emergency,
+                actions_10m=actions_10,
+                changed_24h=changed,
+            )
+            if not decision["fire"]:
+                continue
+            summary = {
+                "advertiser_id": advertiser_id,
+                "rule": rule["name"],
+                "spend": metrics.get("spend"),
+                "prev_spend": metrics.get("prev_spend"),
+                "cpa": metrics.get("cpa"),
+                "roas": metrics.get("roas"),
+                "action": rule["action"],
+                "percent": decision["percent"],
+            }
+            try:
+                diagnosis = provider.diagnose(summary)
+            except Exception:
+                diagnosis = monitor_mod.RuleTextProvider().diagnose(summary)
+            action_id = store.add_action(
+                {
+                    "rule_id": rule["id"],
+                    "advertiser_id": advertiser_id,
+                    "status": decision["status"],
+                    "mode": rule["mode"],
+                    "summary": decision["reason"],
+                    "diagnosis": diagnosis,
+                    "payload": {"percent": decision["percent"], "action": rule["action"], "metrics": summary},
+                }
+            )
+            if decision["execute"] and rule.get("action") == "notify_only":
+                delivered = False
+                send_error = ""
+                try:
+                    sent = monitor_mod.send_telegram_message(
+                        env("ADFLOW_TELEGRAM_BOT_TOKEN", ""),
+                        env("ADFLOW_TELEGRAM_CHAT_ID", ""),
+                        diagnosis,
+                        api_base=telegram_api_base(),
+                    )
+                    delivered = not sent.get("skipped")
+                    if delivered:
+                        store.set_setting("telegram_last_error", "")
+                except Exception as exc:
+                    delivered = False
+                    send_error = report_telegram_failure(store, exc)
+                note = "Đã gửi thông báo." if delivered else (send_error or "Chỉ thông báo, không đổi quảng cáo.")
+                store.update_action(action_id, "notified", note)
+                store.audit("ai_action", f"{action_id} notified", actor, "")
+                results.append({"id": action_id, "status": "notified"})
+                continue
+            if decision["execute"]:
+                try:
+                    note = _execute(api, advertiser_id, rule, decision["percent"], store=store, actor=actor)
+                except TikTokError as exc:
+                    store.update_action(action_id, "failed", redact(str(exc)))
+                    store.audit("ai_action", f"{action_id} failed {exc}", actor, "")
+                    results.append({"id": action_id, "status": "failed"})
+                    continue
+                if note:
+                    store.update_action(action_id, "failed", note)
+                    store.audit("ai_action", f"{action_id} failed {note}", actor, "")
+                    results.append({"id": action_id, "status": "failed"})
+                    continue
+                store.audit("ai_action", f"{action_id} executed {rule['action']}", actor, "")
+                if rule["action"] in ("decrease_budget", "increase_budget"):
+                    changed += decision["percent"]
+                actions_10 += 1
+            elif decision["status"] == "pending":
+                try:
+                    sent = monitor_mod.notify_telegram(
+                        env("ADFLOW_TELEGRAM_BOT_TOKEN", ""),
+                        env("ADFLOW_TELEGRAM_CHAT_ID", ""),
+                        diagnosis,
+                        action_id,
+                        api_base=telegram_api_base(),
+                    )
+                    if isinstance(sent, dict) and not sent.get("skipped"):
+                        store.set_setting("telegram_last_error", "")
+                except Exception as exc:
+                    report_telegram_failure(store, exc)
+            results.append({"id": action_id, "status": decision["status"]})
+    return results
+
+
+def _campaign_rows(api: TikTokAPI, advertiser_id: str) -> list[dict]:
+    data = api.campaign_get(advertiser_id)
+    return [row for row in (data.get("list") or []) if row.get("campaign_id")]
+
+
+def _campaign_ids(api: TikTokAPI, advertiser_id: str) -> list[str]:
+    return [str(row.get("campaign_id")) for row in _campaign_rows(api, advertiser_id)]
+
+
+def _pause_campaigns(api: TikTokAPI, advertiser_id: str, rows: list[dict] | None = None, store: Storage | None = None, source: str = "monitor", actor: str = "system") -> list[str]:
+    """Tạm dừng từng batch. Batch Smart+ lỗi không chặn batch thường, và ngược lại."""
+    rows = _campaign_rows(api, advertiser_id) if rows is None else rows
+    plain: list[str] = []
+    smart: list[str] = []
+    for row in rows:
+        campaign_id = str(row.get("campaign_id") or "")
+        if not campaign_id:
+            continue
+        if is_smart_plus_campaign(row):
+            smart.append(campaign_id)
+        else:
+            plain.append(campaign_id)
+    errors: list[str] = []
+    import money_gateway
+    from appconfig import effective_mode
+    from tiktok_api import TikTokPartial, confirmed_ids
+
+    def _record_pause(batch: list[str], missed: set[str], pause_source: str, pause_actor: str) -> None:
+        if store is None or pause_source == "monitor":
+            return
+        mode_name = effective_mode()
+        for campaign_id in batch:
+            bad = campaign_id in missed
+            store.log_change(
+                actor=pause_actor,
+                source=pause_source,
+                mode=mode_name,
+                advertiser_id=advertiser_id,
+                level="campaign",
+                object_id=campaign_id,
+                field="operation_status",
+                old_value="ENABLE",
+                new_value="DISABLE",
+                outcome="ambiguous" if bad else "success",
+                tiktok_message=f"chưa tắt được {campaign_id}" if bad else "",
+            )
+
+    def _one(batch: list[str], mode: str, label: str) -> None:
+        try:
+            data = money_gateway.send_status(
+                api, advertiser_id, "campaign", batch, "DISABLE", mode,
+                money_gateway.Intent(store=store, kind="disable", advertiser_id=advertiser_id, level="campaign", source=source, actor=actor),
+            )
+        except TikTokPartial as exc:
+            data = exc.data
+        except (TikTokError, money_gateway.MoneyRefused) as exc:
+            errors.append(redact(f"{label}: {exc}"))
+            for campaign_id in batch:
+                errors.append(f"chưa tắt được {campaign_id}")
+            _record_pause(batch, set(), source, actor)
+            return
+        payload = data if isinstance(data, dict) else {}
+        missed = []
+        if "campaign_ids" in payload or "campaign_list" in payload:
+            confirmed = set(confirmed_ids("campaign", payload))
+            for campaign_id in batch:
+                if campaign_id not in confirmed:
+                    errors.append(f"chưa tắt được {campaign_id}")
+                    missed.append(campaign_id)
+        _record_pause(batch, set(missed), source, actor)
+
+    for start in range(0, len(plain), 20):
+        _one(plain[start : start + 20], "", "campaign")
+    for start in range(0, len(smart), 20):
+        _one(smart[start : start + 20], "smart_plus", "smart_plus")
+    return errors
+
+
+def _execute(api: TikTokAPI, advertiser_id: str, rule: dict, percent: float, store: Storage | None = None, actor: str = "scheduler") -> str:
+    """Trả về chuỗi lỗi khi không làm gì. Chuỗi rỗng nghĩa là đã gọi API."""
+    from appconfig import effective_mode
+    from guard import check_budget, load_guard
+    from tiktok_api import DAILY_BUDGET_MODES
+
+    action = rule.get("action")
+    mode = effective_mode()
+    if action == "pause_campaign":
+        rows = _campaign_rows(api, advertiser_id)
+        if not rows:
+            return "Không có chiến dịch để tạm dừng."
+        errors = _pause_campaigns(api, advertiser_id, rows, store)
+        if store:
+            for row in rows:
+                store.log_change(
+                    actor=actor,
+                    source="monitor",
+                    mode=mode,
+                    advertiser_id=advertiser_id,
+                    level="campaign",
+                    object_id=str(row.get("campaign_id") or ""),
+                    field="operation_status",
+                    old_value="ENABLE",
+                    new_value="DISABLE",
+                    outcome="error" if errors else "success",
+                    tiktok_message="; ".join(errors),
+                    request_id=api.last_request_id or "",
+                )
+        return "; ".join(errors)
+    if action in ("decrease_budget", "increase_budget"):
+        groups = api.adgroup_get(advertiser_id).get("list") or []
+        factor = (100 - percent) / 100 if action == "decrease_budget" else (100 + percent) / 100
+        from guard import currency_block
+
+        account = None
+        if store:
+            account = next((row for row in store.list_accounts() if str(row.get("advertiser_id")) == str(advertiser_id)), None)
+        currency = str((account or {}).get("currency") or "")
+        blocked_currency = currency_block(advertiser_id, currency)
+        if blocked_currency:
+            return blocked_currency
+        config = load_guard(store)
+        if config is None:
+            return "Không tải được Budget Guard. Không gửi ngân sách."
+        sent = 0
+        notes: list[str] = []
+        for group in groups:
+            adgroup_id = str(group.get("adgroup_id") or "")
+            budget_mode = str(group.get("budget_mode") or "")
+            from tiktok_api import effective_budget
+
+            current = effective_budget(group)
+            if not adgroup_id or current is None or current <= 0:
+                continue
+            if not budget_mode:
+                notes.append("Không đọc được budget_mode của nhóm quảng cáo.")
+                continue
+            new_budget = round(current * factor, 2)
+            if budget_mode == "BUDGET_MODE_INFINITE":
+                notes.append("Ngân sách không giới hạn, không sửa.")
+                continue
+            import money_gateway
+
+            try:
+                money_gateway.call(
+                    api,
+                    "adgroup_budgets_update",
+                    advertiser_id,
+                    budget_mode,
+                    [{"adgroup_id": adgroup_id, "budget": new_budget}],
+                    intent=money_gateway.Intent(
+                        store=store,
+                        kind="budget",
+                        advertiser_id=advertiser_id,
+                        level="adgroup",
+                        object_id=adgroup_id,
+                        field="budget",
+                        currency=currency,
+                        new_amount=new_budget,
+                        old_amount=current,
+                        budget_mode=budget_mode,
+                        actor=actor,
+                        source="monitor",
+                        user_confirmed=False,
+                    ),
+                )
+            except money_gateway.MoneyRefused as exc:
+                notes.append(str(exc))
+                continue
+            except TikTokError as exc:
+                if store:
+                    store.log_change(
+                        actor=actor,
+                        source="monitor",
+                        mode=mode,
+                        advertiser_id=advertiser_id,
+                        level="adgroup",
+                        object_id=adgroup_id,
+                        field="budget",
+                        currency=currency,
+                        old_value=current,
+                        new_value=new_budget,
+                        outcome="ambiguous" if exc.ambiguous else "error",
+                        tiktok_code="" if exc.code is None else str(exc.code),
+                        tiktok_message=str(exc),
+                        request_id=exc.request_id or "",
+                    )
+                notes.append(redact(str(exc)))
+                continue
+            sent += 1
+            if store:
+                store.log_change(
+                    actor=actor,
+                    source="monitor",
+                    mode=mode,
+                    advertiser_id=advertiser_id,
+                    level="adgroup",
+                    object_id=adgroup_id,
+                    field="budget",
+                    currency=currency,
+                    old_value=current,
+                    new_value=new_budget,
+                    outcome="success",
+                    guard_status="ok",
+                    request_id=api.last_request_id or "",
+                )
+        if not sent:
+            return "; ".join(notes) or "Không có nhóm quảng cáo có ngân sách."
+    return ""
+
+
+def _resolve_action(store: Storage, api_factory, action_id: int, approved: bool, actor: str = "") -> str:
+    action = store.get_action(action_id)
+    if not action or action["status"] != "pending":
+        return ""
+    if not approved:
+        store.update_action(action_id, "rejected", "Người duyệt từ chối.")
+        store.audit("ai_action", f"{action_id} rejected", actor, "")
+        return ""
+    if store.get_setting("monitor_emergency") == "1":
+        store.update_action(action_id, "blocked", "Đang dừng khẩn cấp.")
+        store.audit("ai_action", f"{action_id} blocked emergency", actor, "")
+        return ""
+    payload = action.get("payload") or json.loads(action.get("payload_json") or "{}")
+    rule = {"action": payload.get("action") or "notify_only", "action_percent": payload.get("percent") or 0, "mode": "ask", "metric": "cpa", "threshold": 0}
+    caps = monitor_mod.load_caps(store)
+    decision = monitor_mod.evaluate_rule(
+        rule,
+        {"cpa": 1},
+        caps,
+        emergency=False,
+        actions_10m=store.recent_action_count(600),
+        changed_24h=store.budget_change_pct_24h(),
+    )
+    if rule["action"] in ("decrease_budget", "increase_budget", "pause_campaign") and decision["status"] == "blocked":
+        store.update_action(action_id, "blocked", decision["reason"])
+        store.audit("ai_action", f"{action_id} blocked {decision['reason']}", actor, "")
+        return ""
+    try:
+        api = api_factory()
+        note = _execute(api, action["advertiser_id"], rule, float(payload.get("percent") or 0), store=store, actor=actor or "web")
+    except TikTokError as exc:
+        store.update_action(action_id, "failed", redact(str(exc)))
+        store.audit("ai_action", f"{action_id} failed {exc}", actor, "")
+        return redact(str(exc))
+    if note:
+        store.update_action(action_id, "failed", note)
+        store.audit("ai_action", f"{action_id} failed {note}", actor, "")
+        return note
+    store.update_action(action_id, "executed", "Đã duyệt và thực hiện.")
+    store.audit("ai_action", f"{action_id} executed {rule['action']}", actor, "")
+    return ""
+
+
+_log = logging.getLogger("adflow")
+
+
+def _redact_secrets(text: str, *secrets: str) -> str:
+    """Mọi cảnh báo đồng bộ đi qua redact(), kèm token và app secret hiện tại."""
+    return redact(text, *secrets)
+
+
+class _OutputRedact(logging.Filter):
+    adflow_output_redact = True
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:
+            message = str(record.msg)
+        record.msg = redact(message)
+        record.args = ()
+        if record.exc_info and record.exc_info[1] is not None:
+            exc = record.exc_info[1]
+            safe = redact(str(exc))
+            try:
+                exc.args = (safe,)
+            except Exception:
+                pass
+        if record.exc_text:
+            record.exc_text = redact(record.exc_text)
+        return True
+
+
+def _install_output_filter() -> None:
+    for name in ("adflow", "werkzeug"):
+        logger = logging.getLogger(name)
+        if any(getattr(item, "adflow_output_redact", False) for item in logger.filters):
+            continue
+        logger.addFilter(_OutputRedact())
+
+
+_install_output_filter()
+
+
+def _safe_detail(exc: BaseException, *secrets: str) -> str:
+    return _redact_secrets(str(exc), *secrets)[:300]
+
+
+def _cross_mode(current: str, requested: str) -> bool:
+    return {normalize_mode(current, ""), normalize_mode(requested, "")} == {"sandbox", "live"}
+
+
+def _mode_label(mode: str) -> str:
+    return {"mock": "MOCK", "sandbox": "Sandbox", "live": "Live"}.get(normalize_mode(mode, ""), mode)
+
+
+def _stop_all(api_factory, store: Storage, source: str = "emergency_stop", actor: str = "admin") -> list[str]:
+    import money_gateway
+
+    store.set_setting("launch_halt", "1")
+    store.set_setting("stop_all_active", "1")
+    errors: list[str] = []
+    try:
+        with money_gateway.emergency_stop(store, "dừng khẩn cấp mọi tài khoản", actor=actor):
+            for account in store.list_accounts():
+                advertiser_id = account["advertiser_id"]
+                try:
+                    api = api_factory()
+                    rows = _campaign_rows(api, advertiser_id)
+                    if not rows:
+                        continue
+                    for note in _pause_campaigns(api, advertiser_id, rows, store, source=source, actor=actor):
+                        errors.append(f"{advertiser_id}: {note}")
+                except Exception as exc:
+                    errors.append(f"{advertiser_id}: {_safe_detail(exc) or 'lỗi không xác định'}")
+    finally:
+        store.set_setting("stop_all_active", "")
+    return errors
+
+
+def _start_scheduler(app: Flask) -> None:
+    global _scheduler_started
+    if _scheduler_started:
+        return
+    _scheduler_started = True
+
+    def loop() -> None:
+        while True:
+            time.sleep(15 * 60)
+            try:
+                app.extensions["adflow"]["store"].purge_wizard_drafts(24)
+                app.extensions["adflow"]["store"].recover_stuck_launches(90)
+                app.extensions["adflow"]["store"].prune_changes()
+                run_monitor_cycle(app)
+            except Exception:
+                pass
+
+    threading.Thread(target=loop, name="adflow-monitor", daemon=True).start()
+
+
+def apply_effective_mode(config, store=None):
+    """Một chỗ chọn chế độ trước khi quyết định bật mock.
+
+    ADFLOW_MODE trong môi trường hoặc .env (kể cả --mock) thắng preferred_mode đã lưu.
+    Không có cả hai thì mặc định mock.
+    """
+    if getattr(config, "mode_from_env", False):
+        return config
+    if store is None:
+        token_key = load_or_create_token_key(config.data_dir / "token.key", config.token_key_b64)
+        store = Storage(config.db_path, token_key)
+    saved = (store.get_setting("preferred_mode", "") or "").strip().lower()
+    if release_build() and saved == "sandbox":
+        apply_config_mode(config, "mock")
+        store.set_setting("preferred_mode", "mock")
+        store.set_setting("sandbox_retired_notice", "1")
+        return config
+    if saved in ("mock", "sandbox", "live"):
+        apply_config_mode(config, saved)
+    return config
+
+
+def ensure_mock(config) -> None:
+    global _mock_started
+    if config.mode != "mock" or _mock_started:
+        return
+    from mock_tiktok import start_in_thread
+
+    start_in_thread(config.mock_port)
+    deadline = time.time() + 5
+    import urllib.request
+
+    while time.time() < deadline:
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{config.mock_port}/healthz", timeout=0.5)
+            _mock_started = True
+            return
+        except Exception:
+            time.sleep(0.05)
+    raise RuntimeError("Mock TikTok API không khởi động được.")
+
+
+def reset_admin_password(config, *, ask_email=input) -> int:
+    """Đặt lại mật khẩu quản trị trên máy này. Không mở server và không in mật khẩu."""
+    import getpass
+
+    from rcflow import password_problem
+
+    token_key = load_or_create_token_key(config.data_dir / "token.key", config.token_key_b64)
+    store = Storage(config.db_path, token_key)
+    admins = [row for row in store.list_users() if row.get("role") == "admin"]
+    if not admins:
+        print("Không đặt lại được mật khẩu.")
+        return 1
+    if len(admins) == 1:
+        email = str(admins[0]["email"] or "").strip().lower()
+    else:
+        email = str(ask_email("Email quản trị: ") or "").strip().lower()
+        if email not in {str(row.get("email") or "").strip().lower() for row in admins}:
+            print("Không đặt lại được mật khẩu.")
+            return 1
+    first = getpass.getpass("Mật khẩu mới: ")
+    second = getpass.getpass("Nhập lại mật khẩu: ")
+    problem = password_problem(first, second, email)
+    if first == "Adflow@123":
+        problem = problem or "Mật khẩu mặc định không dùng được ngoài chế độ mock."
+    if problem:
+        print("Không đặt lại được mật khẩu.")
+        return 1
+    store.upsert_user(email, hash_password(first), "admin")
+    store.bump_session_epoch(email)
+    store.audit("reset_admin_password", "đặt lại mật khẩu quản trị, thu hồi phiên", email, "console")
+    store.set_setting("must_set_admin_password", "0")
+    leftover = Path(config.data_dir) / "initial_admin_password"
+    if leftover.exists():
+        leftover.unlink()
+    print("Đã đặt lại mật khẩu quản trị.")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="AdFlow Pro")
+    parser.add_argument("--mock", action="store_true", help="Chạy cùng máy chủ TikTok giả lập")
+    parser.add_argument("--host", default=None)
+    parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--reset-admin-password", action="store_true", help="Đặt lại mật khẩu quản trị ngay trên máy này, không mở server")
+    args = parser.parse_args(argv)
+    if args.reset_admin_password:
+        try:
+            config = load_config()
+        except ConfigError as exc:
+            print(str(exc), file=sys.stderr)
+            raise SystemExit(1) from None
+        raise SystemExit(reset_admin_password(config))
+    if args.mock:
+        os.environ["ADFLOW_MODE"] = "mock"
+    if args.port:
+        os.environ["ADFLOW_PORT"] = str(args.port)
+    if args.host:
+        os.environ["ADFLOW_HOST"] = args.host
+    try:
+        config = load_config()
+    except ConfigError as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(1) from None
+    apply_effective_mode(config)
+    class _RedactCallback(logging.Filter):
+        def filter(self, record: logging.LogRecord) -> bool:
+            message = record.getMessage()
+            if "/callback" in message and "auth_code=" in message:
+                record.msg = message.split("?", 1)[0] + "?redacted"
+                record.args = ()
+            return True
+
+    logging.getLogger("werkzeug").addFilter(_RedactCallback())
+    if config.mode == "mock":
+        ensure_mock(config)
+    app = create_app(config, start_scheduler=True)
+    if config.mode == "mock":
+        seed_mock_connection(app)
+    if release_build():
+        import threading
+        import webbrowser
+
+        url = f"http://localhost:{config.port}"
+
+        def _open_browser() -> None:
+            import urllib.request
+
+            deadline = time.time() + 8
+            while time.time() < deadline:
+                try:
+                    urllib.request.urlopen(f"http://127.0.0.1:{config.port}/healthz", timeout=0.4)
+                    break
+                except Exception:
+                    time.sleep(0.1)
+            print(url)
+            print("Đóng cửa sổ console sẽ thoát AdFlow.")
+            webbrowser.open(url)
+
+        threading.Thread(target=_open_browser, daemon=True).start()
+    app.run(host=config.host, port=config.port, threaded=True, use_reloader=False)
+
+
+if __name__ == "__main__":
+    main()

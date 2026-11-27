@@ -1,0 +1,121 @@
+{#- Onboarding / kết nối TikTok qua broker — macro dùng chung.
+    Import: {% import "_onboarding_macros.html" as onb with context %}
+    Mọi biến context đều optional. Mã lỗi broker/API CHỈ nằm trong title= (tooltip), không hiện trong chữ. -#}
+{% import "_macros.html" as ui with context %}
+
+{#- Bảng lời lỗi kết nối. Khoá = error_code backend truyền (xem DEV_TODO §3). -#}
+{% set CONNECT_ERRORS = {
+  'license_no_oauth': {'title': 'Gói hiện tại chưa gồm “Đăng nhập bằng TikTok”',
+                       'body': 'Nâng cấp gói để AdFlow tự kết nối tài khoản quảng cáo. Trong lúc chờ, bạn vẫn có thể dùng App riêng (mục Nâng cao).',
+                       'cta': 'upgrade', 'retry': false},
+  'license_expired':  {'title': 'License đã hết hạn',
+                       'body': 'Gia hạn hoặc nhập license mới rồi đăng nhập lại. Dữ liệu và mẫu chiến dịch trên máy vẫn được giữ.',
+                       'cta': 'license', 'retry': false},
+  'license_revoked':  {'title': 'License này đã ngừng hoạt động',
+                       'body': 'Người bán đã thu hồi license này. Liên hệ người bán để được cấp license mới, rồi nhập lại ở bước License.',
+                       'cta': 'license', 'retry': false},
+  'license_invalid':  {'title': 'License không hợp lệ trên máy này',
+                       'body': 'License sai hoặc được cấp cho máy khác. Kiểm tra lại license ở bước License.',
+                       'cta': 'license', 'retry': false},
+  'rate_limited':     {'title': 'Đang có nhiều lượt đăng nhập cùng lúc',
+                       'body': 'TikTok tạm giới hạn số lần đăng nhập. Bạn chờ một chút rồi thử lại, không cần làm gì thêm.',
+                       'cta': 'wait', 'retry': true},
+  'network':          {'title': 'Chưa kết nối được máy chủ đăng nhập',
+                       'body': 'Kiểm tra mạng Internet, tắt VPN hoặc tường lửa đang chặn, rồi thử lại.',
+                       'cta': 'retry', 'retry': true},
+  'access_denied':    {'title': 'Bạn đã huỷ trên trang TikTok',
+                       'body': 'AdFlow chưa nhận được quyền truy cập. Bấm Thử lại rồi bấm “Xác nhận” trên trang TikTok để tiếp tục.',
+                       'cta': 'retry', 'retry': true},
+  'state_expired':    {'title': 'Phiên đăng nhập đã hết hạn',
+                       'body': 'Mỗi lần đăng nhập có hiệu lực 15 phút. Bấm Thử lại để bắt đầu phiên mới.',
+                       'cta': 'retry', 'retry': true},
+  'verify_failed':    {'title': 'AdFlow chưa xác minh được kết quả đăng nhập',
+                       'body': 'Bấm Thử lại. Nếu vẫn lỗi, gửi mã tham chiếu bên dưới cho người bán.',
+                       'cta': 'retry', 'retry': true},
+  'tiktok_error':     {'title': 'TikTok chưa cấp quyền truy cập',
+                       'body': 'TikTok trả lỗi khi đổi mã đăng nhập. Thử lại sau ít phút; nếu vẫn lỗi, gửi mã tham chiếu cho người bán.',
+                       'cta': 'retry', 'retry': true},
+  'unknown':          {'title': 'Đăng nhập chưa thành công',
+                       'body': 'Đã có lỗi không xác định. Thử lại; nếu vẫn lỗi, gửi mã tham chiếu cho người bán.',
+                       'cta': 'retry', 'retry': true}
+} %}
+
+{#- Stepper ngang. steps = [(key, label)], current = key, done/skipped = list key -#}
+{% macro stepper(steps, current, done=[], skipped=[]) -%}
+{%- set keys = steps|map(attribute=0)|list -%}
+{%- set cur_i = keys.index(current) if current in keys else 0 -%}
+<nav aria-label="Tiến độ thiết lập" class="mb-5">
+  <p class="af-sr-only">Bước {{ cur_i + 1 }} trên {{ steps|length }}: {{ steps[cur_i][1] }}</p>
+  <ol class="af-onb-steps">
+    {% for key, label in steps %}
+      {%- set st = 'current' if key == current else ('skipped' if key in skipped else ('done' if key in done or loop.index0 < cur_i else 'todo')) -%}
+      <li class="af-onb-step is-{{ st }}" data-onb-step="{{ key }}" {% if st == 'current' %}aria-current="step"{% endif %}>
+        <span class="af-onb-step-num" aria-hidden="true">{% if st == 'done' %}✓{% else %}{{ loop.index }}{% endif %}</span>
+        <span class="af-onb-step-label">{{ label }}{% if st == 'skipped' %} <span class="af-onb-step-note">(đã bỏ qua)</span>{% elif st == 'done' %}<span class="af-sr-only"> (đã xong)</span>{% endif %}</span>
+      </li>
+    {% endfor %}
+  </ol>
+</nav>
+{%- endmacro %}
+
+{#- Dòng liên hệ người bán. support_contact lấy từ appconfig SUPPORT_CONTACT (context_processor).
+    Trống/không có → không render gì (không để nhãn rỗng). -#}
+{% macro support_line(id='af-support-line', cls='af-hint') -%}
+{%- if support_contact is defined and support_contact and (support_contact|string|trim) -%}
+<p class="{{ cls }}" id="{{ id }}">Liên hệ người bán: <b>{{ support_contact|string|trim }}</b></p>
+{%- endif -%}
+{%- endmacro %}
+
+{#- Khối lỗi kết nối. conn = {error_code, retry_after, request_id}. ctx_onb = True khi đang ở onboarding. -#}
+{% macro connect_error(conn, ctx_onb=False) -%}
+{%- set code = conn.error_code or 'unknown' -%}
+{%- set e = CONNECT_ERRORS[code] if code in CONNECT_ERRORS else CONNECT_ERRORS['unknown'] -%}
+{%- set wait = (conn.retry_after or 300)|int if code == 'rate_limited' else 0 -%}
+<div class="af-onb-state {{ 'af-onb-state-warn' if code in ['rate_limited', 'access_denied'] else 'af-onb-state-error' }}" id="onb-error" role="alert" data-error-code="{{ code }}">
+  <div class="af-onb-state-icon {{ 'af-onb-icon-warn' if code in ['rate_limited', 'access_denied'] else 'af-onb-icon-err' }}" aria-hidden="true">
+    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/></svg>
+  </div>
+  <div class="min-w-0 flex-1">
+    <h2 class="af-onb-state-title" tabindex="-1" id="onb-error-title" title="Mã: {{ code }}">{{ e.title }}</h2>
+    <p class="text-sm text-gray-600 mt-1">{{ e.body }}</p>
+    {% if wait %}
+    <p class="text-sm mt-2">Thử lại sau <b class="tabular-nums" data-countdown="{{ wait }}" data-countdown-target="onb-retry-btn" id="onb-countdown">{{ '%d:%02d' % (wait // 60, wait % 60) }}</b></p>
+    {% endif %}
+    <div class="flex flex-wrap gap-2 mt-4">
+      {% if e.cta == 'upgrade' and ui.has_ep('license_page') %}
+        <a class="af-btn af-btn-primary" href="{{ url_for('license_page') }}">Xem gói nâng cấp</a>
+      {% elif e.cta == 'license' %}
+        <a class="af-btn af-btn-primary" href="{{ url_for('onboarding', step='license') if ctx_onb and ui.has_ep('onboarding') else url_for('license_page') }}">{{ 'Gia hạn license' if code == 'license_expired' else 'Nhập license khác' }}</a>
+      {% endif %}
+      {% if e.retry and ui.has_ep('auth_start') %}
+        <a class="af-btn {{ 'af-btn-secondary' if e.cta in ['upgrade','license'] else 'af-btn-primary' }}{% if wait %} is-disabled{% endif %}" id="onb-retry-btn" href="{{ url_for('auth_start') }}" target="_blank" rel="noopener" data-onb-login {% if wait %}aria-disabled="true" tabindex="-1"{% endif %}>Thử lại<span class="af-sr-only"> (mở tab mới)</span></a>
+      {% endif %}
+    </div>
+    {% if conn.request_id %}
+    <p class="af-hint !mt-3">Mã tham chiếu: <code class="select-all">{{ conn.request_id }}</code> <button type="button" class="af-btn af-btn-ghost af-btn-sm" data-copy="{{ conn.request_id }}" aria-label="Sao chép mã tham chiếu">Sao chép</button></p>
+    {% endif %}
+    {{ support_line('onb-support', 'af-hint !mt-2') }}
+  </div>
+</div>
+{%- endmacro %}
+
+{#- Khối thành công. conn = {accounts: [{advertiser_id, name}], account_count} -#}
+{% macro connect_success(conn) -%}
+{%- set accs = conn.accounts or [] -%}
+{%- set n = conn.account_count if conn.account_count is not none and conn.account_count != '' else accs|length -%}
+<div class="af-onb-state af-onb-state-ok" id="onb-success" role="status">
+  <div class="af-onb-state-icon af-onb-icon-ok" aria-hidden="true">
+    <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path d="m5 12 5 5L20 7"/></svg>
+  </div>
+  <div class="min-w-0 flex-1">
+    <h2 class="af-onb-state-title" tabindex="-1" id="onb-success-title">Đã kết nối TikTok</h2>
+    <p class="text-sm text-gray-600 mt-1">{% if n %}AdFlow thấy <b>{{ n }}</b> tài khoản quảng cáo bạn đã cấp quyền.{% else %}Kết nối thành công nhưng chưa thấy tài khoản quảng cáo nào. Hãy kiểm tra bạn đã chọn tài khoản trên trang TikTok.{% endif %}</p>
+    {% if accs %}
+    <ul class="af-onb-acc-list mt-3" aria-label="Tài khoản quảng cáo đã kết nối">
+      {% for a in accs[:6] %}<li><span class="af-onb-acc-dot" aria-hidden="true"></span><span class="truncate">{{ a.name or 'Tài khoản chưa đặt tên' }}</span><span class="text-xs text-gray-400 tabular-nums ml-auto" title="ID tài khoản quảng cáo">{{ a.advertiser_id }}</span></li>{% endfor %}
+    </ul>
+    {% if accs|length > 6 %}<p class="af-hint">và {{ accs|length - 6 }} tài khoản khác.</p>{% endif %}
+    {% endif %}
+  </div>
+</div>
+{%- endmacro %}

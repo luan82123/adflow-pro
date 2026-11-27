@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Thư viện media{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-end gap-3 mb-4">
+  <div>
+    <h1 class="text-xl font-semibold tracking-tight">Thư viện media</h1>
+    <p class="text-sm text-gray-500 mt-0.5">Video và ảnh đã tải lên. File trùng nội dung không được thêm lần nữa.</p>
+  </div>
+  <form class="ml-auto" method="post" action="{{ url_for('upload_creative') }}" enctype="multipart/form-data">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label class="af-btn af-btn-primary af-btn-sm cursor-pointer">Tải lên<input class="hidden" type="file" name="file" accept=".mp4,.mov,.jpg,.jpeg,.png" onchange="this.form.submit()"></label>
+  </form>
+</div>
+{% if not rows %}
+<div class="af-card !p-8 text-center text-sm text-gray-500">Chưa có file nào trong thư viện.</div>
+{% else %}
+<div class="af-table-wrap">
+<table class="af-table">
+  <thead><tr><th>Tên</th><th>Loại</th><th>ID</th><th>Dung lượng</th><th></th></tr></thead>
+  <tbody>
+  {% for row in rows %}
+  <tr>
+    <td class="font-medium">{{ row.filename }}</td>
+    <td>{{ row.kind or 'video' }}</td>
+    <td><code>{{ row.video_id or '—' }}</code></td>
+    <td class="tabular-nums text-sm text-gray-500">{{ '%.1f'|format((row.size or 0) / 1048576) }} MB</td>
+    <td class="text-right">
+      {% if row.can_delete %}
+      <form method="post" action="{{ url_for('delete_media', mid=row.id) }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="af-btn af-btn-ghost af-btn-sm" onclick="return confirm('Xoá video này khỏi thư viện?')">Xoá</button>
+      </form>
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+{% endblock %}

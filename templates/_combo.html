@@ -1,0 +1,44 @@
+{#- Searchable select ("combo") — choose by name, hidden inputs carry the IDs/codes the backend expects.
+    Import: {% import "_combo.html" as cb with context %}
+    cb.combo(key, label, field, store, items, selected, placeholder, endpoint, hint, alt_field, allow_free, empty_text, api_key)
+      field    : form field name submitted (unchanged backend name: locations | languages | interest_ids)
+      store    : 'csv'   -> ONE <input type=hidden name=field value="a,b">  (locations, languages)
+                 'multi' -> one <input type=hidden name=field value=x> per item (interest_ids -> form.getlist)
+      items    : static list [{id, name, code?, group?}] (shipped list or backend context)
+      selected : list of selected ids/codes (from the template `t`)
+      endpoint : optional JSON route (GET ?q=&advertiser_id=) -> {items:[{id,name,code?,group?}]} ; '' = static only
+      alt_field: optional 'multi' field for items that have no `code` (sub-country locations -> location_ids)
+      allow_free: allow adding a raw numeric ID when the list cannot be loaded (escape hatch, shown with a warning)
+    Without JS the hidden inputs still post the current values, so a no-JS save never loses data. -#}
+{% macro combo(key, label, field, store, items, selected, placeholder='Tìm theo tên', endpoint='', hint='', alt_field='', allow_free=False, empty_text='Không có kết quả phù hợp', api_key='', required=False) -%}
+{%- set by_id = {} -%}
+{%- for it in items or [] %}{% set _ = by_id.update({(it.code or it.id)|string: it}) %}{% endfor -%}
+{%- set sel = [] -%}
+{%- for s in selected or [] %}{% if s|string|trim %}{% set _ = sel.append(s|string|trim) %}{% endif %}{% endfor -%}
+<div class="af-combo" data-combo="{{ key }}" data-field="{{ field }}" data-store="{{ store }}" data-endpoint="{{ endpoint }}"
+     {% if alt_field %}data-alt-field="{{ alt_field }}"{% endif %} {% if allow_free %}data-allow-free="1"{% endif %} data-empty="{{ empty_text }}">
+  <label class="af-label" for="combo-{{ key }}-input" {% if api_key %}title="Gửi lên TikTok: {{ api_key }}"{% endif %}>{{ label }}{% if required %} <span class="text-tiktok">*</span>{% endif %}</label>
+  <div class="af-combo-box">
+    <ul class="af-combo-chips" aria-label="{{ label }} đã chọn">
+      {%- for v in sel %}{% set it = by_id.get(v) %}
+      <li class="af-chip" data-value="{{ v }}"><span>{{ it.name if it else ('ID ' ~ v) }}</span><button type="button" class="af-chip-x" aria-label="Bỏ {{ it.name if it else v }}">×</button></li>
+      {%- endfor %}
+    </ul>
+    <input id="combo-{{ key }}-input" class="af-combo-input" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false"
+           aria-controls="combo-{{ key }}-list" autocomplete="off" placeholder="{{ placeholder }}" {% if hint %}aria-describedby="combo-{{ key }}-hint"{% endif %}>
+  </div>
+  <ul class="af-combo-list" id="combo-{{ key }}-list" role="listbox" aria-multiselectable="true" aria-label="{{ label }}" hidden></ul>
+  <div class="af-combo-store">
+    {%- if store == 'csv' %}
+    <input type="hidden" name="{{ field }}" value="{{ sel|join(',') }}">
+    {%- else %}{% for v in sel %}
+    <input type="hidden" name="{{ field }}" value="{{ v }}">
+    {%- else %}
+    <input type="hidden" name="{{ field }}" value="">{# empty = none; backend drops blank values (form.getlist + strip) #}
+    {%- endfor %}{% endif %}
+  </div>
+  <script type="application/json" class="af-combo-data">{{ (items or [])|tojson }}</script>
+  {% if hint %}<div class="af-hint" id="combo-{{ key }}-hint">{{ hint }}</div>{% endif %}
+  <div class="af-hint af-combo-status" role="status" aria-live="polite"></div>
+</div>
+{%- endmacro %}

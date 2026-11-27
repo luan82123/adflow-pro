@@ -1,0 +1,36 @@
+{
+  "ad": {
+    "advertiser_id": "7200000000000002001",
+    "creatives": [
+      {
+        "ad_format": "SINGLE_VIDEO",
+        "ad_name": "QC",
+        "ad_text": "Noi dung",
+        "identity_type": "TT_USER"
+      }
+    ]
+  },
+  "adgroup": {
+    "adgroup_name": "Nhom",
+    "advertiser_id": "7200000000000002001",
+    "budget": 500000.0,
+    "frequency": 3,
+    "frequency_schedule": 7,
+    "location_ids": [
+      "704000000000000001"
+    ],
+    "optimization_goal": "REACH",
+    "promotion_type": "WEBSITE_OR_DISPLAY",
+    "rf_purchased_type": "FIXED_BUDGET",
+    "schedule_end_time": "2026-12-01 16:59:59"
+  },
+  "campaign": {
+    "advertiser_id": "7200000000000002001",
+    "budget": 500000.0,
+    "budget_mode": "BUDGET_MODE_TOTAL",
+    "campaign_name": "Camp",
+    "objective_type": "RF_REACH",
+    "operation_status": "DISABLE",
+    "rf_campaign_type": "STANDARD"
+  }
+}

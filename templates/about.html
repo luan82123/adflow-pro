@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{% import "_onboarding_macros.html" as onb with context %}
+{#- GIỚI THIỆU — trang MỚI. Route: GET /about  endpoint `about_page`.
+    Context (optional): app_version (version.py: 1.0.0-rc+<sha>), build_info (vd "496bc62 · 26/11/2026"), lic_info {status, plan, expires_at, days_left, customer, key_masked},
+    installation_id, oauth_mode ('broker'|'byo'), support_contact (appconfig SUPPORT_CONTACT; trống → ẩn dòng). Không có secret nào. -#}
+{% set PLAN_NAMES = {'basic': 'Basic', 'pro': 'Pro', 'agency': 'Agency', 'ai': 'AI'} %}
+{%- if lic_info is defined and lic_info -%}{% set L = lic_info %}
+{%- elif license is defined and license and license.valid is defined -%}{% set L = {'status': 'active' if license.valid else 'none', 'plan': license.tier, 'customer': license.customer} %}
+{%- else -%}{% set L = {'status': 'none'} %}{%- endif %}
+{% block title %}Giới thiệu{% endblock %}
+{% block content %}
+{{ ui.page_header('Giới thiệu', 'Phiên bản, license và thông tin hỗ trợ của bản AdFlow trên máy này.') }}
+<div class="grid lg:grid-cols-3 gap-4 max-w-5xl">
+  <div class="lg:col-span-2 af-card">
+    <div class="flex items-center gap-3 mb-4">
+      <span class="af-brand text-2xl">Ad<span>Flow</span></span>
+      <span class="af-badge af-badge-muted" id="about-version">Phiên bản {{ app_version if app_version is defined and app_version else '—' }}</span>
+    </div>
+    <dl class="af-onb-dl">
+      <dt>Bản dựng</dt><dd>{{ build_info if build_info is defined and build_info else '—' }}</dd>
+      {% if mode is defined and mode in ['sandbox','live'] %}<dt>Chế độ chạy</dt><dd>{{ 'Sandbox (tài khoản thử của TikTok)' if mode == 'sandbox' else 'Tài khoản thật' }}</dd>{% endif %}
+      <dt>Đăng nhập TikTok</dt><dd>{{ 'App riêng' if oauth_mode is defined and oauth_mode == 'byo' else 'Qua AdFlow (dùng chung)' }}</dd>
+      <dt>Mã máy cài đặt</dt><dd>{% if installation_id is defined and installation_id %}<code class="text-xs select-all">{{ installation_id }}</code>{% else %}—{% endif %}</dd>
+    </dl>
+  </div>
+  <div class="af-card">
+    <div class="af-card-title">License</div>
+    <div class="flex flex-wrap gap-2 mb-3">
+      {% if L.status == 'active' %}<span class="af-badge af-badge-ok">● Đang hoạt động</span>{% elif L.status == 'expired' %}<span class="af-badge af-badge-err">Hết hạn</span>{% elif L.status == 'revoked' %}<span class="af-badge af-badge-err">Đã thu hồi</span>{% else %}<span class="af-badge af-badge-muted">Chưa kích hoạt</span>{% endif %}
+      {% if L.plan %}<span class="af-badge af-badge-info">Gói {{ PLAN_NAMES.get(L.plan, L.plan) }}</span>{% endif %}
+    </div>
+    <dl class="af-onb-dl">
+      <dt>Hạn dùng</dt><dd>{% if L.expires_at %}{{ L.expires_at }}{% if L.days_left is defined and L.days_left is not none and L.days_left != '' %} · còn {{ L.days_left }} ngày{% endif %}{% elif L.status == 'active' %}Không thời hạn{% else %}—{% endif %}</dd>
+      {% if L.customer %}<dt>Khách hàng</dt><dd>{{ L.customer }}</dd>{% endif %}
+    </dl>
+    {% if ui.has_ep('license_page') %}<a class="af-btn af-btn-secondary af-btn-sm mt-4" href="{{ url_for('license_page') }}">Quản lý license</a>{% endif %}
+  </div>
+  <div class="lg:col-span-3 af-card">
+    <div class="af-card-title">Hỗ trợ</div>
+    {{ onb.support_line('about-support', 'text-sm text-gray-700 mb-1') }}
+    <p class="text-sm text-gray-600">Khi cần hỗ trợ, gửi kèm phiên bản và mã máy cài đặt ở trên. Không gửi mật khẩu, token hay App Secret cho bất kỳ ai.</p>
+    <div class="flex flex-wrap gap-2 mt-3">
+      {% if ui.has_ep('help_page') %}<a class="af-btn af-btn-secondary af-btn-sm" href="{{ url_for('help_page') }}">Mở hướng dẫn sử dụng</a>{% endif %}
+      {% if ui.has_ep('onboarding') %}<a class="af-btn af-btn-ghost af-btn-sm" href="{{ url_for('onboarding') }}">Chạy lại thiết lập lần đầu</a>{% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}

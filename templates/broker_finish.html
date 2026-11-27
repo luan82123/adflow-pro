@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{% import "_onboarding_macros.html" as onb with context %}
+{#- KẾT QUẢ ĐĂNG NHẬP QUA BROKER — trang MỚI. Route: GET /broker/finish  endpoint `broker_finish`.
+    Tab này là tab TikTok vừa quay về localhost; tab onboarding gốc đang polling `onboarding_status` nên cũng tự cập nhật.
+    Context (optional): connect = {state: 'success'|'error', error_code, retry_after, request_id, accounts, account_count}
+                        onboarding_active: bool (khách đang ở luồng thiết lập lần đầu)
+    KHÔNG bao giờ truyền token, blob r=, sig= vào template. Không có đường "Dán mã thủ công" ở đây (bỏ vì bảo mật). -#}
+{% set C = connect if connect is defined and connect else {'state': 'error', 'error_code': 'unknown'} %}
+{% set in_onb = onboarding_active is defined and onboarding_active and ui.has_ep('onboarding') %}
+{% block title %}{{ 'Đã kết nối TikTok' if C.state == 'success' else 'Đăng nhập chưa thành công' }}{% endblock %}
+{% block content %}
+<div class="af-onb max-w-2xl mx-auto mt-4">
+  <div class="af-card af-onb-card" id="broker-finish" data-state="{{ C.state }}">
+    {% if C.state == 'success' %}
+      {{ onb.connect_success(C) }}
+      <div class="af-onb-foot">
+        <p class="text-sm text-gray-500 flex-1">Bạn có thể đóng tab này và quay lại tab AdFlow đang mở.</p>
+        <a class="af-btn af-btn-primary" href="{{ url_for('onboarding', step='done') if in_onb else url_for('index') }}">{{ 'Tiếp tục thiết lập' if in_onb else 'Xem tài khoản quảng cáo' }}</a>
+      </div>
+    {% else %}
+      {{ onb.connect_error(C, in_onb) }}
+      <div class="af-onb-foot">
+        <span class="flex-1"></span>
+        <a class="af-btn af-btn-secondary" href="{{ url_for('onboarding', step='connect') if in_onb else url_for('settings') }}">{{ 'Quay lại thiết lập' if in_onb else 'Về Cài đặt' }}</a>
+      </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/af-onboarding.js') }}" defer></script>{% endblock %}

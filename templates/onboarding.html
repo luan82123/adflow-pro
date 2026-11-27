@@ -1,0 +1,309 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{% import "_onboarding_macros.html" as onb with context %}
+{#- LẦN CHẠY ĐẦU (onboarding) — trang MỚI. Route đề xuất: GET /welcome  endpoint `onboarding`  (?step=welcome|license|connect|done)
+    Context (tất cả optional — thiếu vẫn render, xem INTEGRATION.md §3):
+      step         : 'welcome'|'admin'|'license'|'connect'|'done'         (mặc định 'welcome')
+      admin_setup  : {done: bool, email, error (vi), password_file (đường dẫn file mật khẩu ban đầu — phương án phụ)}
+                     Bước 'admin' KHÔNG có Bỏ qua; khi done=False cũng ẩn "Thiết lập sau". Server phải tự chặn.
+      onb          : {done: [step], skipped: [step]}
+      lic_info     : {status: 'active'|'expired'|'invalid'|'revoked'|'none', plan, expires_at (giờ VN), days_left, key_masked,
+                      customer, has_oauth (bool), installation_id}        (thiếu → suy từ `license` của context_processor)
+      license_error: str (vi)  lỗi kích hoạt vừa xảy ra, hiện ngay dưới ô nhập
+      connect      : {state: 'idle'|'pending'|'success'|'error', error_code, retry_after (giây), request_id,
+                      accounts: [{advertiser_id, name}], account_count}
+      oauth_mode   : 'broker'|'byo'      byo: {app_id, has_secret}   (KHÔNG BAO GIỜ truyền giá trị secret)
+      app_version  : str (từ version.py, dạng 1.0.0-rc+<sha>)
+      Chế độ broker KHÔNG có đường "Dán mã thủ công" (bỏ vì lý do bảo mật). /manual-code chỉ xuất hiện trong mục Dùng App riêng (byo).
+-#}
+{% set STEPS = [('welcome','Chào mừng'), ('admin','Mật khẩu quản trị'), ('license','License'), ('connect','Kết nối TikTok'), ('done','Hoàn tất')] %}
+{% set step = step if step is defined and step in ['welcome','admin','license','connect','done'] else 'welcome' %}
+{% set AS = admin_setup if admin_setup is defined and admin_setup else {} %}
+{% set admin_done = AS.done if AS.done is defined else (admin_setup is not defined) %}
+{% set o = onb if onb is defined and onb else {} %}
+{% set o_done = o.done or [] %}{% set o_skipped = o.skipped or [] %}
+{% set PLAN_NAMES = {'basic': 'Basic', 'pro': 'Pro', 'agency': 'Agency', 'ai': 'AI'} %}
+{%- if lic_info is defined and lic_info -%}
+  {% set L = lic_info %}
+{%- elif license is defined and license and license.valid is defined -%}
+  {% set L = {'status': 'active' if license.valid else ('expired' if 'hết hạn' in (license.reason or '')|lower else ('none' if not license.reason or 'chưa' in (license.reason or '')|lower else 'invalid')),
+              'plan': license.tier, 'has_oauth': license.allows('oauth') if license.valid else false, 'reason': license.reason} %}
+{%- else -%}
+  {% set L = {'status': 'none'} %}
+{%- endif %}
+{% set lic_ok = L.status == 'active' %}
+{% set plan_name = PLAN_NAMES.get(L.plan, L.plan) if L.plan else '' %}
+{% set C = connect if connect is defined and connect else {} %}
+{% set c_state = C.state if C.state in ['idle','pending','success','error'] else ('success' if (connected is defined and connected) else 'idle') %}
+{% if c_state == 'idle' and lic_ok and L.has_oauth is defined and L.has_oauth is sameas false %}{% set c_state = 'error' %}{% set C = {'error_code': 'license_no_oauth'} %}{% endif %}
+{% set o_mode = oauth_mode if oauth_mode is defined and oauth_mode in ['broker','byo'] else ('broker' if ui.has_ep('broker_finish') else 'byo') %}
+{% set B_ = byo if byo is defined and byo else {} %}
+{% block title %}Thiết lập AdFlow{% endblock %}
+{% block content %}
+<div class="af-onb max-w-3xl mx-auto" data-step="{{ step }}">
+  <div class="flex items-center gap-3 mb-4">
+    <h1 class="text-xl font-semibold tracking-tight">Thiết lập AdFlow</h1>
+    {% if ui.has_ep('onboarding_skip') and step != 'done' and admin_done %}
+    <form method="post" action="{{ url_for('onboarding_skip') }}" class="ml-auto">
+      <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="step" value="{{ step }}"><input type="hidden" name="skip_all" value="1">
+      <button class="af-btn af-btn-ghost af-btn-sm" title="Bạn có thể quay lại thiết lập bất cứ lúc nào trong Cài đặt">Thiết lập sau</button>
+    </form>
+    {% endif %}
+  </div>
+  {{ onb.stepper(STEPS, step, o_done, o_skipped) }}
+
+  <div class="af-card af-onb-card">
+  {# ------------------------------------------------------------------ 1. CHÀO MỪNG #}
+  {% if step == 'welcome' %}
+    <h2 class="af-onb-title" id="onb-step-title" tabindex="-1">Chào mừng bạn đến với AdFlow Pro</h2>
+    <p class="af-onb-lead">Lên chiến dịch TikTok cho nhiều tài khoản quảng cáo trong vài phút. Thiết lập lần đầu mất khoảng 3 phút.</p>
+    <ul class="af-onb-values" role="list">
+      <li><span class="af-onb-value-ic" aria-hidden="true">⚡</span><div><b>Tạo hàng loạt</b><p>Một mẫu chiến dịch, chạy cho nhiều tài khoản cùng lúc. Có bước kiểm tra trước khi tạo thật.</p></div></li>
+      <li><span class="af-onb-value-ic" aria-hidden="true">🛡️</span><div><b>Sửa ngân sách an toàn</b><p>Bật/tắt và đổi ngân sách hàng loạt, có xem trước cũ → mới và Budget Guard chặn số nhập nhầm.</p></div></li>
+      <li><span class="af-onb-value-ic" aria-hidden="true">🔒</span><div><b>Dữ liệu ở trên máy bạn</b><p>Token TikTok được mã hoá trên máy này. AdFlow không lưu mật khẩu TikTok của bạn.</p></div></li>
+    </ul>
+    <div class="af-onb-prep">
+      <div class="text-sm font-semibold mb-1">Bạn cần chuẩn bị</div>
+      <ul class="text-sm text-gray-600 list-disc pl-5 space-y-0.5">
+        <li>License key người bán đã gửi cho bạn.</li>
+        <li>Tài khoản TikTok for Business có quyền trên tài khoản quảng cáo cần dùng.</li>
+      </ul>
+    </div>
+    <div class="af-onb-foot">
+      <a class="af-btn af-btn-primary" href="{{ url_for('onboarding', step='admin' if not admin_done else 'license') }}">Bắt đầu thiết lập</a>
+      {% if ui.has_ep('help_page') %}<a class="af-btn af-btn-ghost" href="{{ url_for('help_page') }}">Xem hướng dẫn</a>{% endif %}
+    </div>
+
+  {# ------------------------------------------------------------------ 2. MẬT KHẨU QUẢN TRỊ (không bỏ qua được) #}
+  {% elif step == 'admin' %}
+    <h2 class="af-onb-title" id="onb-step-title" tabindex="-1">Tạo mật khẩu quản trị</h2>
+    <p class="af-onb-lead">Mật khẩu này dùng để đăng nhập AdFlow trên máy này và bảo vệ kết nối TikTok, license, cài đặt. Bước này bắt buộc.</p>
+    {% if admin_done %}
+      <div class="af-onb-state af-onb-state-ok" role="status">
+        <div class="af-onb-state-icon af-onb-icon-ok" aria-hidden="true"><svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path d="m5 12 5 5L20 7"/></svg></div>
+        <div><h2 class="af-onb-state-title">Đã đặt mật khẩu quản trị</h2>{% if AS.email %}<p class="text-sm text-gray-600 mt-1">Tài khoản: <b>{{ AS.email }}</b></p>{% endif %}
+          <p class="text-sm text-gray-600 mt-1">Đổi mật khẩu sau trong Cài đặt → Đổi mật khẩu.</p></div>
+      </div>
+    {% elif ui.has_ep('onboarding_admin') %}
+      {% if AS.error %}<div class="af-callout af-callout-block mb-3" role="alert" id="onb-admin-err">{{ AS.error }}</div>{% endif %}
+      <form method="post" action="{{ url_for('onboarding_admin') }}" autocomplete="off" novalidate data-onb-admin-form class="space-y-3 max-w-md">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <div><label class="af-label" for="onb-admin-email">Email đăng nhập</label>
+          <input id="onb-admin-email" class="af-input" name="admin_email" type="email" value="{{ AS.email or '' }}" autocomplete="username" required></div>
+        <div><label class="af-label" for="onb-pw">Mật khẩu mới</label>
+          <div class="af-onb-pw"><input id="onb-pw" class="af-input" name="new_password" type="password" autocomplete="new-password" required minlength="10" aria-describedby="onb-pw-rules">
+            <button type="button" class="af-btn af-btn-ghost af-btn-sm" data-pw-toggle="onb-pw" aria-controls="onb-pw" aria-pressed="false">Hiện</button></div>
+          <ul class="af-onb-rules" id="onb-pw-rules" aria-label="Yêu cầu mật khẩu">
+            <li data-rule="len">Ít nhất 10 ký tự</li>
+            <li data-rule="mix">Có cả chữ và số</li>
+            <li data-rule="email">Khác email đăng nhập</li>
+          </ul>
+          <p class="af-onb-strength text-xs mt-1" id="onb-pw-strength" aria-live="polite"></p></div>
+        <div><label class="af-label" for="onb-pw2">Nhập lại mật khẩu</label>
+          <div class="af-onb-pw"><input id="onb-pw2" class="af-input" name="new_password_confirm" type="password" autocomplete="new-password" required aria-describedby="onb-pw2-err">
+            <button type="button" class="af-btn af-btn-ghost af-btn-sm" data-pw-toggle="onb-pw2" aria-controls="onb-pw2" aria-pressed="false">Hiện</button></div>
+          <p class="af-error hidden" id="onb-pw2-err" role="alert">Hai mật khẩu chưa khớp.</p></div>
+        <p class="af-error hidden" id="onb-pw-err" role="alert">Mật khẩu chưa đạt yêu cầu bên trên.</p>
+        <button class="af-btn af-btn-primary" type="submit">Lưu mật khẩu và tiếp tục</button>
+      </form>
+    {% elif AS.password_file %}
+      <div class="af-callout af-callout-info" role="status">Mật khẩu quản trị ban đầu được lưu trong file trên máy này (không hiện trên màn hình):
+        <code class="af-onb-code block mt-2 select-all">{{ AS.password_file }}</code>
+        Mở file bằng Notepad, đăng nhập rồi đổi mật khẩu trong Cài đặt → Đổi mật khẩu. Xoá file sau khi đổi.</div>
+    {% else %}
+      <div class="af-callout af-callout-warn" role="status">Đổi mật khẩu quản trị trong Cài đặt → Đổi mật khẩu.</div>
+    {% endif %}
+    <div class="af-onb-foot">
+      <a class="af-btn af-btn-ghost" href="{{ url_for('onboarding', step='welcome') }}">Quay lại</a>
+      <span class="flex-1"></span>
+      {% if admin_done or (not ui.has_ep('onboarding_admin')) %}<a class="af-btn af-btn-primary" href="{{ url_for('onboarding', step='license') }}">Tiếp tục</a>{% endif %}
+    </div>
+
+  {# ------------------------------------------------------------------ 3. LICENSE #}
+  {% elif step == 'license' %}
+    <h2 class="af-onb-title" id="onb-step-title" tabindex="-1">Kích hoạt license</h2>
+    <p class="af-onb-lead">License mở các tính năng theo gói bạn đã mua và gắn với máy này.</p>
+    {% if lic_ok %}
+      <div class="af-onb-lic" role="status">
+        <div class="flex flex-wrap items-center gap-2"><span class="af-badge af-badge-ok">● Đang hoạt động</span>{% if plan_name %}<span class="af-badge af-badge-info">Gói {{ plan_name }}</span>{% endif %}</div>
+        <dl class="af-onb-dl mt-3">
+          <dt>Hạn dùng</dt><dd>{% if L.expires_at %}{{ L.expires_at }}{% if L.days_left is defined and L.days_left is not none and L.days_left != '' %} <span class="text-gray-500">· còn {{ L.days_left }} ngày</span>{% endif %}{% else %}Không thời hạn{% endif %}</dd>
+          {% if L.customer %}<dt>Khách hàng</dt><dd>{{ L.customer }}</dd>{% endif %}
+          {% if L.key_masked %}<dt>License</dt><dd class="font-mono text-xs">{{ L.key_masked }}</dd>{% endif %}
+        </dl>
+        {% if L.days_left is defined and L.days_left is not none and L.days_left != '' and L.days_left|int <= 14 %}
+        <p class="af-callout af-callout-warn mt-3">License sắp hết hạn. Gia hạn sớm để không gián đoạn việc đồng bộ và chạy quảng cáo.</p>
+        {% endif %}
+      </div>
+    {% else %}
+      {% if L.status == 'expired' %}
+      <div class="af-callout af-callout-block mb-3" role="alert"><b>License đã hết hạn{% if L.expires_at %} từ {{ L.expires_at }}{% endif %}.</b> Nhập license đã gia hạn để tiếp tục. Mẫu chiến dịch và dữ liệu trên máy vẫn được giữ.</div>
+      {% elif L.status == 'revoked' %}
+      <div class="af-callout af-callout-block mb-3" role="alert"><b>License này đã ngừng hoạt động.</b> Liên hệ người bán để được cấp license mới. {{ onb.support_line('onb-license-support', 'af-hint !mt-2') }}</div>
+      {% elif L.status == 'invalid' and L.reason %}
+      <div class="af-callout af-callout-warn mb-3" role="status">{{ L.reason }}</div>
+      {% endif %}
+    {% endif %}
+
+    <details class="af-onb-details mt-4" {% if not lic_ok %}open{% endif %}>
+      <summary>{{ 'Nhập license khác' if lic_ok else 'Nhập license' }}</summary>
+      <form method="post" action="{{ url_for('license_activate') if ui.has_ep('license_activate') else url_for('license_page') }}" class="mt-3" autocomplete="off" novalidate data-onb-license-form>
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="next" value="onboarding">
+        <label class="af-label" for="onb-license-key">License key</label>
+        <textarea id="onb-license-key" class="af-textarea font-mono text-xs" name="license_key" rows="3" spellcheck="false" autocapitalize="off" required
+          placeholder="Dán license bắt đầu bằng adflow1." aria-describedby="onb-license-hint{% if license_error is defined and license_error %} onb-license-err{% endif %}"
+          {% if license_error is defined and license_error %}aria-invalid="true"{% endif %}></textarea>
+        {% if license_error is defined and license_error %}<p class="af-error" id="onb-license-err" role="alert">{{ license_error }}</p>{% endif %}
+        <p class="af-hint" id="onb-license-hint">Dán nguyên chuỗi người bán gửi, giữ đúng chữ hoa/chữ thường.</p>
+        <p class="af-error hidden" id="onb-license-empty" role="alert">Hãy dán license trước khi kích hoạt.</p>
+        <button class="af-btn af-btn-primary mt-3" type="submit">Kích hoạt license</button>
+      </form>
+      {% set iid = L.installation_id if L.installation_id else '' %}
+      {% if iid %}
+      <div class="af-onb-iid mt-4">
+        <div class="text-sm font-medium">Mã máy cài đặt</div>
+        <p class="af-hint !mt-0">Chưa có license? Gửi mã này cho người bán để được cấp license cho máy này.</p>
+        <div class="flex gap-2 mt-1"><code class="af-onb-code select-all" id="onb-iid">{{ iid }}</code><button type="button" class="af-btn af-btn-secondary af-btn-sm" data-copy="{{ iid }}" aria-label="Sao chép mã máy cài đặt">Sao chép</button></div>
+      </div>
+      {% endif %}
+    </details>
+    <div class="af-onb-foot">
+      <a class="af-btn af-btn-ghost" href="{{ url_for('onboarding', step='admin') }}">Quay lại</a>
+      <span class="flex-1"></span>
+      {% if not lic_ok and ui.has_ep('onboarding_skip') %}
+      <form method="post" action="{{ url_for('onboarding_skip') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="step" value="license"><button class="af-btn af-btn-ghost">Bỏ qua bước này</button></form>
+      {% endif %}
+      {% if lic_ok %}<a class="af-btn af-btn-primary" href="{{ url_for('onboarding', step='connect') }}">Tiếp tục</a>{% endif %}
+    </div>
+
+  {# ------------------------------------------------------------------ 4. KẾT NỐI TIKTOK #}
+  {% elif step == 'connect' %}
+    <h2 class="af-onb-title" id="onb-step-title" tabindex="-1">Kết nối TikTok</h2>
+    <p class="af-onb-lead">Đăng nhập TikTok for Business để AdFlow thấy tài khoản quảng cáo của bạn.</p>
+    {% if mode == 'sandbox' %}
+      <div class="af-callout af-callout-info">Chế độ Sandbox không đăng nhập bằng TikTok. {% if ui.has_ep('sandbox_token') %}<a class="text-tiktok font-medium" href="{{ url_for('sandbox_token') }}">Dán access token Sandbox</a>.{% endif %}</div>
+    {% else %}
+    <section id="onb-connect" data-state="{{ c_state }}" data-mode="{{ o_mode }}"
+      {% if ui.has_ep('onboarding_status') %}data-status-url="{{ url_for('onboarding_status') }}"{% endif %}
+      data-reload-url="{{ url_for('onboarding', step='connect') }}" aria-labelledby="onb-step-title">
+      <div class="af-sr-only" aria-live="polite" aria-atomic="true" id="onb-live"></div>
+
+      {# idle #}
+      <div class="af-onb-panel" data-panel="idle" {% if c_state != 'idle' %}hidden{% endif %}>
+        {% if o_mode == 'byo' %}<p class="af-callout af-callout-info mb-3">Đang dùng App TikTok riêng (mục Nâng cao bên dưới).</p>{% endif %}
+        <a class="af-btn af-btn-primary af-onb-tiktok" href="{{ url_for('auth_start') }}" target="_blank" rel="noopener" data-onb-login>
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.6 5.8a4.3 4.3 0 0 1-1-2.8h-3.1v12.4a2.6 2.6 0 1 1-1.8-2.5V9.7a5.7 5.7 0 1 0 4.9 5.7V9a7.3 7.3 0 0 0 4.3 1.4V7.3a4.3 4.3 0 0 1-3.3-1.5z"/></svg>
+          Đăng nhập bằng TikTok<span class="af-sr-only"> (mở tab mới)</span></a>
+        <ol class="af-onb-howto">
+          <li>Trang TikTok mở trong tab mới. Đăng nhập bằng tài khoản TikTok for Business.</li>
+          <li>Chọn tài khoản quảng cáo muốn dùng, rồi bấm <b>Xác nhận</b>.</li>
+          <li>Quay lại tab này. AdFlow tự cập nhật khi xong.</li>
+        </ol>
+        <p class="af-hint">Mật khẩu TikTok chỉ nhập trên trang TikTok, không đi qua AdFlow. Bạn có thể ngắt kết nối bất cứ lúc nào trong Cài đặt.</p>
+      </div>
+
+      {# pending #}
+      <div class="af-onb-panel" data-panel="pending" {% if c_state != 'pending' %}hidden{% endif %}>
+        <div class="af-onb-state af-onb-state-wait" role="status">
+          <span class="af-spinner text-tiktok mt-1" aria-hidden="true"></span>
+          <div class="min-w-0 flex-1">
+            <h2 class="af-onb-state-title" tabindex="-1" id="onb-pending-title">Đang chờ bạn đăng nhập trên TikTok…</h2>
+            <p class="text-sm text-gray-600 mt-1">Hoàn tất trên tab TikTok, trang này sẽ tự chuyển. Phiên đăng nhập có hiệu lực 15 phút.</p>
+            <p class="text-sm text-gray-600 mt-2 hidden" id="onb-still-waiting">Chưa nhận được kết quả từ TikTok. Nếu bạn đã bấm Xác nhận mà tab TikTok không quay về AdFlow, bấm Huỷ rồi đăng nhập lại.</p>
+          </div>
+        </div>
+        <div class="flex flex-wrap gap-2 mt-4">
+          <button type="button" class="af-btn af-btn-primary" data-onb-check aria-describedby="onb-still-waiting">Tôi đã đăng nhập xong</button>
+          <a class="af-btn af-btn-secondary" href="{{ url_for('auth_start') }}" target="_blank" rel="noopener" data-onb-login>Mở lại trang TikTok<span class="af-sr-only"> (mở tab mới)</span></a>
+          {% if ui.has_ep('onboarding_connect_cancel') %}
+          <form method="post" action="{{ url_for('onboarding_connect_cancel') }}" data-onb-cancel>
+            <input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn af-btn-ghost">Huỷ</button>
+          </form>
+          {% endif %}
+        </div>
+      </div>
+
+      {# success #}
+      <div class="af-onb-panel" data-panel="success" {% if c_state != 'success' %}hidden{% endif %}>
+        {{ onb.connect_success(C) }}
+      </div>
+
+      {# error #}
+      <div class="af-onb-panel" data-panel="error" {% if c_state != 'error' %}hidden{% endif %}>
+        {% if c_state == 'error' %}{{ onb.connect_error(C, True) }}{% endif %}
+      </div>
+
+      {% if c_state != 'success' %}
+      <details class="af-onb-details mt-3" id="onb-advanced">
+        <summary>Nâng cao: dùng App TikTok riêng {% if o_mode == 'byo' %}<span class="af-badge af-badge-info ml-1">Đang dùng</span>{% endif %}</summary>
+        <p class="text-sm text-gray-600 mt-2">Chỉ dành cho bạn đã có App trên TikTok for Developers. Phần lớn khách hàng không cần mục này.</p>
+        {% if ui.has_ep('settings') and current_user and current_user.role == 'admin' %}
+        <form method="post" action="{{ url_for('settings') }}" autocomplete="off" class="mt-3 grid sm:grid-cols-2 gap-3">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="save">
+          <input type="hidden" name="oauth_mode" value="byo"><input type="hidden" name="next" value="onboarding">
+          <div><label class="af-label" for="onb-app-id">App ID</label><input id="onb-app-id" class="af-input" name="app_id" value="{{ B_.app_id or '' }}" autocomplete="off" spellcheck="false"></div>
+          <div><label class="af-label" for="onb-app-secret">App Secret</label>
+            <input id="onb-app-secret" class="af-input" name="app_secret" type="password" autocomplete="new-password" spellcheck="false"
+              placeholder="{{ 'Đã lưu · nhập để thay' if B_.has_secret else 'Dán secret' }}" aria-describedby="onb-secret-hint"></div>
+          <p class="af-hint sm:col-span-2 !mt-0" id="onb-secret-hint">Secret đã lưu không bao giờ hiện lại. Để trống khi lưu thì giữ secret hiện tại.</p>
+          {% if redirect_uri is defined and redirect_uri %}
+          <div class="sm:col-span-2"><span class="af-label">Redirect URL cần khai báo trong App</span>
+            <div class="flex gap-2"><code class="af-onb-code flex-1 select-all">{{ redirect_uri }}</code><button type="button" class="af-btn af-btn-secondary af-btn-sm" data-copy="{{ redirect_uri }}" aria-label="Sao chép Redirect URL">Sao chép</button></div></div>
+          {% endif %}
+          <div class="sm:col-span-2 flex flex-wrap gap-2"><button class="af-btn af-btn-secondary">Lưu và dùng App riêng</button></div>
+        </form>
+        {% if o_mode == 'byo' and ui.has_ep('manual_code') %}
+        <p class="af-hint !mt-3" id="onb-byo-manual">App riêng: nếu tab TikTok không quay về AdFlow, <a class="text-tiktok font-medium" href="{{ url_for('manual_code') }}">dán mã từ App riêng</a>.</p>
+        {% endif %}
+        {% if o_mode == 'byo' and ui.has_ep('broker_finish') %}
+        <form method="post" action="{{ url_for('settings') }}" class="mt-2">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="oauth_mode"><input type="hidden" name="oauth_mode" value="broker"><input type="hidden" name="next" value="onboarding">
+          <button class="af-btn af-btn-ghost af-btn-sm">Quay về đăng nhập qua AdFlow</button>
+        </form>
+        {% endif %}
+        {% else %}
+        <p class="af-hint">Chỉ quản trị viên đổi được mục này.</p>
+        {% endif %}
+      </details>
+      {% endif %}
+    </section>
+    {% endif %}
+    <div class="af-onb-foot">
+      <a class="af-btn af-btn-ghost" href="{{ url_for('onboarding', step='license') }}">Quay lại</a>
+      <span class="flex-1"></span>
+      {% if c_state != 'success' and ui.has_ep('onboarding_skip') %}
+      <form method="post" action="{{ url_for('onboarding_skip') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="step" value="connect"><button class="af-btn af-btn-ghost">Bỏ qua bước này</button></form>
+      {% endif %}
+      {% if c_state == 'success' %}<a class="af-btn af-btn-primary" href="{{ url_for('onboarding', step='done') }}" id="onb-next">Tiếp tục</a>{% endif %}
+    </div>
+
+  {# ------------------------------------------------------------------ 5. HOÀN TẤT #}
+  {% else %}
+    {% set is_conn = c_state == 'success' %}
+    <h2 class="af-onb-title" id="onb-step-title" tabindex="-1">{{ 'Xong! AdFlow đã sẵn sàng' if lic_ok and is_conn else 'Gần xong rồi' }}</h2>
+    <p class="af-onb-lead">{{ 'Bạn có thể bắt đầu tạo quảng cáo ngay.' if lic_ok and is_conn else 'Bạn vẫn dùng được AdFlow. Hoàn tất các mục còn lại khi tiện.' }}</p>
+    <ul class="af-onb-check" role="list">
+      <li class="{{ 'is-ok' if lic_ok else 'is-todo' }}"><span aria-hidden="true">{{ '✓' if lic_ok else '!' }}</span>
+        <div><b>License</b> — {% if lic_ok %}Gói {{ plan_name or '—' }}{% if L.expires_at %}, hạn {{ L.expires_at }}{% endif %}{% else %}chưa kích hoạt{% if ui.has_ep('license_page') %} · <a class="text-tiktok" href="{{ url_for('onboarding', step='license') }}">Kích hoạt</a>{% endif %}{% endif %}</div></li>
+      <li class="{{ 'is-ok' if is_conn else 'is-todo' }}"><span aria-hidden="true">{{ '✓' if is_conn else '!' }}</span>
+        <div><b>TikTok</b> — {% if is_conn %}đã kết nối{% if C.account_count %}, {{ C.account_count }} tài khoản quảng cáo{% elif C.accounts %}, {{ C.accounts|length }} tài khoản quảng cáo{% endif %}{% else %}chưa kết nối · <a class="text-tiktok" href="{{ url_for('onboarding', step='connect') }}">Kết nối</a>{% endif %}</div></li>
+    </ul>
+    <h3 class="text-sm font-semibold mt-6 mb-2">Bước tiếp theo gợi ý</h3>
+    <div class="grid sm:grid-cols-2 gap-3">
+      <a class="af-onb-next" href="{{ url_for('template_edit') }}"><b>Tạo mẫu chiến dịch đầu tiên</b><span>Thiết lập một lần, dùng lại cho nhiều tài khoản.</span></a>
+      <a class="af-onb-next" href="{{ url_for('index') }}"><b>Chọn tài khoản quảng cáo</b><span>Xem các tài khoản đã đồng bộ và chọn tài khoản để chạy.</span></a>
+      {% if ui.has_ep('campaigns_manage') %}<a class="af-onb-next" href="{{ url_for('campaigns_manage') }}"><b>Bật/tắt, đổi ngân sách hàng loạt</b><span>Xem trước cũ → mới trước khi ghi lên TikTok.</span></a>{% endif %}
+      {% if current_user and current_user.role == 'admin' %}<a class="af-onb-next" href="{{ url_for('settings') }}#budget-guard"><b>Đặt trần ngân sách (Budget Guard)</b><span>Chặn ngân sách vượt mức hoặc nhập thừa số 0.</span></a>{% endif %}
+      {% if ui.has_ep('help_page') %}<a class="af-onb-next" href="{{ url_for('help_page') }}"><b>Đọc hướng dẫn nhanh</b><span>Các bước dùng AdFlow bằng tiếng Việt, có sẵn trong ứng dụng.</span></a>{% endif %}
+    </div>
+    <div class="af-onb-foot">
+      <a class="af-btn af-btn-ghost" href="{{ url_for('onboarding', step='connect') }}">Quay lại</a>
+      <span class="flex-1"></span>
+      <a class="af-btn af-btn-primary" href="{{ url_for('index') }}">Vào AdFlow</a>
+    </div>
+  {% endif %}
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/af-onboarding.js') }}" defer></script>{% endblock %}

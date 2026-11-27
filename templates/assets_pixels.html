@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{#
+  NEW PAGE — no backend yet. Expected context (all optional, TODO(backend)):
+    bcs          : list[dict]  storage.list_business_centers()
+    advertisers  : list[dict]  storage.list_advertisers()
+    bc_pixels    : list[dict]  pixels owned by BC: pixel_id, pixel_name, pixel_code, bc_id, activity_status, events (list[str])
+    pixel_links  : list[dict]  current mapping per ad account: advertiser_id, account_name, pixel_id, pixel_name, events (list[str]),
+                               status ('shared'|'missing'|'other_bc')
+    plan_locked  : bool
+  Routes needed:
+    GET  /assets/pixels          endpoint 'assets_pixels'
+    POST /assets/pixels/share    endpoint 'assets_pixels_share'   form: bc_id, pixel_id, ids[] (advertiser_id), action=dry_run|run
+    POST /assets/pixels/unlink   endpoint 'assets_pixels_unlink'  form: advertiser_id, pixel_id
+#}
+{% set bcs = bcs if bcs is defined else [] %}
+{% set advertisers = advertisers if advertisers is defined else [] %}
+{% set bc_pixels = bc_pixels if bc_pixels is defined else [] %}
+{% set pixel_links = pixel_links if pixel_links is defined else [] %}
+{% set can_share = ui.has_ep('assets_pixels_share') %}
+{% set can_unlink = ui.has_ep('assets_pixels_unlink') %}
+{% block title %}Tài sản BC · Pixel{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-end gap-3 mb-5">
+  <div>
+    <h1 class="text-xl font-semibold tracking-tight">Tài sản BC — Pixel</h1>
+    <p class="text-sm text-gray-500 mt-0.5">Chia sẻ / gán pixel của Business Center vào nhiều TKQC trước khi chạy chiến dịch Chuyển đổi.</p>
+  </div>
+  <div class="ml-auto">{% include "_assets_tabs.html" %}</div>
+</div>
+{% if sandbox_notice %}<div class="af-alert af-alert-warning mb-4">Liên kết pixel {{ sandbox_notice }}.</div>{% endif %}
+{% if not can_share %}<div class="af-alert af-alert-warning mb-4">Tính năng đang phát triển — chưa có endpoint <code>assets_pixels_share</code>, các nút gửi bị tắt.</div>{% endif %}
+
+<form method="post" action="{{ url_for('assets_pixels_share') if can_share else '#' }}" id="share-form"
+      class="grid lg:grid-cols-2 gap-4 mb-6 {% if plan_locked is defined and plan_locked %}af-locked-overlay{% endif %}">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+  <div class="af-card">
+    <div class="af-card-title">1 · Pixel nguồn (BC)</div>
+    <label class="af-label">Business Center</label>
+    <select class="af-select mb-3" name="bc_id" id="px-bc">
+      {% for b in bcs %}<option value="{{ b.bc_id }}">{{ b.name or b.bc_id }}</option>{% else %}<option value="">— Chưa có BC —</option>{% endfor %}
+    </select>
+    <label class="af-label">Chọn pixel</label>
+    <select class="af-select" name="pixel_id" id="px-sel" required>
+      {% for p in bc_pixels %}<option value="{{ p.pixel_id }}" data-bc="{{ p.bc_id }}" data-bcs="{{ (p.bc_ids or [p.bc_id])|join(' ') }}" data-events="{{ (p.events or [])|join(', ') }}">{{ p.pixel_name or p.pixel_id }} ({{ p.pixel_id }}){% if p.activity_status %} · {{ p.activity_status }}{% endif %}</option>
+      {% else %}<option value="">— Chưa có pixel —</option>{% endfor %}
+    </select>
+    <p class="af-hint" id="px-events"></p>
+  </div>
+  <div class="af-card">
+    <div class="flex items-center justify-between mb-3"><div class="af-card-title !mb-0">2 · Gán vào TKQC</div><span class="text-xs text-gray-500">Đã chọn <b id="p-sel">0</b></span></div>
+    <div class="af-table-wrap mb-3" style="max-height:220px">
+      <table class="af-table af-table-compact">
+        <thead><tr><th class="w-8"><label class="af-hit"><input type="checkbox" class="af-check" id="p-all" aria-label="Chọn tất cả tài khoản"></label></th><th>TKQC</th><th>BC</th></tr></thead>
+        <tbody>
+        {% for a in advertisers %}
+          <tr data-bc="{{ (a.bc_id_list or [])|join(' ') }}"><td><label class="af-hit"><input type="checkbox" class="af-check p-chk" name="ids" value="{{ a.advertiser_id }}" aria-label="Chọn {{ a.name or a.advertiser_id }}"></label></td>
+            <td><div class="font-medium">{{ a.name or '—' }}</div><code>{{ a.advertiser_id }}</code></td><td class="text-xs">{{ a.bc_names or '' }}</td></tr>
+        {% else %}
+          <tr><td colspan="3" class="!text-center text-gray-500 !py-6">Chưa có TKQC.</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="flex gap-2 justify-end">
+      <button class="af-btn af-btn-secondary" name="action" value="dry_run" {% if not can_share %}disabled{% endif %}>Kiểm tra trước</button>
+      <button class="af-btn af-btn-primary" name="action" value="run" {% if not can_share %}disabled{% endif %} onclick="return confirm('Chia sẻ pixel cho các TKQC đã chọn?')">Chia sẻ / gán pixel</button>
+    </div>
+  </div>
+</form>
+
+<h2 class="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Mapping hiện tại</h2>
+<div class="af-table-wrap">
+<table class="af-table">
+  <thead><tr><th>TKQC</th><th>Pixel</th><th>Sự kiện</th><th>Trạng thái</th><th></th></tr></thead>
+  <tbody>
+  {% for l in pixel_links %}
+    <tr>
+      <td><div class="font-medium">{{ l.account_name or '—' }}</div><code>{{ l.advertiser_id }}</code></td>
+      <td>{{ l.pixel_name or l.pixel_id or '—' }}</td>
+      <td class="text-xs text-gray-500">{{ (l.events or [])|join(', ') or '—' }}</td>
+      <td>{% if l.status == 'shared' %}<span class="af-badge af-badge-ok">Đã chia sẻ</span>{% elif l.status == 'missing' %}<span class="af-badge af-badge-warn">Thiếu pixel</span>{% else %}<span class="af-badge af-badge-muted">Khác BC</span>{% endif %}</td>
+      <td class="text-right">{% if l.status == 'shared' %}
+        <form method="post" action="{{ url_for('assets_pixels_unlink') if can_unlink else '#' }}" class="inline" onsubmit="return confirm('Gỡ pixel khỏi TKQC này?')">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="advertiser_id" value="{{ l.advertiser_id }}"><input type="hidden" name="pixel_id" value="{{ l.pixel_id }}">
+          <button class="af-btn af-btn-ghost af-btn-sm" {% if not can_unlink %}disabled{% endif %}>Gỡ</button></form>{% endif %}</td>
+    </tr>
+  {% else %}
+    <tr><td colspan="5" class="!text-center text-gray-500 !py-6">Chưa có dữ liệu mapping.</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function(){
+  const bc = document.getElementById('px-bc'), px = document.getElementById('px-sel'), evs = document.getElementById('px-events');
+  const chks = Array.from(document.querySelectorAll('.p-chk')), all = document.getElementById('p-all');
+  const upd = () => document.getElementById('p-sel').textContent = chks.filter(c => c.checked).length;
+  function filt(){
+    const optionBcs = (o) => (o.dataset.bcs || o.dataset.bc || '').split(/[\s,]+/).filter(Boolean);
+    Array.from(px.options).forEach(o => { if (o.dataset.bc !== undefined || o.dataset.bcs !== undefined) o.hidden = !!bc.value && !optionBcs(o).includes(bc.value); });
+    if (px.selectedOptions[0] && px.selectedOptions[0].hidden) { const f = Array.from(px.options).find(o => !o.hidden); if (f) f.selected = true; }
+    chks.forEach(c => { const tr = c.closest('tr'); const ok = !bc.value || tr.dataset.bc.split(' ').includes(bc.value); tr.style.display = ok ? '' : 'none'; if (!ok) c.checked = false; });
+    showEv(); upd();
+  }
+  function showEv(){ const o = px.selectedOptions[0]; evs.textContent = o && o.dataset.events ? 'Sự kiện: ' + o.dataset.events : ''; }
+  bc.addEventListener('change', filt); px.addEventListener('change', showEv);
+  chks.forEach(c => c.addEventListener('change', upd));
+  all && all.addEventListener('change', () => { chks.forEach(c => { if (c.closest('tr').style.display !== 'none') c.checked = all.checked; }); upd(); });
+  document.getElementById('share-form').addEventListener('submit', e => { if (!chks.some(c => c.checked)) { e.preventDefault(); alert('Hãy chọn ít nhất 1 TKQC.'); } });
+  filt();
+})();
+</script>
+{% endblock %}

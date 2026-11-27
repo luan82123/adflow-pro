@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% import "_am_data.html" as AM %}
+{% block title %}Mẫu chiến dịch{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-end gap-3 mb-5">
+  <div>
+    <h1 class="text-xl font-semibold tracking-tight">Mẫu chiến dịch</h1>
+    <p class="text-sm text-gray-500 mt-0.5">Mỗi mẫu là một bộ Chiến dịch → Nhóm quảng cáo → Quảng cáo, áp cho nhiều TKQC cùng lúc.</p>
+  </div>
+  <a class="af-btn af-btn-primary ml-auto" href="{{ url_for('template_edit') }}">+ Tạo mẫu mới</a>
+</div>
+{% if not templates %}
+<div class="af-card text-center !py-12">
+  <div class="text-4xl mb-2">🗂️</div>
+  <p class="text-gray-500 mb-4">Chưa có mẫu nào.</p>
+  <a class="af-btn af-btn-primary" href="{{ url_for('template_edit') }}">+ Tạo mẫu đầu tiên</a>
+</div>
+{% else %}
+<div class="af-table-wrap">
+<table class="af-table">
+  <thead><tr><th>Tên mẫu</th><th>Loại chiến dịch</th><th>Mục tiêu</th><th>Ngân sách</th><th>Video</th><th>Trạng thái khi tạo</th><th>Cập nhật</th><th></th></tr></thead>
+  <tbody>
+  {% for tp in templates %}{% set d = B.merged_template(tp.data) %}
+    <tr>
+      <td><a class="font-medium text-ink hover:text-tiktok" href="{{ url_for('template_edit', tid=tp.id) }}">{{ tp.name }}</a></td>
+      <td>{% if d.mode == 'smart_plus' %}<span class="af-badge af-badge-info">Smart+</span>{% else %}<span class="af-badge af-badge-warn">Thủ công</span>{% endif %}</td>
+      <td title="{{ d.objective }}">{{ (AM.objectives.get(d.objective) or {}).get('label') or B.objective_label(d.objective) }}</td>
+      <td class="text-xs"><div class="font-medium text-[13px]">{{ 'Ngân sách chiến dịch' if d.budget_level == 'campaign' else 'Ngân sách nhóm quảng cáo' }} · {{ 'hàng ngày' if d.budget_type == 'daily' else 'toàn thời gian' }}</div>
+        <div class="text-gray-500 tabular-nums">{% for c in B.CURRENCIES %}{{ '{:,.0f}'.format(d.budgets.get(c) or 0) }} {{ c }}{% if not loop.last %} · {% endif %}{% endfor %}</div></td>
+      <td>{{ d.videos|length }}</td>
+      <td>{% if d.status == 'DISABLE' %}<span class="af-badge af-badge-muted">Tắt</span>{% else %}<span class="af-badge af-badge-ok">Bật ngay</span>{% endif %}</td>
+      <td class="text-xs text-gray-500">{{ tp.updated_at }}</td>
+      <td class="text-right whitespace-nowrap">
+        <a class="af-btn af-btn-secondary af-btn-sm" href="{{ url_for('template_edit', tid=tp.id) }}">Sửa</a>
+        <form method="post" action="{{ url_for('template_duplicate', tid=tp.id) }}" class="inline">
+<input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn af-btn-ghost af-btn-sm">Nhân bản</button></form>
+        <form method="post" action="{{ url_for('template_delete', tid=tp.id) }}" class="inline" data-confirm-name="{{ tp.name }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn af-btn-danger-outline af-btn-sm">Xoá</button></form>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+<script>
+document.querySelectorAll('form[data-confirm-name]').forEach(form => {
+  form.addEventListener('submit', event => {
+    if (!confirm('Xoá mẫu ' + (form.dataset.confirmName || '') + '?')) event.preventDefault();
+  });
+});
+</script>
+{% endblock %}

@@ -1,0 +1,25 @@
+{#- AdFlow shared macros. Import with context so `request` is visible:
+    {% import "_macros.html" as ui with context %} -#}
+
+{#- Returns "1" if a Flask endpoint is registered, "" otherwise (no backend change needed).
+    Priority: optional context callable `has_endpoint(name)` -> app url_map via request.url_rule.map. -#}
+{% macro has_ep(name) -%}
+{%- if has_endpoint is defined and has_endpoint is callable -%}
+  {{- '1' if has_endpoint(name) else '' -}}
+{%- elif request and request.url_rule and request.url_rule.map -%}
+  {{- '1' if name in (request.url_rule.map.iter_rules()|map(attribute='endpoint')|list) else '' -}}
+{%- endif -%}
+{%- endmacro %}
+
+{#- Advertiser status -> badge class (same rules as original index.html) -#}
+{% macro adv_status(s) -%}
+{%- set s = s or '' -%}
+<span class="af-badge {% if s in ['STATUS_ENABLE'] %}af-badge-ok{% elif 'DISABLE' in s or 'LIMIT' in s or 'PUNISH' in s or 'DENY' in s %}af-badge-err{% elif s %}af-badge-muted{% else %}af-badge-muted{% endif %}">{{ s or '?' }}</span>
+{%- endmacro %}
+
+{% macro page_header(title, subtitle='') -%}
+<div class="mb-5">
+  <h1 class="text-xl font-semibold tracking-tight">{{ title }}</h1>
+  {% if subtitle %}<p class="text-sm text-gray-500 mt-0.5">{{ subtitle }}</p>{% endif %}
+</div>
+{%- endmacro %}
