@@ -30,7 +30,7 @@ ManifestDPIAware true
 Name "${APPNAME}"
 OutFile "${OUTFILE}"
 InstallDir "$LOCALAPPDATA\Programs\AdFlowPro"
-InstallDirRegKey HKCU "${UNINST_KEY}" "InstallLocation"
+; Không nhớ chỗ cài cũ: máy thật cài ở ổ D (HDD) mở lần đầu sau khi để lâu mất 35 giây, ổ C (SSD) 0,2 giây.
 BrandingText "${APPNAME} ${VERSION}"
 VIProductVersion "1.0.0.0"
 VIAddVersionKey /LANG=0 "ProductName" "${APPNAME}"
@@ -49,6 +49,7 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "AdFlow"
 !define MUI_FINISHPAGE_RUN_TEXT "Mở AdFlow Pro ngay"
 
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_DIRECTORYPAGE_TEXT_TOP "Nên giữ thư mục mặc định trên ổ C (thường là ổ SSD). Cài vào ổ cứng HDD (thường là ổ D, E) làm AdFlow mở chậm 20–40 giây sau khi máy để lâu."
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -96,6 +97,17 @@ FunctionEnd
 
 Section "AdFlow Pro" SecMain
   SetShellVarContext current
+  ; Đã cài ở chỗ khác (vd ổ D): gỡ file chương trình cũ ở đó. Dữ liệu khách nằm ở %LOCALAPPDATA%\AdFlowPro, không đụng.
+  ReadRegStr $R0 HKCU "${UNINST_KEY}" "InstallLocation"
+  ${If} $R0 != ""
+  ${AndIf} $R0 != "$INSTDIR"
+  ${AndIf} ${FileExists} "$R0\${EXENAME}"
+    DetailPrint "Gỡ bản cũ ở $R0"
+    RMDir /r "$R0\_internal"
+    Delete "$R0\${EXENAME}"
+    Delete "$R0\GoCaiDat.exe"
+    RMDir "$R0"
+  ${EndIf}
   SetOutPath "$INSTDIR"
   ; Bỏ thư viện của bản trước để không lẫn file cũ.
   RMDir /r "$INSTDIR\_internal"
