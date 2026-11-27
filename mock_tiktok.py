@@ -1019,30 +1019,145 @@ def create_mock_app() -> Flask:
                         row["budget"] = amount
         return _ok({"campaign_id": campaign_id})
 
+    _REPORT_LEVELS = {
+        "AUCTION_ADVERTISER": ("advertiser_id", None),
+        "AUCTION_CAMPAIGN": ("campaign_id", "campaigns"),
+        "AUCTION_ADGROUP": ("adgroup_id", "adgroups"),
+        "AUCTION_AD": ("ad_id", "ads"),
+    }
+
+    def _json_arg(name, default=None):
+        raw = request.args.get(name)
+        if raw is None:
+            return default
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return "__bad__"
+
     @app.get("/open_api/v1.3/report/integrated/get/")
     def report():
-        advertiser_id = request.args.get("advertiser_id", "")
-        with _lock:
-            metrics = STATE["reports"].get(
-                advertiser_id,
-                {"spend": 300000, "prev_spend": 280000, "cpa": 50000, "roas": 2.4, "conversion": 6},
+        """QL-29: kiểm tham số như TikTok thật (đóng lỗ «mock nhận mọi thứ» đã che lỗi RC)."""
+        from datetime import date
+
+        level = request.args.get("data_level") or ""
+        if level not in _REPORT_LEVELS:
+            return _err("data_level is invalid", 40002)
+        if (request.args.get("report_type") or "") != "BASIC":
+            return _err("report_type is required", 40002)
+        lifetime = str(request.args.get("query_lifetime") or "").lower() == "true"
+        start_raw, end_raw = request.args.get("start_date"), request.args.get("end_date")
+        if not lifetime and (not start_raw or not end_raw):
+            return _err("start_date and end_date are required when query_lifetime is false", 40002)
+        dims = _json_arg("dimensions", [])
+        metrics_wanted = _json_arg("metrics", [])
+        if dims == "__bad__" or metrics_wanted == "__bad__" or not isinstance(dims, list) or not isinstance(metrics_wanted, list):
+            return _err("dimensions/metrics must be JSON arrays", 40002)
+        key, bucket = _REPORT_LEVELS[level]
+        if key not in dims or any(item not in (key, "stat_time_day") for item in dims):
+            return _err(f"dimensions {dims} do not match data_level {level}", 40002)
+        days = 1
+        if not lifetime:
+            try:
+                start_d, end_d = date.fromisoformat(start_raw), date.fromisoformat(end_raw)
+            except ValueError:
+                return _err("date format must be YYYY-MM-DD", 40002)
+            if end_d < start_d:
+                return _err("end_date must be after start_date", 40002)
+            days = (end_d - start_d).days + 1
+            limit = 30 if "stat_time_day" in dims else 365
+            if days > limit:
+                return _err(f"date range exceeds {limit} days", 40002)
+        many = _json_arg("advertiser_ids", None)
+        if many == "__bad__":
+            return _err("advertiser_ids must be a JSON array", 40002)
+        if many is not None:
+            if not isinstance(many, list) or not 1 <= len(many) <= 5:
+                return _err("advertiser_ids accepts 1-5 ids", 40002)
+            ids = [str(item) for item in many]
+        else:
+            ids = [str(request.args.get("advertiser_id") or "")]
+        try:
+            page = int(request.args.get("page") or 1)
+            size = int(request.args.get("page_size") or 10)
+        except ValueError:
+            return _err("page_size is invalid", 40002)
+        if page < 1 or not 1 <= size <= 1000:
+            return _err("page_size must be between 1 and 1000", 40002)
+        failing = {item.strip() for item in env("ADFLOW_MOCK_REPORT_FAIL_ADV", "").split(",") if item.strip()}
+        if failing & set(ids):
+            return _err("No permission to access advertiser report (mock)", 40001)
+        if level == "AUCTION_ADVERTISER":
+            advertiser_id = ids[0]
+            with _lock:
+                metrics = STATE["reports"].get(
+                    advertiser_id,
+                    {"spend": 300000, "prev_spend": 280000, "cpa": 50000, "roas": 2.4, "conversion": 6},
+                )
+            with _lock:
+                STATE.setdefault("report_calls", []).append({"level": level, "ids": ids, "start": start_raw, "end": end_raw})
+            return _ok(
+                {
+                    "list": [
+                        {
+                            "dimensions": {"advertiser_id": advertiser_id},
+                            "metrics": {
+                                "spend": metrics["spend"],
+                                "prev_spend": metrics["prev_spend"],
+                                "cpa": metrics["cpa"],
+                                "complete_payment_roas": metrics["roas"],
+                                "conversion": metrics["conversion"],
+                            },
+                        }
+                    ],
+                    "page_info": {"page": 1, "page_size": size, "total_page": 1, "total_number": 1},
+                }
             )
-        return _ok(
-            {
-                "list": [
-                    {
-                        "dimensions": {"advertiser_id": advertiser_id},
-                        "metrics": {
-                            "spend": metrics["spend"],
-                            "prev_spend": metrics["prev_spend"],
-                            "cpa": metrics["cpa"],
-                            "complete_payment_roas": metrics["roas"],
-                            "conversion": metrics["conversion"],
-                        },
-                    }
-                ]
+        with _lock:
+            currency = {str(row["advertiser_id"]): row.get("currency") or "VND" for row in STATE["advertisers"]}
+            objects = [dict(row) for row in STATE[bucket] if str(row.get("advertiser_id")) in ids]
+            STATE.setdefault("report_calls", []).append({"level": level, "ids": ids, "start": start_raw, "end": end_raw})
+        rows = []
+        for obj in objects:
+            object_id = str(obj.get(key) or "")
+            if not object_id:
+                continue
+            seed = sum(ord(ch) for ch in object_id) % 97 + 3
+            cur = currency.get(str(obj.get("advertiser_id")), "VND")
+            unit = 1000 if cur == "VND" else 0.05
+            impressions = seed * 100 * days
+            clicks = seed * 3 * days
+            spend = round(seed * 50 * unit * days, 2)
+            conversions = (seed % 5) * days
+            metric_values = {
+                "spend": f"{spend:.2f}",
+                "impressions": str(impressions),
+                "clicks": str(clicks),
+                "ctr": f"{clicks / impressions * 100:.2f}",
+                "cpc": f"{spend / clicks:.2f}",
+                "cpm": f"{spend / impressions * 1000:.2f}",
+                "reach": str(int(impressions * 0.6)),
+                "frequency": "1.67",
+                "conversion": str(conversions),
+                "cost_per_conversion": f"{spend / conversions:.2f}" if conversions else "0.00",
+                "conversion_rate": f"{conversions / clicks * 100:.2f}" if clicks else "0.00",
+                "complete_payment_roas": "-" if seed % 3 == 0 else f"{(seed % 7) / 2:.2f}",
+                "video_play_actions": str(impressions // 2),
+                "video_watched_2s": str(impressions // 3),
+                "video_watched_6s": str(impressions // 5),
+                "campaign_name": obj.get("campaign_name") or "",
+                "adgroup_name": obj.get("adgroup_name") or "",
+                "ad_name": obj.get("ad_name") or "",
             }
-        )
+            picked = {name: metric_values.get(name, "-") for name in metrics_wanted}
+            if many is not None:
+                picked["currency"] = cur
+                picked["advertiser_id"] = str(obj.get("advertiser_id"))
+            rows.append({"dimensions": {key: object_id}, "metrics": picked})
+        rows.sort(key=lambda item: item["dimensions"][key])
+        total_page = max(1, (len(rows) + size - 1) // size)
+        chunk = rows[(page - 1) * size : page * size]
+        return _ok({"list": chunk, "page_info": {"page": page, "page_size": size, "total_page": total_page, "total_number": len(rows)}})
 
     @app.post("/open_api/v1.3/bc/member/invite/")
     def member_invite():
@@ -1123,6 +1238,11 @@ def create_mock_app() -> Flask:
 def budget_calls() -> list:
     with _lock:
         return list(STATE.get("budget_calls") or [])
+
+
+def report_calls() -> list:
+    with _lock:
+        return list(STATE.get("report_calls") or [])
 
 
 def status_calls() -> list:

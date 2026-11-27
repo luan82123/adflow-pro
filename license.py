@@ -47,6 +47,7 @@ TIER_FEATURES: dict[str, list[str]] = {
         "bulk_edit",
         "multi_create",
         "dashboard_plus",
+        "reports",
         "dayparting_presets",
         "guard",
         "log",
@@ -63,6 +64,7 @@ TIER_FEATURES: dict[str, list[str]] = {
         "bulk_edit",
         "multi_create",
         "dashboard_plus",
+        "reports",
         "dayparting_presets",
         "alerts",
         "guard",
@@ -81,6 +83,7 @@ TIER_FEATURES: dict[str, list[str]] = {
         "bulk_edit",
         "multi_create",
         "dashboard_plus",
+        "reports",
         "dayparting_presets",
         "alerts",
         "guard",
@@ -98,6 +101,7 @@ NAV_FEATURES = {
     "assets": "asset_share",
     "monitor": "monitor",
     "campaigns": "bulk_edit",
+    "reports": "reports",
 }
 
 

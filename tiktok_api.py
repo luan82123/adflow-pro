@@ -15,7 +15,7 @@ import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from appconfig import effective_mode, env, note_number, normalize_mode, release_build, safety_wait
@@ -365,6 +365,7 @@ class _AdvertiserThrottle:
 
 
 _throttle = _AdvertiserThrottle()
+_VN_TZ = timezone(timedelta(hours=7))
 
 
 # QL-31: giới hạn chung cho cả app. TikTok đếm QPS/QPM theo developer app, không theo
@@ -1104,18 +1105,55 @@ class TikTokAPI:
             body={"advertiser_id": advertiser_id, "campaign_id": str(campaign_id), "budget": budget},
         )
 
-    def report_integrated(self, advertiser_id: str) -> dict:
+    def report_integrated(self, advertiser_id: str, start_date: str = "", end_date: str = "") -> dict:
+        """Báo cáo cấp tài khoản cho monitor. QL-29: TikTok bắt buộc start_date/end_date
+        (trừ khi query_lifetime). Bản RC không gửi ngày nên trên Live có thể bị từ chối."""
+        if not start_date or not end_date:
+            today = datetime.now(timezone.utc).astimezone(_VN_TZ).strftime("%Y-%m-%d")
+            start_date = start_date or today
+            end_date = end_date or today
         return self._request(
             "GET",
             "/report/integrated/get/",
             params={
                 "advertiser_id": advertiser_id,
                 "report_type": "BASIC",
+                "service_type": "AUCTION",
                 "data_level": "AUCTION_ADVERTISER",
                 "dimensions": ["advertiser_id"],
                 "metrics": ["spend", "cpc", "cpm", "conversion", "complete_payment_roas"],
+                "start_date": start_date,
+                "end_date": end_date,
             },
         )
+
+    def report_page(self, *, advertiser_ids: list[str], data_level: str, dimensions: list[str], metrics: list[str],
+                    start_date: str, end_date: str, page: int = 1, page_size: int = 1000, filtering: list | None = None) -> dict:
+        """QL-29: một trang /report/integrated/get/ (v1.3, BASIC, AUCTION). Chỉ đọc.
+
+        advertiser_ids tối đa 5 mỗi lần ở v1.3. Một tài khoản thì gửi advertiser_id như bản cũ.
+        """
+        ids = [str(item) for item in advertiser_ids if str(item)]
+        if not ids or len(ids) > 5:
+            raise TikTokError("Báo cáo v1.3 nhận 1–5 tài khoản mỗi lần.")
+        params = {
+            "report_type": "BASIC",
+            "service_type": "AUCTION",
+            "data_level": data_level,
+            "dimensions": list(dimensions),
+            "metrics": list(metrics),
+            "start_date": start_date,
+            "end_date": end_date,
+            "page": int(page),
+            "page_size": int(page_size),
+        }
+        if len(ids) == 1:
+            params["advertiser_id"] = ids[0]
+        else:
+            params["advertiser_ids"] = ids
+        if filtering:
+            params["filtering"] = filtering
+        return self._request("GET", "/report/integrated/get/", params=params)
 
     def bc_member_invite(self, body: dict) -> dict:
         return self._request("POST", "/bc/member/invite/", body=body)

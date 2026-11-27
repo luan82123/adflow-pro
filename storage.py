@@ -290,6 +290,18 @@ CREATE TABLE IF NOT EXISTS account_status_meta (
     error TEXT NOT NULL DEFAULT '',
     error_at TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS report_cache (
+    cache_key TEXT PRIMARY KEY,
+    payload TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS user_prefs (
+    email TEXT NOT NULL,
+    pref_key TEXT NOT NULL,
+    value TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (email, pref_key)
+);
 CREATE TABLE IF NOT EXISTS fx_rates (
     version INTEGER PRIMARY KEY AUTOINCREMENT,
     rates_json TEXT NOT NULL,
@@ -612,6 +624,38 @@ class Storage:
     def account_sync_meta(self, level: str) -> dict[str, dict]:
         rows = self._all("SELECT * FROM account_sync_meta WHERE level = ?", (level,))
         return {str(row["advertiser_id"]): row for row in rows}
+
+    # ---- QL-29: cache báo cáo + cột người dùng chọn ----
+    def get_report_cache(self, key: str) -> dict | None:
+        row = self._one("SELECT * FROM report_cache WHERE cache_key = ?", (key,))
+        if not row or str(row.get("expires_at") or "") <= _utc_now():
+            return None
+        try:
+            row["payload"] = json.loads(row.get("payload") or "null")
+        except (TypeError, ValueError):
+            return None
+        return row
+
+    def put_report_cache(self, key: str, payload, ttl_seconds: int) -> str:
+        fetched = _utc_now()
+        expires = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(time.time() + max(1, int(ttl_seconds))))
+        self._exec(
+            "INSERT INTO report_cache (cache_key, payload, fetched_at, expires_at) VALUES (?,?,?,?) "
+            "ON CONFLICT(cache_key) DO UPDATE SET payload = excluded.payload, fetched_at = excluded.fetched_at, expires_at = excluded.expires_at",
+            (key, json.dumps(payload, ensure_ascii=False), fetched, expires),
+        )
+        self._exec("DELETE FROM report_cache WHERE expires_at <= ?", (_utc_now(),))
+        return fetched
+
+    def get_pref(self, email: str, key: str, default: str = "") -> str:
+        row = self._one("SELECT value FROM user_prefs WHERE email = ? AND pref_key = ?", (email or "", key))
+        return str(row["value"]) if row else default
+
+    def set_pref(self, email: str, key: str, value: str) -> None:
+        self._exec(
+            "INSERT INTO user_prefs (email, pref_key, value) VALUES (?,?,?) ON CONFLICT(email, pref_key) DO UPDATE SET value = excluded.value",
+            (email or "", key, value),
+        )
 
     # ---- QL-30: tỷ giá quy đổi (bản ghi chỉ thêm, không sửa) ----
     def add_fx_rates(self, rates_json: str, actor: str) -> int:

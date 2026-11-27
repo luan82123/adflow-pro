@@ -2690,6 +2690,128 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             flash(f"Đã cập nhật trạng thái {result['updated']} tài khoản.", "success")
         return redirect(url_for("campaigns_manage", level=level))
 
+    # ---------------- QL-29: Báo cáo ----------------
+    def _report_scope(args) -> tuple[list[dict], dict, list[dict]]:
+        import accstatus
+        import readjob
+
+        filters = {
+            "advertiser_id": str(args.get("advertiser_id") or "").strip(),
+            "bc_id": str(args.get("bc_id") or "").strip(),
+            "acc_status": accstatus.valid_filter(args.get("acc_status")),
+            "q": str(args.get("q") or "").strip(),
+            "include_inactive": str(args.get("include_inactive") or "") == "1",
+        }
+        accounts = store.list_accounts()
+        if filters["advertiser_id"]:
+            accounts = [row for row in accounts if str(row["advertiser_id"]) == filters["advertiser_id"]]
+        if filters["bc_id"]:
+            accounts = [row for row in accounts if filters["bc_id"] in (row.get("bc_ids") or []) or str(row.get("bc_id") or "") == filters["bc_id"]]
+        if filters["acc_status"]:
+            accounts = [row for row in accounts if accstatus.group(row.get("status")) == filters["acc_status"]]
+        chosen, skipped = readjob.plan_accounts(accounts, include_inactive=filters["include_inactive"] or bool(filters["advertiser_id"]))
+        return chosen, filters, skipped
+
+    def _report_data(args, *, run: bool):
+        import reports
+
+        level = args.get("level") if args.get("level") in reports.LEVELS else "campaign"
+        columns = reports.load_columns(store, _actor(), level)
+        start, end, preset = reports.resolve_range(args.get("preset") or "7d", args.get("start") or "", args.get("end") or "")
+        accounts, filters, skipped = _report_scope(args)
+        data = None
+        if accounts and run:
+            data = reports.fetch(store, client(), accounts, level, start, end, columns, refresh=args.get("refresh") == "1")
+        elif accounts:
+            key = reports._cache_key(level, sorted(str(a["advertiser_id"]) for a in accounts), start, end, reports._metric_list(level, columns))
+            hit = store.get_report_cache(key)
+            if hit:
+                data = hit["payload"]
+                data["cached"] = True
+                data["fetched_at"] = hit["fetched_at"]
+        rows = reports.filter_rows((data or {}).get("rows") or [], filters["q"])
+        return level, columns, start, end, preset, accounts, filters, skipped, data, rows
+
+    @app.get("/reports")
+    @feature_required("reports")
+    def reports_page():
+        import bulkedit
+        import reports
+
+        error = ""
+        try:
+            level, columns, start, end, preset, accounts, filters, skipped, data, rows = _report_data(
+                request.args, run=request.args.get("run") == "1" or request.args.get("refresh") == "1"
+            )
+        except (reports.ReportError, TikTokError) as exc:
+            error = redact(str(exc))
+            level = request.args.get("level") if request.args.get("level") in reports.LEVELS else "campaign"
+            columns = reports.load_columns(store, _actor(), level)
+            start = end = ""
+            preset = request.args.get("preset") or "7d"
+            accounts, filters, skipped = _report_scope(request.args)
+            data, rows = None, []
+        keep = {key: value for key, value in request.args.items() if key in ("level", "preset", "start", "end", "advertiser_id", "bc_id", "acc_status", "q", "include_inactive") and value}
+        return render(
+            "reports.html",
+            level=level,
+            levels=reports.LEVELS,
+            columns=columns,
+            metrics=reports.METRICS,
+            all_columns=list(reports.METRICS),
+            presets=reports.PRESETS,
+            preset=preset,
+            start=start,
+            end=end,
+            report=data,
+            rows=rows,
+            totals=reports.totals_by_currency(rows, columns) if rows else [],
+            fmt=reports.fmt_value,
+            report_error=error,
+            filters=filters,
+            all_accounts=store.list_accounts(),
+            business_centers=store.list_bcs(),
+            scope_count=len(accounts),
+            skipped_count=len(skipped),
+            fetched_vn=bulkedit.vn_text((data or {}).get("fetched_at") or "") if data else "",
+            keep=keep,
+        )
+
+    @app.get("/reports/export")
+    @feature_required("reports")
+    def reports_export():
+        import reports
+
+        fmt = request.args.get("fmt") if request.args.get("fmt") in ("csv", "xlsx") else "csv"
+        try:
+            level, columns, start, end, preset, accounts, filters, skipped, data, rows = _report_data(request.args, run=False)
+        except (reports.ReportError, TikTokError) as exc:
+            flash(redact(str(exc)), "error")
+            return redirect(url_for("reports_page"))
+        if data is None:
+            flash("Chưa có dữ liệu để xuất. Bấm «Đọc báo cáo» trước.", "warning")
+            return redirect(url_for("reports_page", **{k: v for k, v in request.args.items() if k != "fmt"}))
+        name = f"bao-cao-{level}-{start}-{end}"
+        store.audit("report_export", f"{fmt} {level} {start}..{end} {len(rows)} dòng", _actor(), request.remote_addr or "")
+        if fmt == "xlsx":
+            body = reports.to_xlsx(rows, columns, level, sheet_title=reports.LEVELS[level]["label"])
+            return send_file(io.BytesIO(body), mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", as_attachment=True, download_name=name + ".xlsx")
+        body = reports.to_csv(rows, columns, level, csv_cell)
+        return send_file(io.BytesIO(body), mimetype="text/csv", as_attachment=True, download_name=name + ".csv")
+
+    @app.post("/reports/columns")
+    @feature_required("reports")
+    def reports_columns():
+        import reports
+
+        level = request.form.get("level") if request.form.get("level") in reports.LEVELS else "campaign"
+        if request.form.get("reset") == "1":
+            reports.save_columns(store, _actor(), level, reports.DEFAULT_COLUMNS)
+        else:
+            reports.save_columns(store, _actor(), level, request.form.getlist("columns"))
+        keep = {key: value for key, value in request.form.items() if key in ("preset", "start", "end", "advertiser_id", "bc_id", "acc_status", "q", "include_inactive") and value}
+        return redirect(url_for("reports_page", level=level, **keep))
+
     @app.post("/campaigns/bulk/preview")
     @feature_required("bulk_edit")
     def bulk_edit_preview():

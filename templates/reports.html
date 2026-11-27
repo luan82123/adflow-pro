@@ -1,0 +1,161 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{#- QL-29 · Báo cáo 3 cấp. GET /reports (run=1 hoặc refresh=1 mới gọi TikTok; không tự làm mới). Xuất: GET /reports/export?fmt=csv|xlsx.
+    Context: level, levels, columns, metrics, all_columns, presets, preset, start, end, report{rows,errors,truncated,fetched_at,cached},
+    rows, totals[{currency,count,values}], fmt(code,value,currency), report_error, filters, all_accounts, business_centers,
+    scope_count, skipped_count, fetched_vn, keep -#}
+{% set f = filters or {} %}
+{% block title %}Báo cáo{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-end gap-3 mb-4">
+  <div>
+    <h1 class="text-xl font-semibold tracking-tight">Báo cáo</h1>
+    <p class="text-sm text-gray-500 mt-0.5">Chỉ số theo chiến dịch, nhóm quảng cáo và quảng cáo. Chỉ đọc từ TikTok, không đổi gì trên tài khoản.</p>
+  </div>
+  {% if report %}
+  <div class="ml-auto flex items-center gap-2" id="rp-export">
+    <a class="af-btn af-btn-secondary af-btn-sm" href="{{ url_for('reports_export', fmt='csv', **keep) }}" download>Xuất CSV</a>
+    <a class="af-btn af-btn-secondary af-btn-sm" href="{{ url_for('reports_export', fmt='xlsx', **keep) }}" download>Xuất Excel</a>
+  </div>
+  {% endif %}
+</div>
+
+<nav class="af-tabs" aria-label="Cấp báo cáo">
+  {% for key, info in levels.items() %}
+  {% set tab_args = dict(keep) %}{% set _ = tab_args.update({'level': key}) %}
+  <a class="af-tab" href="{{ url_for('reports_page', **tab_args) }}" data-report-level="{{ key }}"{% if level == key %} aria-current="page"{% endif %}>{{ info.label }}</a>
+  {% endfor %}
+</nav>
+
+<form class="af-filterbar flex-wrap" method="get" action="{{ url_for('reports_page') }}" role="search" aria-label="Lọc báo cáo" id="rp-filters">
+  <input type="hidden" name="level" value="{{ level }}">
+  <div class="af-field">
+    <label class="af-label" for="rp-preset">Khoảng ngày</label>
+    <select class="af-select af-input-sm" id="rp-preset" name="preset">
+      {% for key, label in presets.items() %}<option value="{{ key }}" {% if preset == key %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+  </div>
+  <div class="af-field" id="rp-custom">
+    <label class="af-label" for="rp-start">Từ – đến (khi chọn Tùy chọn)</label>
+    <div class="flex gap-1">
+      <input class="af-input af-input-sm" type="date" id="rp-start" name="start" value="{{ start }}" aria-label="Từ ngày">
+      <input class="af-input af-input-sm" type="date" id="rp-end" name="end" value="{{ end }}" aria-label="Đến ngày">
+    </div>
+  </div>
+  <div class="af-field">
+    <label class="af-label" for="rp-adv">Tài khoản QC</label>
+    <select class="af-select af-input-sm" id="rp-adv" name="advertiser_id">
+      <option value="">Tất cả TKQC</option>
+      {% for a in all_accounts %}<option value="{{ a.advertiser_id }}" {% if f.get('advertiser_id') == a.advertiser_id|string %}selected{% endif %}>{{ a.name or a.advertiser_id }} · {{ a.currency or '?' }}</option>{% endfor %}
+    </select>
+  </div>
+  {% if business_centers %}
+  <div class="af-field">
+    <label class="af-label" for="rp-bc">Business Center</label>
+    <select class="af-select af-input-sm" id="rp-bc" name="bc_id">
+      <option value="">Tất cả BC</option>
+      {% for b in business_centers %}<option value="{{ b.bc_id }}" {% if f.get('bc_id') == b.bc_id|string %}selected{% endif %}>{{ b.name or b.bc_id }}</option>{% endfor %}
+    </select>
+  </div>
+  {% endif %}
+  <div class="af-field">
+    <label class="af-label" for="rp-accst">Trạng thái TK</label>
+    <select class="af-select af-input-sm" id="rp-accst" name="acc_status">
+      <option value="">Tất cả</option>
+      {% for key, label in [('active','Hoạt động'),('limited','Hạn chế'),('dead','Die'),('pending','Chờ duyệt'),('unknown','Chưa rõ')] %}<option value="{{ key }}" {% if f.get('acc_status') == key %}selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+  </div>
+  <div class="af-field flex-1 min-w-[12rem]">
+    <label class="af-label" for="rp-q">Tìm theo tên hoặc ID</label>
+    <input class="af-input af-input-sm" id="rp-q" name="q" type="search" value="{{ f.get('q') or '' }}" placeholder="Lọc trong kết quả đã đọc">
+  </div>
+  <label class="text-xs text-gray-600 inline-flex items-center gap-1 self-end mb-1"><input type="checkbox" class="af-check" name="include_inactive" value="1" {% if f.get('include_inactive') %}checked{% endif %}>Gồm TK Die / Chờ duyệt</label>
+  <div class="flex gap-2 self-end">
+    <button class="af-btn af-btn-primary af-btn-sm" type="submit" name="run" value="1" id="rp-run">
+      <span class="af-btn-label-idle">Đọc báo cáo</span><span class="af-btn-label-busy"><span class="af-spinner" aria-hidden="true"></span>Đang đọc…</span></button>
+    {% if report %}<button class="af-btn af-btn-ghost af-btn-sm" type="submit" name="refresh" value="1" id="rp-refresh" title="Bỏ qua bản lưu, đọc lại từ TikTok">Đọc lại</button>{% endif %}
+  </div>
+</form>
+
+<details class="af-card mb-3" id="rp-columns">
+  <summary class="text-sm font-medium cursor-pointer">Chọn cột ({{ columns|length }}/{{ all_columns|length }})</summary>
+  <form method="post" action="{{ url_for('reports_columns') }}" class="mt-2">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="level" value="{{ level }}">
+    {% for key, value in keep.items() %}{% if key != 'level' %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endif %}{% endfor %}
+    <div class="grid sm:grid-cols-3 gap-1 text-sm">
+      {% for code in all_columns %}<label class="inline-flex items-center gap-2"><input type="checkbox" class="af-check" name="columns" value="{{ code }}" {% if code in columns %}checked{% endif %}>{{ metrics[code][0] }}</label>{% endfor %}
+    </div>
+    <div class="flex gap-2 mt-2">
+      <button class="af-btn af-btn-secondary af-btn-sm">Lưu cột</button>
+      <button class="af-btn af-btn-ghost af-btn-sm" name="reset" value="1">Về mặc định</button>
+    </div>
+    <p class="af-hint">Cột được lưu riêng cho bạn và cho từng cấp. Đổi cột xong bấm «Đọc báo cáo» lại.</p>
+  </form>
+</details>
+
+{% if report_error %}
+<div class="af-callout af-callout-block mb-3" role="alert" id="rp-error">{{ report_error }}</div>
+{% endif %}
+{% if skipped_count %}<p class="af-hint mb-2" id="rp-skipped">Bỏ qua {{ skipped_count }} TK Die / Chờ duyệt. Tích «Gồm TK Die / Chờ duyệt» nếu cần.</p>{% endif %}
+{% if report and report.errors %}
+<div class="af-callout af-callout-warn mb-3" role="alert" id="rp-acc-errors">
+  <strong>{{ report.errors|length }} tài khoản không đọc được báo cáo.</strong> Số liệu bên dưới thiếu các TK này.
+  <ul class="text-sm list-disc pl-5 mt-1">{% for e in report.errors[:15] %}<li>{{ e.name }} ({{ e.advertiser_id }}) — {{ e.error }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+{% if report and report.truncated %}<div class="af-callout af-callout-warn mb-3" role="note">Kết quả quá nhiều dòng, chỉ hiện 20.000 dòng đầu. Lọc theo TKQC để xem đủ.</div>{% endif %}
+{% if level == 'ad' %}<p class="af-hint mb-2">Quảng cáo Smart+ nâng cấp: bản API này trả số theo cấp creative, có thể khác cách gộp trên Ads Manager.</p>{% endif %}
+
+{% if not report and not report_error %}
+  <div class="af-card af-empty" id="rp-empty">
+    <div class="af-empty-title">Chưa đọc báo cáo</div>
+    <p class="text-sm">Chọn khoảng ngày và tài khoản rồi bấm «Đọc báo cáo». Sẽ đọc {{ scope_count }} tài khoản.</p>
+  </div>
+{% elif report and not rows %}
+  <div class="af-card af-empty" id="rp-norows">
+    <div class="af-empty-title">Không có dòng nào</div>
+    <p class="text-sm">{% if f.get('q') %}Không có {{ levels[level].label|lower }} nào khớp “{{ f.get('q') }}”.{% else %}Không có số liệu trong khoảng {{ start }} → {{ end }}.{% endif %}</p>
+  </div>
+{% elif report %}
+  <p class="text-xs text-gray-500 mb-1" id="rp-meta">{{ start }} → {{ end }} (theo múi giờ của từng tài khoản) · {{ rows|length }} dòng · {% if report.cached %}bản lưu{% else %}đọc{% endif %} lúc {{ fetched_vn }}. Số qua API có thể lệch nhẹ so với file tải trên Ads Manager.</p>
+  <div class="af-table-wrap max-h-[70vh] overflow-auto" id="rp-table">
+    <table class="af-table af-table-compact">
+      <caption class="af-sr-only">Báo cáo {{ levels[level].label }} {{ start }} đến {{ end }}</caption>
+      <thead class="sticky top-0 bg-white z-10"><tr>
+        <th scope="col">{{ levels[level].label }}</th>
+        {% if level != 'campaign' %}<th scope="col">Chiến dịch</th>{% endif %}
+        <th scope="col">Tài khoản QC</th>
+        {% for code in columns %}<th scope="col" class="af-num">{{ metrics[code][0] }}</th>{% endfor %}
+      </tr></thead>
+      <tbody>
+      {% for t in totals %}
+        <tr class="font-semibold bg-gray-50" data-total="{{ t.currency }}">
+          <td>Tổng {{ t.currency }} <span class="af-sub">{{ t.count }} dòng</span></td>
+          {% if level != 'campaign' %}<td></td>{% endif %}<td></td>
+          {% for code in columns %}<td class="af-num">{{ fmt(code, t['values'][code], t.currency) }}</td>{% endfor %}
+        </tr>
+      {% endfor %}
+      {% for r in rows %}
+        <tr data-report-row data-object="{{ r.object_id }}">
+          <td><span class="font-medium">{{ r.name }}</span><span class="af-sub">ID {{ r.object_id }}</span></td>
+          {% if level != 'campaign' %}<td class="text-sm">{{ r.campaign_name or '—' }}</td>{% endif %}
+          <td class="text-sm">{{ r.advertiser_name }}<span class="af-sub">{{ r.currency }}</span></td>
+          {% for code in columns %}<td class="af-num tabular-nums">{{ fmt(code, r['values'][code], r.currency) }}</td>{% endfor %}
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="af-hint">Tổng tính riêng cho từng tiền tệ, không cộng chéo. «—» là TikTok không có số (N/A), không phải 0. Tiếp cận, Tần suất và ROAS không cộng dồn được nên dòng tổng để trống.</p>
+{% endif %}
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  var sel = document.getElementById('rp-preset'), box = document.getElementById('rp-custom');
+  if (!sel || !box) return;
+  function sync() { box.hidden = sel.value !== 'custom'; }
+  sel.addEventListener('change', sync); sync();
+})();
+</script>
+{% endblock %}

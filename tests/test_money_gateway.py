@@ -60,6 +60,7 @@ ROUTE_ALLOW = {
     "campaigns_refresh": "QL-31: đọc lại từ TikTok, không ghi",
     "campaigns_refresh_cancel": "QL-31: huỷ lượt đọc, không gọi TikTok",
     "accounts_status_refresh": "QL-32: chỉ đọc advertiser/info",
+    "reports_columns": "QL-29: lưu cột hiển thị, không gọi TikTok",
     "sandbox_token": "lưu token sandbox",
     "manual_code": "dán mã OAuth",
     "license_page": "trang giấy phép",
