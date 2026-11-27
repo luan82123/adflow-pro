@@ -70,7 +70,7 @@
             <td>
               <form method="post" action="{{ url_for('rename', cid=c.id) }}" class="flex gap-1 items-center">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-                <input class="af-input af-input-sm" name="label" value="{{ c.label }}" style="min-width:120px;max-width:180px">
+                <input class="af-input af-input-sm" name="label" aria-label="Tên kết nối" value="{{ c.label }}" style="min-width:120px;max-width:180px">
                 <button class="af-btn af-btn-ghost af-btn-sm" title="Lưu tên">Lưu</button>
               </form>
               {% if c.last_error %}<div class="text-xs text-red-600 mt-1 whitespace-normal max-w-xs" title="{{ c.last_error }}">⚠ {{ c.last_error[:90] }}</div>{% endif %}
@@ -109,16 +109,16 @@
   <div class="flex flex-wrap gap-2 items-center p-4 border-b border-gray-200">
     <div class="font-semibold mr-2">Tài khoản quảng cáo (<span id="cnt-visible">{{ advertisers|length }}</span>/{{ advertisers|length }})</div>
     <input id="q" class="af-input af-input-sm" style="max-width:220px" aria-label="Tìm tài khoản theo tên, ID, công ty" placeholder="Tìm theo tên, ID, công ty...">
-    <select id="f-bc" class="af-select af-input-sm" style="max-width:180px">
+    <select aria-label="Lọc theo Business Center" id="f-bc" class="af-select af-input-sm" style="max-width:180px">
       <option value="">Tất cả BC</option>
       {% for b in bcs %}<option value="{{ b.bc_id }}">{{ b.name or b.bc_id }}</option>{% endfor %}
       <option value="__none">Không thuộc BC</option>
     </select>
-    <select id="f-status" class="af-select af-input-sm" style="max-width:170px">
+    <select aria-label="Lọc theo trạng thái tài khoản" id="f-status" class="af-select af-input-sm" style="max-width:170px">
       <option value="">Tất cả trạng thái</option>
       {% for s in advertisers|map(attribute='status')|reject('none')|unique|sort %}<option value="{{ s }}">{{ ui.adv_status_text(s) }}</option>{% endfor %}
     </select>
-    <select id="f-cur" class="af-select af-input-sm" style="max-width:120px">
+    <select aria-label="Lọc theo tiền tệ" id="f-cur" class="af-select af-input-sm" style="max-width:120px">
       <option value="">Mọi tiền tệ</option>
       {% for s in advertisers|map(attribute='currency')|reject('none')|unique|sort %}<option>{{ s }}</option>{% endfor %}
     </select>
@@ -145,7 +145,7 @@
       </form>
       <form id="bulk-form" method="post" action="{{ url_for('bulk_prepare') }}" class="sel-form flex gap-2">
 <input type="hidden" name="csrf" value="{{ csrf }}">
-        <select name="template_id" class="af-select af-input-sm" style="max-width:240px" required>
+        <select name="template_id" aria-label="Mẫu chiến dịch" class="af-select af-input-sm" style="max-width:240px" required>
           <option value="">— Chọn mẫu chiến dịch —</option>
           {% for tp in templates %}<option value="{{ tp.id }}">{{ tp.name }}</option>{% endfor %}
         </select>

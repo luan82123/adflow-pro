@@ -189,6 +189,9 @@
       <div class="af-empty-title">Chưa có tài khoản quảng cáo</div>
       <p class="text-sm">Kết nối Business Center và đồng bộ TKQC trước, rồi quay lại đây.</p>
       <a class="af-btn af-btn-primary af-btn-sm mt-3" href="{{ url_for('index') }}">Đến Tài khoản QC</a>
+    {% elif rj and rj.running %}
+      <div class="af-empty-title">Đang đọc {{ lvl_name }} từ TikTok…</div>
+      <p class="text-sm">Danh sách sẽ tự hiện khi đọc xong. Bạn có thể sang trang khác trong lúc chờ.</p>
     {% else %}
       <div class="af-empty-title">Chưa có {{ lvl_name }} nào</div>
       <p class="text-sm">Các TKQC đã đồng bộ chưa có {{ lvl_name }}. Bấm “Đọc lại từ TikTok” nếu bạn vừa tạo trên Ads Manager.</p>
