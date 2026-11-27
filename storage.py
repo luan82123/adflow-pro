@@ -273,11 +273,40 @@ CREATE TABLE IF NOT EXISTS campaign_cache (
     synced_at TEXT,
     PRIMARY KEY (advertiser_id, level, object_id)
 );
+CREATE INDEX IF NOT EXISTS idx_campaign_cache_level_adv ON campaign_cache(level, advertiser_id);
+CREATE TABLE IF NOT EXISTS read_jobs (
+    job_id TEXT PRIMARY KEY,
+    actor TEXT NOT NULL DEFAULT '',
+    level TEXT NOT NULL DEFAULT '',
+    advertiser_ids TEXT NOT NULL DEFAULT '[]',
+    state TEXT NOT NULL DEFAULT 'running',
+    per_account TEXT NOT NULL DEFAULT '{}',
+    started_at TEXT NOT NULL DEFAULT '',
+    finished_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS account_status_meta (
+    advertiser_id TEXT PRIMARY KEY,
+    checked_at TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    error_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS account_sync_meta (
+    advertiser_id TEXT NOT NULL,
+    level TEXT NOT NULL,
+    synced_at TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    error_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (advertiser_id, level)
+);
 """
 
 
 def _now() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _utc_now() -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
 
 
 def _seconds_until_storage(stamp: str) -> float | None:
@@ -519,6 +548,93 @@ class Storage:
         rows = self._all("SELECT level, COUNT(*) AS n FROM campaign_cache GROUP BY level")
         found = {row["level"]: int(row["n"]) for row in rows}
         return {"campaign": found.get("campaign", 0), "adgroup": found.get("adgroup", 0)}
+
+    # ---- QL-31: job đọc lại nền ----
+    def create_read_job(self, job_id: str, actor: str, level: str, advertiser_ids: list[str], per_account: dict) -> None:
+        self._exec(
+            "INSERT INTO read_jobs (job_id, actor, level, advertiser_ids, state, per_account, started_at, finished_at) VALUES (?,?,?,?,?,?,?,?)",
+            (job_id, actor, level, json.dumps(list(advertiser_ids)), "running", json.dumps(per_account, ensure_ascii=False), _utc_now(), ""),
+        )
+
+    def update_read_job(self, job_id: str, per_account: dict, state: str | None = None) -> None:
+        if state and state != "running":
+            self._exec(
+                "UPDATE read_jobs SET per_account = ?, state = ?, finished_at = ? WHERE job_id = ?",
+                (json.dumps(per_account, ensure_ascii=False), state, _utc_now(), job_id),
+            )
+        else:
+            self._exec("UPDATE read_jobs SET per_account = ? WHERE job_id = ?", (json.dumps(per_account, ensure_ascii=False), job_id))
+
+    def set_read_job_state(self, job_id: str, state: str) -> None:
+        self._exec("UPDATE read_jobs SET state = ? WHERE job_id = ? AND state = 'running'", (state, job_id))
+
+    def get_read_job(self, job_id: str) -> dict | None:
+        row = self._one("SELECT * FROM read_jobs WHERE job_id = ?", (job_id,))
+        if not row:
+            return None
+        for key, empty in (("advertiser_ids", []), ("per_account", {})):
+            try:
+                row[key] = json.loads(row.get(key) or "")
+            except (TypeError, ValueError):
+                row[key] = empty
+        return row
+
+    def running_read_job(self) -> dict | None:
+        row = self._one("SELECT job_id FROM read_jobs WHERE state = 'running' ORDER BY started_at DESC LIMIT 1")
+        return self.get_read_job(row["job_id"]) if row else None
+
+    def fail_stale_read_jobs(self) -> None:
+        """Job đọc chạy trong luồng của process. Mở app lại thì job cũ không còn chạy."""
+        self._exec("UPDATE read_jobs SET state = 'interrupted', finished_at = ? WHERE state = 'running'", (_utc_now(),))
+
+    def mark_account_sync(self, advertiser_id: str, level: str, synced_at: str = "", error: str = "") -> None:
+        with self._lock:
+            if error:
+                self._conn.execute(
+                    "INSERT INTO account_sync_meta (advertiser_id, level, synced_at, error, error_at) VALUES (?,?,?,?,?) "
+                    "ON CONFLICT(advertiser_id, level) DO UPDATE SET error = excluded.error, error_at = excluded.error_at",
+                    (str(advertiser_id), level, "", error[:500], _utc_now()),
+                )
+            else:
+                self._conn.execute(
+                    "INSERT INTO account_sync_meta (advertiser_id, level, synced_at, error, error_at) VALUES (?,?,?,?,?) "
+                    "ON CONFLICT(advertiser_id, level) DO UPDATE SET synced_at = excluded.synced_at, error = '', error_at = ''",
+                    (str(advertiser_id), level, synced_at, "", ""),
+                )
+            self._conn.commit()
+
+    def account_sync_meta(self, level: str) -> dict[str, dict]:
+        rows = self._all("SELECT * FROM account_sync_meta WHERE level = ?", (level,))
+        return {str(row["advertiser_id"]): row for row in rows}
+
+    # ---- QL-32: trạng thái tài khoản ----
+    def update_account_status(self, statuses: dict[str, str], checked_at: str) -> int:
+        """Ghi trạng thái mới cho tài khoản đã đọc được. Tài khoản không có trong dict giữ nguyên."""
+        changed = 0
+        with self._lock:
+            for adv, status in statuses.items():
+                cur = self._conn.execute("UPDATE ad_accounts SET status = ? WHERE advertiser_id = ?", (str(status or ""), str(adv)))
+                changed += int(cur.rowcount or 0)
+                self._conn.execute(
+                    "INSERT INTO account_status_meta (advertiser_id, checked_at, error, error_at) VALUES (?,?,?,?) "
+                    "ON CONFLICT(advertiser_id) DO UPDATE SET checked_at = excluded.checked_at, error = '', error_at = ''",
+                    (str(adv), checked_at, "", ""),
+                )
+            self._conn.commit()
+        return changed
+
+    def mark_account_status_error(self, advertiser_ids: list[str], error: str) -> None:
+        with self._lock:
+            for adv in advertiser_ids:
+                self._conn.execute(
+                    "INSERT INTO account_status_meta (advertiser_id, checked_at, error, error_at) VALUES (?,?,?,?) "
+                    "ON CONFLICT(advertiser_id) DO UPDATE SET error = excluded.error, error_at = excluded.error_at",
+                    (str(adv), "", error[:500], _utc_now()),
+                )
+            self._conn.commit()
+
+    def account_status_meta(self) -> dict[str, dict]:
+        return {str(row["advertiser_id"]): row for row in self._all("SELECT * FROM account_status_meta")}
 
     def inflight_advertisers(self) -> set[str]:
         rows = self._all("SELECT advertiser_id FROM launch_claims WHERE COALESCE(inflight_job, 0) != 0")

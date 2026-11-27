@@ -512,3 +512,15 @@ html .text-green-600 { color: #15803D; }
 .af-hit .af-check { margin: 0; }
 /* focus ring rõ cho mọi nút (trước: vòng mặc định của trình duyệt) — #161823 trên trắng 17:1, trên nút #E11D48 ≥3:1 nhờ offset */
 .af-btn:focus-visible { outline: 2px solid var(--af-ink); outline-offset: 2px; }
+
+/* QL-31/32: chip lọc trạng thái TK + callout kết quả đọc */
+.af-callout-ok { background: #F0FDF4; border-color: #BBF7D0; color: #14532D; }
+a.af-chip { text-decoration: none; padding: .125rem .5rem; border: 1px solid transparent; background: #F3F4F6; }
+a.af-chip:hover { border-color: var(--af-border); }
+a.af-chip:focus-visible { outline: 2px solid var(--af-primary); outline-offset: 2px; }
+a.af-chip.af-chip-on { background: var(--af-primary-soft); border-color: var(--af-primary); font-weight: 600; }
+a.af-chip-active { box-shadow: inset 3px 0 0 #16A34A; }
+a.af-chip-limited { box-shadow: inset 3px 0 0 #D97706; }
+a.af-chip-dead { box-shadow: inset 3px 0 0 #DC2626; }
+a.af-chip-pending { box-shadow: inset 3px 0 0 #2563EB; }
+a.af-chip-unknown { box-shadow: inset 3px 0 0 #9CA3AF; }

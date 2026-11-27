@@ -1,5 +1,5 @@
 /* AdFlow Pro · M2 bulk edit (campaigns_manage / bulk_edit_preview / bulk_edit_result).
-   Không gọi mạng. Chỉ: chọn dòng, hộp nhập ngân sách, tính trước phía client (gợi ý), khoá nút xác nhận, trạng thái tải.
+   Không gọi TikTok. Chỉ gọi GET trạng thái job đọc lại (QL-31). Còn lại: chọn dòng, hộp nhập ngân sách, tính trước phía client (gợi ý), khoá nút xác nhận, trạng thái tải.
    Server (Budget Guard M1) vẫn là nguồn sự thật — mọi kiểm tra ở đây chỉ là gợi ý sớm. */
 (function () {
   'use strict';
@@ -248,4 +248,35 @@
       if (rb) rb.disabled = n === 0 || !rf.getAttribute('action');
     });
   }
+})();
+
+/* QL-31: theo dõi tiến độ lượt «Đọc lại từ TikTok».
+   Chỉ gọi GET trạng thái job (không đọc TikTok, không tự làm mới dữ liệu) và chỉ khi
+   chính người dùng vừa bấm đọc và job còn chạy. Xong thì tải lại trang một lần. */
+(function () {
+  'use strict';
+  var box = document.getElementById('cm-job');
+  if (!box || box.getAttribute('data-job-running') !== '1') return;
+  var url = box.getAttribute('data-status-url');
+  if (!url || !window.fetch) return;
+  var label = document.getElementById('cm-job-progress');
+  var misses = 0;
+  function tick() {
+    fetch(url, { headers: { Accept: 'application/json' }, credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        misses = 0;
+        if (!d || !d.ok) return;
+        if (label) {
+          var t = 'Đã đọc ' + d.done + '/' + d.total + ' TK';
+          if (d.skipped) t += ' · bỏ qua ' + d.skipped + ' TK không hoạt động';
+          if (d.failed && d.failed.length) t += ' · ' + d.failed.length + ' TK lỗi';
+          label.textContent = t;
+        }
+        if (d.running) { setTimeout(tick, 1500); }
+        else { window.location.reload(); }
+      })
+      .catch(function () { misses += 1; if (misses < 5) setTimeout(tick, 3000); });
+  }
+  setTimeout(tick, 1000);
 })();

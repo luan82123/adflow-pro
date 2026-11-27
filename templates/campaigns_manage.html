@@ -20,7 +20,7 @@
 {% set wb = write_block if write_block is defined and write_block else ('' if (write_block is defined and write_block is not none) or (live_write_enabled is defined and live_write_enabled) else ('Chế độ Live: AdFlow chưa mở ghi hàng loạt. Bạn vẫn xem được danh sách.' if mode == 'live' else '')) %}
 {% set has_preview = ui.has_ep('bulk_edit_preview') %}
 {% set lvl_name = bm.level_label(level) %}
-{% set filtered = f.get('advertiser_id') or f.get('bc_id') or f.get('status') or f.get('q') %}
+{% set filtered = f.get('advertiser_id') or f.get('bc_id') or f.get('status') or f.get('q') or f.get('acc_status') %}
 {% block title %}Quản lý chiến dịch{% endblock %}
 {% block content %}
 <div class="flex flex-wrap items-end gap-3 mb-4">
@@ -28,18 +28,66 @@
     <h1 class="text-xl font-semibold tracking-tight">Quản lý chiến dịch</h1>
     <p class="text-sm text-gray-500 mt-0.5">Bật, tắt và sửa ngân sách hàng loạt. Mọi thay đổi đều qua bước xem trước, Budget Guard và xác nhận trước khi gửi lên TikTok.</p>
   </div>
-  <form class="ml-auto flex items-center gap-2" method="get" action="{{ url_for('campaigns_manage') if ui.has_ep('campaigns_manage') else '' }}" data-busy-form data-busy-target="#cm-table">
-    <input type="hidden" name="level" value="{{ level }}">
-    {% for k in ['advertiser_id', 'bc_id', 'status', 'q'] %}{% if f.get(k) %}<input type="hidden" name="{{ k }}" value="{{ f.get(k) }}">{% endif %}{% endfor %}
-    <input type="hidden" name="refresh" value="1">
+  <div class="ml-auto flex flex-wrap items-center gap-2">
     {% if cache.synced_at %}<span class="text-xs text-gray-500" id="cm-synced">Cập nhật lúc {{ cache.synced_at }}</span>{% endif %}
-    <button class="af-btn af-btn-secondary af-btn-sm" id="cm-refresh" type="submit">
-      <span class="af-btn-label-idle">↻ Đọc lại từ TikTok</span><span class="af-btn-label-busy"><span class="af-spinner" aria-hidden="true"></span>Đang đọc…</span></button>
-  </form>
+    {% if ui.has_ep('campaigns_refresh') %}
+    <form method="post" action="{{ url_for('campaigns_refresh') }}" id="cm-refresh-form" data-refresh-job>
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="level" value="{{ level }}">
+      {% for k in ['advertiser_id', 'bc_id', 'status', 'q', 'acc_status'] %}{% if f.get(k) %}<input type="hidden" name="{{ k }}" value="{{ f.get(k) }}">{% endif %}{% endfor %}
+      <label class="text-xs text-gray-600 inline-flex items-center gap-1 mr-1" title="Mặc định bỏ qua TK Die / Chờ duyệt để đọc nhanh hơn. Bản lưu cũ của chúng vẫn giữ.">
+        <input type="checkbox" class="af-check" name="include_inactive" value="1" id="cm-include-inactive" {% if include_inactive is defined and include_inactive and not f.get('advertiser_id') %}checked{% endif %}>Đọc cả TK không hoạt động</label>
+      <button class="af-btn af-btn-secondary af-btn-sm" id="cm-refresh" type="submit" {% if read_job is defined and read_job and read_job.running %}disabled{% endif %}>
+        <span class="af-btn-label-idle">↻ Đọc lại từ TikTok</span><span class="af-btn-label-busy"><span class="af-spinner" aria-hidden="true"></span>Đang đọc…</span></button>
+    </form>
+    {% else %}
+    <form method="get" action="{{ url_for('campaigns_manage') if ui.has_ep('campaigns_manage') else '' }}" data-busy-form data-busy-target="#cm-table">
+      <input type="hidden" name="level" value="{{ level }}">
+      {% for k in ['advertiser_id', 'bc_id', 'status', 'q', 'acc_status'] %}{% if f.get(k) %}<input type="hidden" name="{{ k }}" value="{{ f.get(k) }}">{% endif %}{% endfor %}
+      <input type="hidden" name="refresh" value="1">
+      <button class="af-btn af-btn-secondary af-btn-sm" id="cm-refresh" type="submit">
+        <span class="af-btn-label-idle">↻ Đọc lại từ TikTok</span><span class="af-btn-label-busy"><span class="af-spinner" aria-hidden="true"></span>Đang đọc…</span></button>
+    </form>
+    {% endif %}
+  </div>
 </div>
 
 {% if wb %}<div class="af-callout af-callout-block mb-3" role="note" id="cm-write-block"><strong>Đang khoá ghi.</strong> {{ wb }}{% if live_write_enabled is defined and not live_write_enabled and current_user and current_user.role == 'admin' %} <a class="font-medium underline" href="{{ url_for('settings') }}#live-write">Bật trong Cài đặt</a>{% endif %}</div>{% endif %}
-{% if cache.error and rows %}
+{% set rj = read_job if read_job is defined and read_job else {} %}
+{% if rj %}
+<div class="af-callout {{ 'af-callout-info' if rj.running else ('af-callout-warn' if rj.failed else 'af-callout-ok') }} mb-3" role="status" aria-live="polite" id="cm-job"
+     data-job-id="{{ rj.job_id }}" data-job-running="{{ '1' if rj.running else '0' }}"
+     data-status-url="{{ url_for('campaigns_refresh_status', job_id=rj.job_id) if ui.has_ep('campaigns_refresh_status') else '' }}">
+  <div class="flex flex-wrap items-center gap-2">
+    {% if rj.running %}<span class="af-spinner" aria-hidden="true"></span><strong>Đang đọc từ TikTok…</strong>
+    {% elif rj.state == 'cancelled' %}<strong>Đã huỷ lượt đọc.</strong>
+    {% elif rj.state == 'timeout' %}<strong>Lượt đọc hết thời gian.</strong>
+    {% elif rj.state == 'interrupted' %}<strong>Lượt đọc bị ngắt (app đã khởi động lại).</strong>
+    {% else %}<strong>Đã đọc xong.</strong>{% endif %}
+    <span id="cm-job-progress">Đã đọc {{ rj.done }}/{{ rj.total }} TK{% if rj.skipped %} · bỏ qua {{ rj.skipped }} TK không hoạt động{% endif %}{% if rj.failed %} · {{ rj.failed|length }} TK lỗi{% endif %}</span>
+    {% if rj.running %}
+      {% if ui.has_ep('campaigns_refresh_cancel') %}
+      <form method="post" action="{{ url_for('campaigns_refresh_cancel', job_id=rj.job_id) }}" class="inline" id="cm-job-cancel">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn af-btn-ghost af-btn-sm" type="submit">Huỷ</button></form>
+      {% endif %}
+      <a class="af-btn af-btn-ghost af-btn-sm" href="{{ url_for('campaigns_manage', level=level, job=rj.job_id, **({'advertiser_id': f.advertiser_id} if f.get('advertiser_id') else {})) }}" id="cm-job-view">Xem tiến độ</a>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+{% if stale_accounts is defined and stale_accounts %}
+<div class="af-callout af-callout-warn mb-3" role="alert" id="cm-stale-list">
+  <strong>{{ stale_accounts|length }} tài khoản không đọc được dữ liệu mới.</strong> Đang hiện bản lưu cũ của các TK này. Ngân sách cũ sẽ được đọc lại trước khi áp dụng.
+  <ul class="mt-1 text-sm list-disc pl-5">
+    {% for a in stale_accounts[:20] %}<li><span class="font-medium">{{ a.name or a.advertiser_id }}</span> <span class="text-gray-500">({{ a.advertiser_id }})</span>{% if a.synced_at %} · bản lưu lúc {{ a.synced_at }}{% else %} · chưa có bản lưu{% endif %} — {{ a.error }}</li>{% endfor %}
+    {% if stale_accounts|length > 20 %}<li>… và {{ stale_accounts|length - 20 }} tài khoản khác.</li>{% endif %}
+  </ul>
+</div>
+{% endif %}
+{% if skipped_accounts is defined and skipped_accounts %}
+<p class="af-hint mb-3" id="cm-skipped">Bỏ qua {{ skipped_accounts|length }} TK không hoạt động khi đọc lại (giữ bản lưu cũ). Tích «Đọc cả TK không hoạt động» nếu cần.</p>
+{% endif %}
+{% if cache.error and rows and not (stale_accounts is defined and stale_accounts) %}
 <div class="af-callout af-callout-warn mb-3" role="alert" id="cm-stale">
   <strong>Không đọc được dữ liệu mới từ TikTok.</strong> {{ cache.error }} — đang hiện bản lưu{% if cache.synced_at %} lúc {{ cache.synced_at }}{% endif %}. Ngân sách cũ sẽ được đọc lại trước khi áp dụng.
 </div>
@@ -52,13 +100,33 @@
   <span class="af-tab text-gray-400 cursor-not-allowed" title="Quảng cáo: chưa hỗ trợ sửa hàng loạt trong bản này" aria-disabled="true">Quảng cáo</span>
 </nav>
 
+{% set sc = acc_status_counts if acc_status_counts is defined and acc_status_counts else {} %}
+{% if sc %}
+<div class="flex flex-wrap items-center gap-2 mb-2" id="cm-acc-status" role="group" aria-label="Lọc theo trạng thái tài khoản">
+  <span class="text-xs text-gray-600">Trạng thái TK:</span>
+  {% set base_args = {'level': level} %}
+  {% for k in ['advertiser_id', 'bc_id', 'status', 'q'] %}{% if f.get(k) %}{% set _ = base_args.update({k: f.get(k)}) %}{% endif %}{% endfor %}
+  <a class="af-chip{% if not f.get('acc_status') %} af-chip-on{% endif %}" href="{{ url_for('campaigns_manage', **base_args) }}" data-acc-status=""{% if not f.get('acc_status') %} aria-current="true"{% endif %}>Tất cả <span class="af-tab-count">{{ accounts|length }}</span></a>
+  {% for key in acc_status_order %}{% if sc.get(key) %}
+  <a class="af-chip af-chip-{{ key }}{% if f.get('acc_status') == key %} af-chip-on{% endif %}" href="{{ url_for('campaigns_manage', acc_status=key, **base_args) }}" data-acc-status="{{ key }}"{% if f.get('acc_status') == key %} aria-current="true"{% endif %}>{{ acc_status_labels[key] }} <span class="af-tab-count">{{ sc.get(key) }}</span></a>
+  {% endif %}{% endfor %}
+  <span class="text-xs {{ 'text-amber-700' if status_stale else 'text-gray-500' }}" id="cm-status-fresh">
+    {% if status_checked_at %}Trạng thái theo lần đọc lúc {{ status_checked_at }}{% else %}Chưa đọc trạng thái lần nào{% endif %}{% if status_stale %} · có TK chưa đọc được, đang dùng trạng thái cũ{% endif %}</span>
+  {% if ui.has_ep('accounts_status_refresh') %}
+  <form method="post" action="{{ url_for('accounts_status_refresh') }}" class="inline" id="cm-status-refresh">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="level" value="{{ level }}">
+    <button class="af-btn af-btn-ghost af-btn-sm" type="submit" title="Chỉ đọc trạng thái (advertiser/info), 1 lần gọi cho mỗi 100 TK">Cập nhật trạng thái TK</button></form>
+  {% endif %}
+</div>
+{% endif %}
 <form class="af-filterbar" method="get" action="{{ url_for('campaigns_manage') if ui.has_ep('campaigns_manage') else '' }}" role="search" aria-label="Lọc {{ lvl_name }}">
   <input type="hidden" name="level" value="{{ level }}">
+  {% if f.get('acc_status') %}<input type="hidden" name="acc_status" value="{{ f.get('acc_status') }}">{% endif %}
   <div class="af-field">
     <label class="af-label" for="f-adv">Tài khoản QC</label>
     <select class="af-select af-input-sm" id="f-adv" name="advertiser_id">
       <option value="">Tất cả TKQC</option>
-      {% for a in accounts %}<option value="{{ a.advertiser_id }}" {% if f.get('advertiser_id') == a.advertiser_id|string %}selected{% endif %}>{{ a.name or a.advertiser_id }} · {{ a.currency or 'VND' }}{% if a.status and a.status != 'STATUS_ENABLE' %} · DIE{% endif %}</option>{% endfor %}
+      {% for a in accounts %}<option value="{{ a.advertiser_id }}" {% if f.get('advertiser_id') == a.advertiser_id|string %}selected{% endif %}>{{ a.name or a.advertiser_id }} · {{ a.currency or 'VND' }}{% if a.status_group is defined and a.status_group not in ['active', 'unknown'] %} · {{ a.status_label|upper }}{% elif a.status and a.status != 'STATUS_ENABLE' %} · DIE{% endif %}</option>{% endfor %}
     </select>
   </div>
   {% if business_centers is defined and business_centers %}
@@ -173,7 +241,16 @@
       </tbody>
     </table>
   </div>
-  {% if rows|length >= 1000 %}<p class="af-hint">Chỉ hiện 1.000 dòng đầu. Lọc theo TKQC để thu hẹp.</p>{% endif %}
+  {% if pages is defined and pages > 1 %}
+  <nav class="flex items-center gap-2 mt-2 text-sm" aria-label="Trang" id="cm-pages">
+    <span class="af-hint">Hiện {{ (page - 1) * row_cap + 1 }}–{{ (page - 1) * row_cap + rows|length }} / {{ row_total }} dòng (tối đa {{ row_cap }} dòng mỗi trang). Lọc theo TKQC để thu hẹp.</span>
+    {% set nav_args = {'level': level} %}
+    {% for k in ['advertiser_id', 'bc_id', 'status', 'q', 'acc_status'] %}{% if f.get(k) %}{% set _ = nav_args.update({k: f.get(k)}) %}{% endif %}{% endfor %}
+    {% if page > 1 %}<a class="af-btn af-btn-ghost af-btn-sm" href="{{ url_for('campaigns_manage', page=page - 1, **nav_args) }}">← Trước</a>{% endif %}
+    <span>Trang {{ page }}/{{ pages }}</span>
+    {% if page < pages %}<a class="af-btn af-btn-ghost af-btn-sm" href="{{ url_for('campaigns_manage', page=page + 1, **nav_args) }}">Sau →</a>{% endif %}
+  </nav>
+  {% endif %}
 
   {# ---------- Hộp nhập ngân sách (dialog). Nằm trong form nên các ô được gửi cùng items[] ---------- #}
   <dialog class="af-dialog" id="budget-dialog" aria-labelledby="budget-title" aria-describedby="budget-desc">

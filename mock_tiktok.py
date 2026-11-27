@@ -758,11 +758,44 @@ def create_mock_app() -> Flask:
         total_page = max(1, (len(rows) + size - 1) // size) if rows else 0
         return _ok({"list": rows[start : start + size], "page_info": {"page": page, "page_size": size, "total_page": total_page, "total_number": len(rows)}})
 
+    _known_fields = {
+        "campaign": {"campaign_id", "campaign_name", "operation_status", "secondary_status", "budget", "budget_mode",
+                     "budget_optimize_on", "campaign_automation_type", "is_smart_performance_campaign", "objective_type",
+                     "modify_time", "create_time", "advertiser_id", "objective"},
+        "adgroup": {"adgroup_id", "adgroup_name", "campaign_id", "campaign_name", "operation_status", "secondary_status",
+                    "budget", "budget_mode", "modify_time", "create_time", "advertiser_id", "optimization_goal"},
+    }
+
     def _listed(kind: str, bucket: str):
         fault = env("ADFLOW_MOCK_GET_FAULT", "")
         if fault in (kind, "all"):
             return Response("reconcile down", status=500, mimetype="text/plain")
         advertiser_id = request.args.get("advertiser_id", "")
+        # QL-31: mô phỏng TK chậm / lỗi để kiểm job đọc song song và hạn từng TK.
+        slow = {item.strip() for item in env("ADFLOW_MOCK_SLOW_ADV", "").split(",") if item.strip()}
+        latency = env("ADFLOW_MOCK_LATENCY_MS", "")
+        try:
+            delay = max(0.0, float(latency) / 1000.0) if latency else 0.0
+        except ValueError:
+            delay = 0.0
+        if advertiser_id in slow:
+            delay = max(delay, float(env("ADFLOW_MOCK_SLOW_SECONDS", "3") or 3))
+        if delay:
+            time.sleep(min(delay, 60.0))
+        failing = {item.strip() for item in env("ADFLOW_MOCK_FAIL_ADV", "").split(",") if item.strip()}
+        if advertiser_id in failing:
+            return _err("Advertiser is not authorized (mock)", 40001)
+        raw_fields = request.args.get("fields")
+        if raw_fields is not None and kind in _known_fields:
+            try:
+                wanted = json.loads(raw_fields)
+            except ValueError:
+                return _err("fields must be a JSON array", 40002)
+            if not isinstance(wanted, list) or not all(isinstance(item, str) for item in wanted):
+                return _err("fields must be a JSON array of strings", 40002)
+            unknown = [item for item in wanted if item not in _known_fields[kind]]
+            if unknown:
+                return _err(f"Invalid fields: {unknown}", 40002)
         with _lock:
             rows = [row for row in STATE[bucket] if str(row.get("advertiser_id")) == str(advertiser_id)]
         return _page(rows)

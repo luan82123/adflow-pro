@@ -367,6 +367,115 @@ class _AdvertiserThrottle:
 _throttle = _AdvertiserThrottle()
 
 
+# QL-31: giới hạn chung cho cả app. TikTok đếm QPS/QPM theo developer app, không theo
+# tài khoản. Đọc song song (đọc lại, báo cáo, sự kiện pixel) phải chia một xô token.
+# Ghi và lệnh dừng đi làn ưu tiên: luôn giữ chỗ trống, không xếp sau hàng đọc.
+APP_QPS_LIVE = 8.0
+APP_QPM_LIVE = 500.0
+_READ_RESERVE_QPS = 1
+_READ_RESERVE_QPM = 20
+
+
+def _positive_env(name: str, default: float, ceiling: float) -> float:
+    raw = (env(name, "") or "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        note_number(name, f"Bỏ qua {name} không hợp lệ, dùng {default:g}.")
+        return default
+    if not math.isfinite(value) or value < 0 or value > ceiling:
+        note_number(name, f"Bỏ qua {name} không hợp lệ, dùng {default:g}.")
+        return default
+    return value
+
+
+def app_limits(mode: str = "") -> tuple[float, float]:
+    """(QPS, QPM) cho cả app. Live mặc định 8/500. Mock tắt trừ khi đặt biến môi trường."""
+    selected = normalize_mode(mode, "mock") if (mode or "").strip() else effective_mode()
+    if selected == "live":
+        qps, qpm = APP_QPS_LIVE, APP_QPM_LIVE
+    else:
+        qps, qpm = 0.0, 0.0
+    return _positive_env("ADFLOW_APP_QPS", qps, 50), _positive_env("ADFLOW_APP_QPM", qpm, 3000)
+
+
+class _AppRateLimiter:
+    """Cửa sổ trượt 1 giây và 60 giây. Đọc chừa lại chỗ cho ghi; ghi không chờ sau đọc."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._sec: list[float] = []
+        self._min: list[float] = []
+        self._priority_waiting = 0
+
+    def reset(self) -> None:
+        with self._cond:
+            self._sec.clear()
+            self._min.clear()
+            self._cond.notify_all()
+
+    def _trim(self, now: float) -> None:
+        while self._sec and now - self._sec[0] >= 1.0:
+            self._sec.pop(0)
+        while self._min and now - self._min[0] >= 60.0:
+            self._min.pop(0)
+
+    def acquire(self, qps: float, qpm: float, *, priority: bool = False, sleep=None) -> float:
+        """Chờ tới khi được gửi. Trả số giây đã chờ."""
+        if qps <= 0 and qpm <= 0:
+            return 0.0
+        started = time.monotonic()
+        cap_sec = qps if priority or qps < 2 else qps - _READ_RESERVE_QPS
+        cap_min = qpm if priority or qpm < 2 * _READ_RESERVE_QPM else qpm - _READ_RESERVE_QPM
+        with self._cond:
+            if priority:
+                self._priority_waiting += 1
+            try:
+                while True:
+                    now = time.monotonic()
+                    self._trim(now)
+                    wait = 0.0
+                    if qps > 0 and len(self._sec) >= cap_sec:
+                        wait = max(wait, 1.0 - (now - self._sec[0]) if self._sec else 0.05)
+                    if qpm > 0 and len(self._min) >= cap_min:
+                        wait = max(wait, 60.0 - (now - self._min[0]) if self._min else 0.05)
+                    yield_to_write = (not priority) and self._priority_waiting > 0
+                    if wait <= 0 and not yield_to_write:
+                        self._sec.append(now)
+                        self._min.append(now)
+                        return time.monotonic() - started
+                    self._cond.wait(timeout=max(0.01, min(wait or 0.05, 1.0)))
+            finally:
+                if priority:
+                    self._priority_waiting -= 1
+                    self._cond.notify_all()
+
+
+_app_limiter = _AppRateLimiter()
+
+
+def reset_app_limiter() -> None:
+    _app_limiter.reset()
+
+
+# Cột cần cho màn Quản lý chiến dịch. Đọc trước khi ghi (_drift) vẫn lấy đủ cột.
+LIST_FIELDS = {
+    "campaign": [
+        "campaign_id", "campaign_name", "operation_status", "secondary_status", "budget",
+        "budget_mode", "budget_optimize_on", "campaign_automation_type",
+        "is_smart_performance_campaign", "objective_type", "modify_time",
+    ],
+    "adgroup": [
+        "adgroup_id", "adgroup_name", "campaign_id", "campaign_name", "operation_status",
+        "secondary_status", "budget", "budget_mode", "modify_time",
+    ],
+}
+# Nếu TikTok từ chối tham số fields (40002), quay về đọc đủ cột cho tới khi tắt app.
+_SLIM_REFUSED: set[str] = set()
+
+
 def _token_optional(path: str) -> bool:
     """Đổi mã OAuth không gửi Access-Token. Mọi path khác cần token trước khi mở socket."""
     text = path if str(path).startswith("/") else "/" + str(path or "")
@@ -570,7 +679,10 @@ class TikTokAPI:
             raise TikTokError("TikTok đang giới hạn tốc độ của app, thử lại sau 5 phút", code=int(paused))
         advertiser_id = _advertiser_of(params, body)
         last_qps: TikTokError | None = None
+        priority = method != "GET" or _is_write_path(path) or _allowlisted_disable(path, body)
         for attempt in range(1, 5):
+            qps, qpm = app_limits(self.mode)
+            _app_limiter.acquire(qps, qpm, priority=priority)
             _throttle.wait(advertiser_id, self.mode)
             try:
                 payload = self._once(method, path, params=params, body=body, files=files)
@@ -852,11 +964,14 @@ class TikTokAPI:
     def smart_plus_ad_create(self, body: dict) -> dict:
         return self._request("POST", "/smart_plus/ad/create/", body=body)
 
-    def _paged(self, path: str, advertiser_id: str) -> dict:
+    def _paged(self, path: str, advertiser_id: str, fields: list[str] | None = None) -> dict:
         rows: list[dict] = []
         page = 1
         while page <= 100:
-            data = self._request("GET", path, params={"advertiser_id": advertiser_id, "page": page, "page_size": 1000})
+            params = {"advertiser_id": advertiser_id, "page": page, "page_size": 1000}
+            if fields:
+                params["fields"] = list(fields)
+            data = self._request("GET", path, params=params)
             info = data.get("page_info") if isinstance(data, dict) else None
             if not isinstance(info, dict) or "total_page" not in info:
                 raise TikTokError("TikTok không trả page_info hợp lệ. Không dùng danh sách thiếu.")
@@ -872,6 +987,18 @@ class TikTokAPI:
 
     def campaign_get(self, advertiser_id: str) -> dict:
         return self._paged("/campaign/get/", advertiser_id)
+
+    def list_slim(self, level: str, advertiser_id: str) -> dict:
+        """Danh sách gọn cho màn Quản lý. Chỉ đọc. TikTok không nhận fields thì đọc đủ cột."""
+        path = "/adgroup/get/" if level == "adgroup" else "/campaign/get/"
+        if path not in _SLIM_REFUSED:
+            try:
+                return self._paged(path, advertiser_id, LIST_FIELDS["adgroup" if level == "adgroup" else "campaign"])
+            except TikTokError as exc:
+                if str(exc.code) != "40002":
+                    raise
+                _SLIM_REFUSED.add(path)
+        return self._paged(path, advertiser_id)
 
     def smart_plus_campaign_get(self, advertiser_id: str) -> dict:
         return self._paged("/smart_plus/campaign/get/", advertiser_id)

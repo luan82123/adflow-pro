@@ -139,11 +139,12 @@ def _raw(row: dict) -> dict:
 
 def _sync(store, api, advertiser_id: str, level: str) -> str:
     try:
+        slim = getattr(api, "list_slim", None)
         if level == "adgroup":
-            data = api.adgroup_get(advertiser_id)
+            data = slim("adgroup", advertiser_id) if callable(slim) else api.adgroup_get(advertiser_id)
             id_key, name_key = "adgroup_id", "adgroup_name"
         else:
-            data = api.campaign_get(advertiser_id)
+            data = slim("campaign", advertiser_id) if callable(slim) else api.campaign_get(advertiser_id)
             id_key, name_key = "campaign_id", "campaign_name"
         rows = []
         for raw in data.get("list") or []:
@@ -163,10 +164,23 @@ def _sync(store, api, advertiser_id: str, level: str) -> str:
                     "raw_json": json.dumps(raw, ensure_ascii=False),
                 }
             )
-        store.replace_campaign_cache(advertiser_id, level, rows, _utc_now())
+        synced_at = _utc_now()
+        store.replace_campaign_cache(advertiser_id, level, rows, synced_at)
+        _mark_sync(store, advertiser_id, level, synced_at=synced_at)
         return ""
     except Exception as exc:
-        return redact(str(exc)) or "Không đọc được danh sách từ TikTok."
+        message = redact(str(exc)) or "Không đọc được danh sách từ TikTok."
+        _mark_sync(store, advertiser_id, level, error=message)
+        return message
+
+
+def _mark_sync(store, advertiser_id: str, level: str, *, synced_at: str = "", error: str = "") -> None:
+    mark = getattr(store, "mark_account_sync", None)
+    if callable(mark):
+        try:
+            mark(advertiser_id, level, synced_at=synced_at, error=error)
+        except Exception:
+            pass
 
 
 def _guard_limits(store) -> dict:
@@ -186,13 +200,20 @@ def _guard_limits(store) -> dict:
     return limits
 
 
+ROW_CAP = 1000
+
+
 def campaigns_context(store, api, args: dict) -> dict:
+    import accstatus
+    import readjob
+
     level = args.get("level") if args.get("level") in ("campaign", "adgroup") else "campaign"
     filters = {
         "advertiser_id": (args.get("advertiser_id") or "").strip(),
         "bc_id": (args.get("bc_id") or "").strip(),
         "status": (args.get("status") or "").strip(),
         "q": (args.get("q") or "").strip(),
+        "acc_status": accstatus.valid_filter(args.get("acc_status")),
     }
     accounts = list(_account_map(store).values())
     chosen = accounts
@@ -204,18 +225,42 @@ def campaigns_context(store, api, args: dict) -> dict:
             for row in chosen
             if filters["bc_id"] in (row.get("bc_ids") or []) or str(row.get("bc_id") or "") == filters["bc_id"]
         ]
+    if filters["acc_status"]:
+        chosen = [row for row in chosen if accstatus.group(row.get("status")) == filters["acc_status"]]
     refresh = args.get("refresh") == "1"
-    errors = []
+    include_inactive = args.get("include_inactive") == "1" or bool(filters["advertiser_id"])
+    errors: list[str] = []
+    failed_accounts: list[dict] = []
+    skipped_accounts: list[dict] = []
     # Số trên tab kia lấy từ campaign_cache. Chỉ đồng bộ level đang mở thì tab
     # «Nhóm quảng cáo» đứng ở 0 sau Tạo thật, dù adgroup/get đã có nhóm.
-    for account in chosen:
-        advertiser_id = str(account["advertiser_id"])
-        for level_name in ("campaign", "adgroup"):
-            cached = store.list_campaign_cache(level_name, advertiser_id)
-            if refresh or not cached:
+    if refresh and api is not None:
+        # QL-31: đọc song song qua bộ giới hạn chung, bỏ qua TK Die/Chờ duyệt (trừ khi lọc đúng 1 TK).
+        targets, skipped_accounts = readjob.plan_accounts(chosen, include_inactive=include_inactive)
+        result = readjob.run(store, api, targets)
+        for adv, value in result.items():
+            if value.get("state") in ("error", "timeout"):
+                failed_accounts.append({"advertiser_id": adv, "name": value.get("name"), "error": value.get("error")})
+                errors.append(value.get("error") or "")
+    if api is not None:
+        known = {
+            name: (store.account_sync_meta(name) if hasattr(store, "account_sync_meta") else {})
+            for name in ("campaign", "adgroup")
+        }
+        for account in chosen:
+            advertiser_id = str(account["advertiser_id"])
+            for level_name in ("campaign", "adgroup"):
+                if store.list_campaign_cache(level_name, advertiser_id):
+                    continue
+                # Đã đọc thành công và TK thật sự không có đối tượng: không đọc lại mỗi lần mở trang.
+                if (known[level_name].get(advertiser_id) or {}).get("synced_at"):
+                    continue
+                if any(item["advertiser_id"] == advertiser_id for item in failed_accounts) and refresh:
+                    continue
                 message = _sync(store, api, advertiser_id, level_name)
                 if message and level_name == level:
                     errors.append(message)
+                    failed_accounts.append({"advertiser_id": advertiser_id, "name": account.get("name") or advertiser_id, "error": message})
     rows = []
     for account in chosen:
         advertiser_id = str(account["advertiser_id"])
@@ -271,22 +316,63 @@ def campaigns_context(store, api, args: dict) -> dict:
         synced = vn_text(max(str(row.get("synced_at") or "") for row in cached_any))
     load_error = ""
     cache_error = ""
+    errors = [item for item in errors if item]
     if errors and rows:
         cache_error = errors[0]
     elif errors and not rows:
         load_error = errors[0]
+    total_rows = len(rows)
+    try:
+        page = max(1, int(args.get("page") or 1))
+    except (TypeError, ValueError):
+        page = 1
+    pages = max(1, (total_rows + ROW_CAP - 1) // ROW_CAP)
+    page = min(page, pages)
+    rows = rows[(page - 1) * ROW_CAP : page * ROW_CAP]
+    sync_meta = store.account_sync_meta(level) if hasattr(store, "account_sync_meta") else {}
+    status_meta = store.account_status_meta() if hasattr(store, "account_status_meta") else {}
+    stale_accounts = []
+    seen_failed = set()
+    for item in failed_accounts:
+        if item["advertiser_id"] in seen_failed:
+            continue
+        seen_failed.add(item["advertiser_id"])
+        meta = sync_meta.get(item["advertiser_id"]) or {}
+        stale_accounts.append({**item, "synced_at": vn_text(meta.get("synced_at") or "")})
+    checked = [str(meta.get("checked_at") or "") for meta in status_meta.values() if meta.get("checked_at")]
+    status_errors = [meta for meta in status_meta.values() if meta.get("error")]
     return {
         "level": level,
         "rows": rows,
+        "row_total": total_rows,
+        "page": page,
+        "pages": pages,
+        "row_cap": ROW_CAP,
         "accounts": [
             {
                 "advertiser_id": row["advertiser_id"],
                 "name": row.get("name") or "",
                 "currency": row.get("currency") or "",
                 "status": row.get("status") or "",
+                "status_group": accstatus.group(row.get("status")),
+                "status_label": accstatus.label(row.get("status")),
+                "synced_at": vn_text((sync_meta.get(str(row["advertiser_id"])) or {}).get("synced_at") or ""),
+                "sync_error": (sync_meta.get(str(row["advertiser_id"])) or {}).get("error") or "",
             }
             for row in accounts
         ],
+        "acc_status_counts": accstatus.counts(accounts),
+        "acc_status_labels": accstatus.LABELS,
+        "acc_status_order": accstatus.GROUP_ORDER,
+        "status_checked_at": vn_text(max(checked)) if checked else "",
+        "status_stale": bool(status_errors),
+        "stale_accounts": stale_accounts,
+        "skipped_accounts": [
+            {"advertiser_id": str(row["advertiser_id"]), "name": row.get("name") or str(row["advertiser_id"]), "status_label": accstatus.label(row.get("status"))}
+            for row in skipped_accounts
+        ],
+        "include_inactive": include_inactive,
+        "read_job": readjob.summary(store.running_read_job()) if hasattr(store, "running_read_job") else {},
         "filters": filters,
         "counts": store.count_campaign_cache(),
         "cache": {"synced_at": synced, "error": cache_error},

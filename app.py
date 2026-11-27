@@ -238,6 +238,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         return TikTokAPI(config.api_base, token, file_base=config.file_base, mode=mode)
 
     jobs = JobManager(store, api_client, start_sweeper=start_scheduler, mode_of=lambda: config.mode)
+    store.fail_stale_read_jobs()
     app.extensions["adflow"] = {
         "config": config,
         "store": store,
@@ -2495,13 +2496,109 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
     def campaigns_manage():
         import bulkedit
 
+        import readjob
+
         try:
             context = bulkedit.campaigns_context(store, client(), request.args)
         except TikTokError as exc:
-            context = bulkedit.campaigns_context(store, client(), {})
+            context = bulkedit.campaigns_context(store, None, {})
             context["load_error"] = redact(str(exc))
             context["rows"] = []
+        job_id = str(request.args.get("job") or "").strip()
+        if job_id:
+            job = store.get_read_job(job_id)
+            if job:
+                context["read_job"] = readjob.summary(job)
+                if job.get("state") != "running":
+                    failed = context["read_job"].get("failed") or []
+                    known = {item["advertiser_id"] for item in context.get("stale_accounts") or []}
+                    meta = store.account_sync_meta(context.get("level") or "campaign")
+                    for item in failed:
+                        if item["advertiser_id"] not in known:
+                            context.setdefault("stale_accounts", []).append(
+                                {**item, "synced_at": bulkedit.vn_text((meta.get(item["advertiser_id"]) or {}).get("synced_at") or "")}
+                            )
         return render("campaigns_manage.html", **context)
+
+    def _campaign_scope(form) -> tuple[list[dict], bool]:
+        """Tài khoản theo đúng bộ lọc đang xem (QL-31: không đọc lại tất cả khi chỉ lọc 1 TK)."""
+        import accstatus
+
+        accounts = store.list_accounts()
+        adv = str(form.get("advertiser_id") or "").strip()
+        bc = str(form.get("bc_id") or "").strip()
+        group = accstatus.valid_filter(form.get("acc_status"))
+        picked = {str(item) for item in form.getlist("accounts") if str(item)} if hasattr(form, "getlist") else set()
+        if picked:
+            accounts = [row for row in accounts if str(row["advertiser_id"]) in picked]
+        if adv:
+            accounts = [row for row in accounts if str(row["advertiser_id"]) == adv]
+        if bc:
+            accounts = [row for row in accounts if bc in (row.get("bc_ids") or []) or str(row.get("bc_id") or "") == bc]
+        if group:
+            accounts = [row for row in accounts if accstatus.group(row.get("status")) == group]
+        include_inactive = str(form.get("include_inactive") or "") == "1" or bool(adv) or bool(picked)
+        return accounts, include_inactive
+
+    @app.post("/campaigns/refresh")
+    @feature_required("bulk_edit")
+    def campaigns_refresh():
+        import readjob
+
+        accounts, include_inactive = _campaign_scope(request.form)
+        level = request.form.get("level") if request.form.get("level") in ("campaign", "adgroup") else "campaign"
+        try:
+            api = client()
+        except TikTokError as exc:
+            if request.headers.get("Accept", "").startswith("application/json"):
+                return jsonify({"ok": False, "error": redact(str(exc))}), 400
+            flash(redact(str(exc)), "error")
+            return redirect(url_for("campaigns_manage", level=level))
+        job_id = readjob.start(store, api, accounts, level=level, actor=_actor(), include_inactive=include_inactive)
+        if request.headers.get("Accept", "").startswith("application/json"):
+            return jsonify({"ok": True, "job_id": job_id, "status_url": url_for("campaigns_refresh_status", job_id=job_id)})
+        keep = {key: request.form.get(key) for key in ("advertiser_id", "bc_id", "status", "q", "acc_status") if request.form.get(key)}
+        return redirect(url_for("campaigns_manage", level=level, job=job_id, **keep))
+
+    @app.get("/campaigns/refresh/<job_id>")
+    @feature_required("bulk_edit")
+    def campaigns_refresh_status(job_id: str):
+        import readjob
+
+        job = store.get_read_job(job_id)
+        if not job:
+            return jsonify({"ok": False, "error": "Không thấy lượt đọc này."}), 404
+        data = readjob.summary(job)
+        data["ok"] = True
+        return jsonify(data)
+
+    @app.post("/campaigns/refresh/<job_id>/cancel")
+    @feature_required("bulk_edit")
+    def campaigns_refresh_cancel(job_id: str):
+        import readjob
+
+        readjob.cancel(job_id)
+        if request.headers.get("Accept", "").startswith("application/json"):
+            return jsonify({"ok": True})
+        return redirect(url_for("campaigns_manage", job=job_id))
+
+    @app.post("/accounts/status-refresh")
+    @feature_required("bulk_edit")
+    def accounts_status_refresh():
+        import readjob
+
+        level = request.form.get("level") if request.form.get("level") in ("campaign", "adgroup") else "campaign"
+        try:
+            result = readjob.refresh_status(store, client())
+        except TikTokError as exc:
+            flash(redact(str(exc)), "error")
+            return redirect(url_for("campaigns_manage", level=level))
+        store.audit("account_status_refresh", f"{result['updated']} TK, {result['failed']} lỗi", _actor(), request.remote_addr or "")
+        if result["failed"]:
+            flash(f"Đã cập nhật {result['updated']} tài khoản. {result['failed']} tài khoản không đọc được, giữ trạng thái cũ.", "warning")
+        else:
+            flash(f"Đã cập nhật trạng thái {result['updated']} tài khoản.", "success")
+        return redirect(url_for("campaigns_manage", level=level))
 
     @app.post("/campaigns/bulk/preview")
     @feature_required("bulk_edit")
@@ -4309,7 +4406,7 @@ def _token_advertiser_ids(store: Storage, mode: str | None) -> list[str]:
     return ids
 
 
-def _fill_advertiser_info(api, accounts: dict[str, dict], synced_bc_ids: set[str], warnings: list[str], secrets: tuple[str, ...] = ()) -> tuple[int, int]:
+def _fill_advertiser_info(api, accounts: dict[str, dict], synced_bc_ids: set[str], warnings: list[str], secrets: tuple[str, ...] = (), checked: dict | None = None, unread: list | None = None) -> tuple[int, int]:
     ids = list(accounts)
     batches = 0
     failures = 0
@@ -4328,6 +4425,8 @@ def _fill_advertiser_info(api, accounts: dict[str, dict], synced_bc_ids: set[str
             notice = _friendly_notice(exc, "info", labels)
             detail = notice or _sync_error_text(exc, *secrets)
             _warn_section(warnings, f"Không đọc được chi tiết {len(chunk)} tài khoản. {detail}", *secrets)
+            if unread is not None:
+                unread.extend(chunk)
             continue
         by_id = {
             str(row.get("advertiser_id")): row
@@ -4339,6 +4438,8 @@ def _fill_advertiser_info(api, accounts: dict[str, dict], synced_bc_ids: set[str
             row = accounts[adv]
             row["name"] = extra.get("name") or extra.get("advertiser_name") or row.get("name") or adv
             row["status"] = extra.get("status") or row.get("status") or ""
+            if checked is not None and extra.get("status"):
+                checked[adv] = str(extra.get("status"))
             row["currency"] = extra.get("currency") or row.get("currency") or ""
             if extra.get("balance") is not None:
                 row["balance"] = extra.get("balance")
@@ -4646,7 +4747,9 @@ def sync_catalog(api, store: Storage) -> list[str]:
                 "balance": prior.get("balance") if prior.get("balance") is not None else 0,
             },
         )
-    batches, failures = _fill_advertiser_info(api, accounts, synced, warnings, secrets)
+    status_checked: dict[str, str] = {}
+    status_unread: list[str] = []
+    batches, failures = _fill_advertiser_info(api, accounts, synced, warnings, secrets, status_checked, status_unread)
     if bcs is None and failures == batches:
         detail = next((item for item in warnings if item), "")
         raise TikTokError(detail or "Không kết nối được TikTok API.")
@@ -4661,6 +4764,16 @@ def sync_catalog(api, store: Storage) -> list[str]:
     except Exception as exc:
         _fail_section(warnings, "Không ghi được tài khoản quảng cáo", exc, *secrets)
     else:
+        # QL-32: ghi thời điểm đọc trạng thái. Lô lỗi giữ trạng thái cũ và bị đánh dấu «cũ».
+        try:
+            from bulkedit import _utc_now as _status_now
+
+            if status_checked:
+                store.update_account_status(status_checked, _status_now())
+            if status_unread:
+                store.mark_account_status_error(status_unread, "Lần đồng bộ gần nhất không đọc được trạng thái.")
+        except Exception:
+            pass
         if bcs is not None:
             try:
                 store.apply_bc_links(link_plan, {str(bc["bc_id"]) for bc in bcs})
