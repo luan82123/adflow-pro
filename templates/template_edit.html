@@ -717,12 +717,13 @@
           <div class="flex flex-wrap items-end gap-2">
             <div class="flex-1 min-w-[10rem]"><label class="af-label" for="music-id" title="Gửi lên TikTok: music_id">Nhạc</label>
               <select class="af-select" name="music_id" id="music-id" data-endpoint="{{ url_for('music_api') if ui.has_ep('music_api') else '' }}">
-                <option value="">— Chọn nhạc —</option>
-                {% if t.music_id is defined and t.music_id %}<option value="{{ t.music_id }}" selected>{{ t.music_id }}</option>{% endif %}
+                <option value="AUTO" {% if not (t.music_id is defined and t.music_id) or t.music_id == 'AUTO' %}selected{% endif %}>Tự động — TikTok gợi ý nhạc theo ảnh</option>
+                {% if t.music_id is defined and t.music_id and t.music_id != 'AUTO' %}<option value="{{ t.music_id }}" selected>{{ t.music_id }}</option>{% endif %}
               </select></div>
+            <input type="search" class="af-input !py-1.5 w-44" id="music-q" placeholder="Tìm nhạc theo tên…" aria-label="Tìm nhạc theo tên">
             <button type="button" class="af-btn af-btn-ghost af-btn-sm" id="music-load">Tải danh sách nhạc</button>
           </div>
-          <p class="af-hint" id="music-note">Nhạc lấy từ thư viện nhạc thương mại của TikTok cho carousel.</p>
+          <p class="af-hint" id="music-note">TikTok bắt buộc carousel có nhạc. Để «Tự động» thì lúc tạo, app lấy bản nhạc TikTok gợi ý theo chính bộ ảnh của từng tài khoản.</p>
         </div>
         <div id="video-block">
         <span class="af-label" title="Gửi lên TikTok: video_id">Video</span>
@@ -1350,13 +1351,17 @@
   box.addEventListener('change', sync); sync();
   const btn = document.getElementById('music-load'), sel = document.getElementById('music-id'), note = document.getElementById('music-note');
   if (!btn || !sel || !sel.getAttribute('data-endpoint')) return;
+  const q = document.getElementById('music-q');
+  if (q) q.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); btn.click(); } });
   btn.addEventListener('click', function () {
     note.textContent = 'Đang tải danh sách nhạc…';
-    fetch(sel.getAttribute('data-endpoint'), {headers: {Accept: 'application/json'}, credentials: 'same-origin'}).then(r => r.json()).then(d => {
+    const url = sel.getAttribute('data-endpoint') + (q && q.value.trim() ? '?q=' + encodeURIComponent(q.value.trim()) : '');
+    fetch(url, {headers: {Accept: 'application/json'}, credentials: 'same-origin'}).then(r => r.json()).then(d => {
       if (!d.ok) { note.textContent = d.error || 'Không tải được nhạc.'; return; }
       const cur = sel.value;
       (d.musics || []).forEach(m => { if (![...sel.options].some(o => o.value === m.music_id)) { const o = document.createElement('option'); o.value = m.music_id; o.textContent = (m.file_name || m.music_id) + (m.duration ? ' · ' + Math.round(m.duration) + 's' : ''); sel.appendChild(o); } });
-      sel.value = cur; note.textContent = (d.musics || []).length + ' bản nhạc.';
+      sel.value = cur; const n = (d.musics || []).length;
+      note.textContent = n ? n + ' bản nhạc. Vẫn có thể để «Tự động».' : 'Không thấy nhạc (tài khoản chưa thích hoặc dùng nhạc nào). Thử tìm theo tên, hoặc để «Tự động».';
     }).catch(() => { note.textContent = 'Không tải được nhạc.'; });
   });
 })();

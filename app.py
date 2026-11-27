@@ -2751,15 +2751,33 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         adv = str(request.args.get("adv") or (accounts[0]["advertiser_id"] if accounts else ""))
         if not adv:
             return jsonify({"ok": False, "error": "Chưa có tài khoản quảng cáo."}), 400
-        try:
-            data = client().music_list(adv) or {}
-        except TikTokError as exc:
-            return jsonify({"ok": False, "error": redact(str(exc))}), 502
-        musics = [
-            {"music_id": str(row.get("music_id") or ""), "file_name": row.get("file_name") or row.get("name") or "", "duration": row.get("duration")}
-            for row in (data.get("musics") or data.get("list") or [])
-            if row.get("music_id")
-        ]
+        keyword = str(request.args.get("q") or "").strip()[:100]
+        # TikTok bắt buộc search_type với CAROUSEL_ADS. Có từ khoá thì tìm theo từ khoá; không thì gộp
+        # nhạc đã thích + nhạc dùng gần đây (nhạc hệ thống, dùng được cho mọi tài khoản). Không lấy nhạc
+        # tự tải lên (SOURCE=USER) vì music_id đó chỉ thuộc một tài khoản, chạy hàng loạt sang TK khác sẽ lỗi.
+        if keyword:
+            queries = [("SEARCH_BY_KEYWORD", {"keyword": keyword})]
+        else:
+            queries = [("SEARCH_BY_LIKED", {}), ("SEARCH_BY_HISTORY", {})]
+        api = client()
+        musics, seen, errors = [], set(), []
+        for search_type, extra in queries:
+            try:
+                data = api.music_list(adv, search_type, **extra) or {}
+            except TikTokError as exc:
+                errors.append(redact(str(exc)))
+                continue
+            for row in data.get("musics") or data.get("list") or []:
+                music_id = str(row.get("music_id") or "")
+                if not music_id or music_id in seen:
+                    continue
+                seen.add(music_id)
+                name = row.get("file_name") or row.get("name") or music_id
+                if row.get("author"):
+                    name = f"{name} — {row['author']}"
+                musics.append({"music_id": music_id, "file_name": name, "duration": row.get("duration")})
+        if errors and len(errors) == len(queries):
+            return jsonify({"ok": False, "error": errors[0]}), 502
         return jsonify({"ok": True, "musics": musics})
 
     # ---------------- QL-29: Báo cáo ----------------

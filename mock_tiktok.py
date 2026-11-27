@@ -490,12 +490,30 @@ def create_mock_app() -> Flask:
 
     @app.get("/open_api/v1.3/file/music/get/")
     def music_get():
-        if request.args.get("music_scene") not in ("CAROUSEL_ADS", "CREATIVE_ASSET"):
+        scene = request.args.get("music_scene")
+        if scene not in ("CAROUSEL_ADS", "CREATIVE_ASSET"):
             return _err("music_scene is required", 40002)
+        search_type = request.args.get("search_type") or ""
+        try:
+            filtering = json.loads(request.args.get("filtering") or "{}")
+        except ValueError:
+            return _err("filtering is invalid", 40002)
+        if scene == "CAROUSEL_ADS" and not search_type:
+            return _err("Invalid param: 'search_type' is required for 'CAROUSEL_ADS'. Please check and try again.", 40002)
+        if search_type == "SEARCH_BY_RECOMMEND" and not (2 <= len(filtering.get("image_urls") or []) <= 35):
+            return _err("image_urls must contain 2-35 items", 40002)
+        if search_type == "SEARCH_BY_KEYWORD" and not filtering.get("keyword"):
+            return _err("keyword is required", 40002)
+        with _lock:
+            STATE.setdefault("music_calls", []).append({"search_type": search_type, "filtering": filtering})
+        if env("ADFLOW_MOCK_MUSIC_EMPTY") == "1":
+            return _ok({"musics": [], "page_info": {"page": 1, "page_size": 50, "total_number": 0, "total_page": 1}})
         musics = [
             {"music_id": "MUSIC_1", "file_name": "Nhạc vui 1", "duration": 30.0, "style": "Pop"},
             {"music_id": "MUSIC_2", "file_name": "Nhạc nhẹ 2", "duration": 25.0, "style": "Chill"},
         ]
+        if search_type == "SEARCH_BY_RECOMMEND":
+            musics = [{"music_id": "MUSIC_REC", "file_name": "Gợi ý", "duration": 20.0}] + musics
         return _ok({"musics": musics, "page_info": {"page": 1, "page_size": 50, "total_number": len(musics), "total_page": 1}})
 
     @app.get("/open_api/v1.3/custom_conversion/list/")
@@ -615,6 +633,16 @@ def create_mock_app() -> Flask:
             return _err("signature is required", 40002)
         return _ok({"file_id": _new_id("FILE"), "signature": body.get("signature")})
 
+    @app.get("/open_api/v1.3/file/image/ad/info/")
+    def image_info():
+        try:
+            ids = json.loads(request.args.get("image_ids") or "[]")
+        except ValueError:
+            return _err("image_ids is invalid", 40002)
+        if not ids:
+            return _err("image_ids is required", 40002)
+        return _ok({"list": [{"image_id": str(i), "image_url": f"https://mock.tiktokcdn.test/img/{i}.jpg"} for i in ids]})
+
     @app.post("/open_api/v1.3/file/image/ad/upload/")
     def upload_image():
         body = request.get_json(silent=True) or (request.form.to_dict() if request.form else {})
@@ -692,7 +720,7 @@ def create_mock_app() -> Flask:
                 if fmt == "CAROUSEL_ADS":
                     if not 1 <= len(images) <= 35:
                         return _err("CAROUSEL_ADS requires 1-35 image_ids", 40002)
-                    if not creative.get("music_id"):
+                    if not creative.get("music_id") or creative.get("music_id") == "AUTO":
                         return _err("CAROUSEL_ADS requires music_id", 40002)
                     if creative.get("video_id"):
                         return _err("CAROUSEL_ADS does not accept video_id", 40002)

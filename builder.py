@@ -9,6 +9,9 @@ import re
 import unicodedata
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
+# QL-28 B: TikTok bắt buộc nhạc cho carousel. «AUTO» = lúc tạo, lấy nhạc TikTok gợi ý theo chính các ảnh đã tải lên tài khoản.
+MUSIC_AUTO = "AUTO"
+
 # Mỗi nhóm quảng cáo tối đa 50 nội dung. Vượt mức thì validate() từ chối, không tạo job.
 MAX_CREATIVES_PER_ADGROUP = 50
 
@@ -1269,8 +1272,7 @@ def validate(spec: dict) -> list[str]:
             errors.append("Quảng cáo carousel cần ít nhất 1 ảnh.")
         elif count > 35:
             errors.append("Quảng cáo carousel tối đa 35 ảnh.")
-        if not str(ad.get("music_id") or "").strip():
-            errors.append("Quảng cáo carousel cần chọn nhạc (music_id).")
+        # Không chọn nhạc = MUSIC_AUTO: bulk.ensure_carousel_music lấy nhạc gợi ý ngay trước khi tạo, không có thì dừng TK đó.
         if ad.get("video_id"):
             errors.append("Quảng cáo carousel không gửi kèm video.")
     if ad.get("identity_type") == "AUTH_CODE" and not ad.get("auth_code") and not ad.get("identity_id"):
@@ -1612,7 +1614,7 @@ def payloads(advertiser_id: str, spec: dict, bc_id: str = "", run_key: str = "")
         creative["video_id"] = ad["video_id"]
     if carousel:
         creative["image_ids"] = [str(x) for x in _as_list(ad.get("image_ids")) if str(x).strip()]
-        if ad.get("music_id"):
+        if ad.get("music_id") and str(ad["music_id"]) != MUSIC_AUTO:
             creative["music_id"] = str(ad["music_id"])
     elif ad.get("image_id"):
         creative["image_ids"] = [ad["image_id"]]
@@ -1648,7 +1650,7 @@ def payloads(advertiser_id: str, spec: dict, bc_id: str = "", run_key: str = "")
                         if carousel
                         else ([{"web_uri": ad.get("image_id")}] if ad.get("image_id") else [])
                     ),
-                    **({"music_info": {"music_id": str(ad["music_id"])}} if carousel and ad.get("music_id") else {}),
+                    **({"music_info": {"music_id": str(ad["music_id"])}} if carousel and ad.get("music_id") and str(ad["music_id"]) != MUSIC_AUTO else {}),
                 }
             }
         ],

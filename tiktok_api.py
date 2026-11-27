@@ -839,12 +839,36 @@ class TikTokAPI:
                     "date_range": {"start_date": start_date, "end_date": end_date}},
         )
 
-    def music_list(self, advertiser_id: str, page: int = 1, page_size: int = 50, keyword: str = "") -> dict:
-        """QL-28 B: nhạc thương mại dùng được cho carousel (/file/music/get/, music_scene=CAROUSEL_ADS). Chỉ đọc."""
-        params = {"advertiser_id": advertiser_id, "music_scene": "CAROUSEL_ADS", "page": int(page), "page_size": int(page_size)}
-        if keyword:
-            params["filtering"] = {"keyword": keyword}
+    MUSIC_SEARCH_TYPES = ("SEARCH_BY_KEYWORD", "SEARCH_BY_RECOMMEND", "SEARCH_BY_LIKED", "SEARCH_BY_HISTORY", "SEARCH_BY_MUSIC_ID", "SEARCH_BY_SOURCE")
+
+    def music_list(self, advertiser_id: str, search_type: str = "SEARCH_BY_LIKED", *, keyword: str = "",
+                   image_urls: list | None = None, sources: list | None = None, page: int = 1, page_size: int = 200) -> dict:
+        """QL-28 B: nhạc cho carousel (/file/music/get/, music_scene=CAROUSEL_ADS). Chỉ đọc.
+
+        TikTok bắt buộc search_type khi music_scene=CAROUSEL_ADS. KEYWORD cần keyword; RECOMMEND cần image_urls;
+        SOURCE cần sources (với carousel chỉ USER). page/page_size chỉ có tác dụng với KEYWORD/HISTORY/SOURCE.
+        """
+        if search_type not in self.MUSIC_SEARCH_TYPES:
+            raise ValueError(f"search_type không hợp lệ: {search_type}")
+        params: dict = {"advertiser_id": advertiser_id, "music_scene": "CAROUSEL_ADS", "search_type": search_type}
+        filtering: dict = {}
+        if search_type == "SEARCH_BY_KEYWORD":
+            filtering["keyword"] = keyword
+        if search_type == "SEARCH_BY_RECOMMEND":
+            filtering["image_urls"] = [str(u) for u in (image_urls or []) if str(u).strip()]
+        if search_type == "SEARCH_BY_SOURCE":
+            filtering["sources"] = list(sources or ["USER"])
+        if filtering:
+            params["filtering"] = filtering
+        if search_type in ("SEARCH_BY_KEYWORD", "SEARCH_BY_HISTORY", "SEARCH_BY_SOURCE"):
+            params["page"] = int(page)
+            params["page_size"] = max(1, min(int(page_size), 200))
         return self._request("GET", "/file/music/get/", params=params)
+
+    def image_info(self, advertiser_id: str, image_ids: list) -> dict:
+        """Đọc image_url của ảnh đã tải lên tài khoản (/file/image/ad/info/, tối đa 100 ID). Chỉ đọc."""
+        return self._request("GET", "/file/image/ad/info/",
+                             params={"advertiser_id": advertiser_id, "image_ids": [str(x) for x in image_ids][:100]})
 
     def custom_conversion_list(self, advertiser_id: str, pixel_id: str) -> dict:
         """QL-28: chuyển đổi tùy chỉnh gắn với một pixel. Chỉ đọc."""

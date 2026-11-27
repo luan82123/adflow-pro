@@ -500,6 +500,49 @@ def ensure_carousel_images(store, api: TikTokAPI, spec: dict, advertiser_id: str
     return None
 
 
+def ensure_carousel_music(api: TikTokAPI, spec: dict, advertiser_id: str) -> str | None:
+    """QL-28 B: TikTok bắt buộc nhạc cho carousel. Nhạc trống hoặc AUTO → lấy nhạc TikTok gợi ý theo chính các ảnh
+    đã tải lên tài khoản (SEARCH_BY_RECOMMEND cần image_urls). Không lấy được thì dừng tài khoản, không tạo QC câm.
+    Gọi SAU ensure_carousel_images. Trả câu lỗi hoặc None.
+    """
+    import builder
+
+    ad = spec.setdefault("ad", {})
+    if str(ad.get("ad_format") or "") != "CAROUSEL_ADS":
+        return None
+    current = str(ad.get("music_id") or "").strip()
+    if current and current != builder.MUSIC_AUTO:
+        return None
+    image_ids = [str(x) for x in (ad.get("image_ids") or []) if str(x).strip()]
+    if not image_ids:
+        return "Chưa có ảnh carousel nên không gợi ý được nhạc."
+    try:
+        info = api.image_info(advertiser_id, image_ids) or {}
+        urls = [str(row.get("image_url") or "") for row in (info.get("list") or []) if row.get("image_url")]
+        if not urls:
+            return "Không đọc được link ảnh carousel để TikTok gợi ý nhạc. Hãy chọn nhạc cụ thể."
+    except TikTokError as exc:
+        return f"Không đọc được ảnh carousel để gợi ý nhạc: {_redact_token(str(exc), '')}. Hãy chọn nhạc cụ thể."
+    # Gợi ý theo ảnh cần 2–35 link; carousel 1 ảnh (Ads Manager cho phép) thì gửi lặp link đó.
+    rec_urls = (urls * 2)[:2] if len(urls) == 1 else urls[:35]
+    attempts = [("SEARCH_BY_RECOMMEND", {"image_urls": rec_urls}), ("SEARCH_BY_LIKED", {}), ("SEARCH_BY_HISTORY", {})]
+    last_error = ""
+    for search_type, extra in attempts:
+        try:
+            data = api.music_list(advertiser_id, search_type, **extra) or {}
+        except TikTokError as exc:
+            last_error = _redact_token(str(exc), "")
+            continue
+        for row in data.get("musics") or data.get("list") or []:
+            music_id = str(row.get("music_id") or "").strip()
+            if music_id:
+                ad["music_id"] = music_id
+                return None
+    if last_error:
+        return f"Không lấy được nhạc tự động: {last_error}. Hãy chọn nhạc cụ thể."
+    return "TikTok không gợi ý được nhạc cho bộ ảnh này. Hãy tìm và chọn nhạc cụ thể."
+
+
 def ensure_video_cover(store, api: TikTokAPI, spec: dict, advertiser_id: str) -> str | None:
     """SINGLE_VIDEO cần image_ids khi TikTok đòi. Lỗi bìa không huỷ job: thử khung gợi ý, không có thì bỏ image_ids."""
     ad = spec.setdefault("ad", {})
@@ -1055,6 +1098,8 @@ class ItemRunner:
                 return {"ok": False, "errors": [bind_error], "payloads": {}, "created": {"campaign_id": "", "adgroup_id": "", "ad_ids": []}}
             if not dry_run:
                 carousel_error = ensure_carousel_images(self.store, self.api_factory(), merged, advertiser_id)
+                if not carousel_error:
+                    carousel_error = ensure_carousel_music(self.api_factory(), merged, advertiser_id)
                 if carousel_error:
                     return {"ok": False, "errors": [carousel_error], "payloads": {}, "created": {"campaign_id": "", "adgroup_id": "", "ad_ids": []}}
                 ensure_video_cover(self.store, self.api_factory(), merged, advertiser_id)
