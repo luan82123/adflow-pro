@@ -83,9 +83,9 @@ def test_images_upload_per_account_and_are_reused(app, tmp_path, monkeypatch):
     calls = []
     real = TikTokAPI.upload_image_file
 
-    def spy(self, adv, path):
+    def spy(self, adv, path, *rest):
         calls.append((adv, path))
-        return real(self, adv, path)
+        return real(self, adv, path, *rest)
 
     monkeypatch.setattr(TikTokAPI, "upload_image_file", spy)
     spec = _spec(carousel_media=media)
@@ -293,3 +293,61 @@ def test_run_real_carousel_with_auto_music(client, app, tmp_path):
         time.sleep(0.05)
     made = (mock_tiktok.STATE.get("carousel_creates") or [])[before:]
     assert made and made[0]["music_id"] == "MUSIC_REC"
+
+
+def _real_image(store, tmp_path, name, size, fmt="JPEG"):
+    from PIL import Image
+
+    path = tmp_path / name
+    Image.new("RGB", size, (200, 30, 60)).save(path, fmt)
+    return str(store.add_media(name, path.stat().st_size, str(path), "", "image", "", "h-" + name))
+
+
+def test_wrong_ratio_image_is_padded_before_upload(app, tmp_path, monkeypatch):
+    """Lỗi thật: «This image's ratio isn't supported» sau khi đã tạo chiến dịch và nhóm QC."""
+    from PIL import Image
+
+    import imagefit
+
+    store, api = _store_api(app)
+    sent = []
+    real = TikTokAPI.upload_image_file
+
+    def spy(self, adv, path, *rest):
+        sent.append(path)
+        return real(self, adv, path, *rest)
+
+    monkeypatch.setattr(TikTokAPI, "upload_image_file", spy)
+    good = _real_image(store, tmp_path, "vuong.jpg", (800, 800))
+    odd = _real_image(store, tmp_path, "dien-thoai.jpg", (1080, 1350))  # 4:5 — TikTok carousel không nhận
+    spec = _spec(carousel_media=[good, odd])
+    assert bulk.ensure_carousel_images(store, api, spec, HN) is None
+    assert sent[0].endswith("vuong.jpg"), "ảnh đúng chuẩn gửi nguyên file"
+    with Image.open(sent[1]) as fixed:
+        w, h = fixed.size
+    assert any(imagefit._ratio_ok(w, h, t) and w >= t[0] and h >= t[1] for t in imagefit.TARGETS)
+    assert (w, h) == (1350, 1350), "4:5 gần vuông nhất: giữ độ nét, thêm nền hai bên"
+    assert any("nền mờ" in note for note in spec.get("_warnings", []))
+
+
+def test_duplicate_material_name_retries_with_a_new_name(app, tmp_path, monkeypatch):
+    """Lỗi thật: «Không tải được ảnh carousel lên tài khoản: Duplicate material name.»"""
+    from tiktok_api import TikTokError
+
+    store, api = _store_api(app)
+    names = []
+    real = TikTokAPI.upload_image_file
+
+    def picky(self, adv, path, file_name=None):
+        names.append(file_name)
+        if len(names) == 1:
+            raise TikTokError("Duplicate material name.", code=40002)
+        return real(self, adv, path, file_name)
+
+    monkeypatch.setattr(TikTokAPI, "upload_image_file", picky)
+    media = _real_image(store, tmp_path, "1.jpg", (640, 640))
+    spec = _spec(carousel_media=[media])
+    assert bulk.ensure_carousel_images(store, api, spec, HN) is None
+    assert len(names) == 2 and names[0] != names[1]
+    assert names[0].startswith("adflow-") and names[1].startswith(names[0].rsplit(".", 1)[0] + "-")
+    assert spec["ad"]["image_ids"]

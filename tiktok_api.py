@@ -940,7 +940,7 @@ class TikTokAPI:
             body={"advertiser_id": advertiser_id, "upload_type": "UPLOAD_BY_URL", "image_url": image_url},
         )
 
-    def upload_temporary(self, advertiser_id: str, path: str, content_type: str = "image") -> dict:
+    def upload_temporary(self, advertiser_id: str, path: str, content_type: str = "image", name: str | None = None) -> dict:
         """POST /file/temporarily/upload/ — upload_type FILE, content_type image|video|music|playable."""
         file_path = Path(path)
         digest = hashlib.md5(file_path.read_bytes()).hexdigest()
@@ -952,18 +952,18 @@ class TikTokAPI:
                 "upload_type": "FILE",
                 "content_type": content_type,
                 "signature": digest,
-                "name": file_path.name[:100],
+                "name": (name or file_path.name)[:100],
             },
             files={"file": file_path},
         )
 
-    def upload_image_file(self, advertiser_id: str, path: str) -> dict:
+    def upload_image_file(self, advertiser_id: str, path: str, file_name: str | None = None) -> dict:
         file_path = Path(path)
         digest = hashlib.md5(file_path.read_bytes()).hexdigest()
         return self._request(
             "POST",
             "/file/image/ad/upload/",
-            body={"advertiser_id": advertiser_id, "upload_type": "UPLOAD_BY_FILE", "image_signature": digest, "file_name": file_path.name[:100]},
+            body={"advertiser_id": advertiser_id, "upload_type": "UPLOAD_BY_FILE", "image_signature": digest, "file_name": (file_name or file_path.name)[:100]},
             files={"image_file": file_path},
         )
 
@@ -1259,6 +1259,12 @@ class TikTokAPI:
         if not base.endswith("/portal/auth"):
             base += "/portal/auth"
         return base + "?" + query
+
+
+def is_duplicate_material_name(exc: Exception) -> bool:
+    """TikTok từ chối tên file đã có trong thư viện của TKQC («Duplicate material name»)."""
+    text = str(exc).lower()
+    return "duplicate material name" in text or ("material name" in text and "duplicat" in text)
 
 
 # TikTok nhận video quảng cáo tới 500MB (giống giới hạn tải lên của app). Trước đây chặn ở 50MB

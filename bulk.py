@@ -17,12 +17,14 @@ from typing import Callable
 _LAUNCH = contextvars.ContextVar("adflow_launch_scope", default=None)
 
 import builder
+import imagefit
 from appconfig import effective_mode, env, note_number, safety_wait
 from tiktok_api import (
     TikTokAPI,
     TikTokError,
     TikTokPartial,
     file_upload_id,
+    is_duplicate_material_name,
     late_margin,
     operation_status_of,
     recent_status,
@@ -436,10 +438,10 @@ def _suggest_frame(api: TikTokAPI, advertiser_id: str, video_id: str) -> tuple[s
     return str(row.get("id") or "").strip(), str(row.get("url") or "").strip()
 
 
-def _upload_local_cover(api: TikTokAPI, spec: dict, advertiser_id: str, path: str, log: bool) -> str:
+def _upload_local_cover(api: TikTokAPI, spec: dict, advertiser_id: str, path: str, log: bool, file_name: str | None = None) -> str:
     """UPLOAD_BY_FILE trước. 51004 thì /file/temporarily/upload/ rồi UPLOAD_BY_FILE_ID, cùng host."""
     try:
-        uploaded = api.upload_image_file(advertiser_id, path)
+        uploaded = api.upload_image_file(advertiser_id, path, file_name) if file_name else api.upload_image_file(advertiser_id, path)
     except TikTokError as exc:
         _cover_warn(spec, _attempt_note(api, "UPLOAD_BY_FILE /file/image/ad/upload/", exc))
         if str(exc.code) != "51004":
@@ -449,7 +451,7 @@ def _upload_local_cover(api: TikTokAPI, spec: dict, advertiser_id: str, path: st
             _cover_warn(spec, _attempt_note(api, "UPLOAD_BY_FILE /file/image/ad/upload/"))
         return file_upload_id(uploaded, "image_id")
     try:
-        staged = api.upload_temporary(advertiser_id, path, "image")
+        staged = api.upload_temporary(advertiser_id, path, "image", file_name) if file_name else api.upload_temporary(advertiser_id, path, "image")
         if log:
             _cover_warn(spec, _attempt_note(api, "FILE /file/temporarily/upload/"))
         file_id = file_upload_id(staged, "file_id")
@@ -457,7 +459,7 @@ def _upload_local_cover(api: TikTokAPI, spec: dict, advertiser_id: str, path: st
         _cover_warn(spec, _attempt_note(api, "FILE /file/temporarily/upload/", exc))
         raise
     try:
-        uploaded = api.upload_image_by_file_id(advertiser_id, file_id, os.path.basename(path))
+        uploaded = api.upload_image_by_file_id(advertiser_id, file_id, file_name or os.path.basename(path))
     except TikTokError as exc:
         _cover_warn(spec, _attempt_note(api, "UPLOAD_BY_FILE_ID /file/image/ad/upload/", exc))
         raise
@@ -491,7 +493,20 @@ def ensure_carousel_images(store, api: TikTokAPI, spec: dict, advertiser_id: str
         if not row or not path or not os.path.exists(path):
             return f"Không thấy file ảnh carousel #{media_id} trên máy."
         try:
-            image_id = _upload_local_cover(api, spec, advertiser_id, path, False)
+            ready, note = imagefit.fit_for_carousel(path)
+        except imagefit.ImageFitError as exc:
+            return f"Ảnh carousel #{media_id}: {exc}"
+        if note:
+            _cover_warn(spec, note)
+        name = imagefit.upload_name(ready)
+        try:
+            try:
+                image_id = _upload_local_cover(api, spec, advertiser_id, ready, False, name)
+            except TikTokError as exc:
+                if not is_duplicate_material_name(exc):
+                    raise
+                # Tên đã có trong thư viện TKQC (thường do lần chạy trước/máy khác). Tải lại với tên mới.
+                image_id = _upload_local_cover(api, spec, advertiser_id, ready, False, imagefit.upload_name(ready, unique=True))
         except TikTokError as exc:
             return f"Không tải được ảnh carousel lên tài khoản: {_redact_token(str(exc), '')}"
         store.save_media_cover(cache_key, advertiser_id, image_id)
