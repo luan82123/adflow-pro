@@ -206,8 +206,10 @@ def test_carousel_identity_skips_auth_code():
     spec = _spec(music_id="AUTO")
     got = builder.resolve_identity(spec, {"advertiser_id": HN}, ids)
     assert got["identity_type"] == "BC_AUTH_TT" and got["identity_id"] == "BC1"
-    # Chọn tay AUTH_CODE cho carousel → báo lỗi rõ, không gửi.
-    err = builder.resolve_identity(spec, {"advertiser_id": HN}, ids, posted="AUTH_CODE|AC1")
+    # Dòng lưu AUTH_CODE (vd «Chạy lại» lượt cũ) → carousel chuyển sang tài khoản liên kết.
+    got = builder.resolve_identity(spec, {"advertiser_id": HN}, ids, posted="AUTH_CODE|AC1")
+    assert got["identity_type"] == "BC_AUTH_TT"
+    err = builder.resolve_identity(spec, {"advertiser_id": HN}, ids[:1], posted="AUTH_CODE|AC1")
     assert isinstance(err, str) and "AUTH_CODE" in err
     # Chỉ có AUTH_CODE → carousel báo lỗi; video vẫn dùng được như cũ.
     only = ids[:1]

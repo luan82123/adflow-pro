@@ -1857,8 +1857,17 @@ def resolve_identity(spec: dict, account: dict, identities: list, posted=None):
         if not match or not identity_id:
             return "Identity không thuộc tài khoản này."
         if not _can_push(match):
-            return ("Tài khoản TikTok đã chọn chỉ là mã ủy quyền bài đăng (AUTH_CODE), không đăng được carousel ảnh mới. "
-                    "Hãy chọn tài khoản TikTok liên kết với TKQC hoặc Business Center.")
+            # AUTH_CODE không bao giờ đăng được carousel (thường là lựa chọn mặc định cũ của dòng, vd «Chạy lại»
+            # một lượt tạo trước bản sửa). Có tài khoản liên kết thì dùng nó; không có mới báo lỗi.
+            fallback = next((row for row in owned if _can_push(row)), None)
+            if fallback is None:
+                return ("Tài khoản TikTok đã chọn chỉ là mã ủy quyền bài đăng (AUTH_CODE), không đăng được carousel ảnh mới. "
+                        "Hãy liên kết tài khoản TikTok với TKQC hoặc Business Center.")
+            return {
+                "identity_type": str(fallback.get("identity_type") or ""),
+                "identity_id": str(fallback.get("identity_id") or ""),
+                "identity_authorized_bc_id": _identity_bc(fallback),
+            }
         return {
             "identity_type": kind,
             "identity_id": identity_id,
