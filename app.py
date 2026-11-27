@@ -5198,12 +5198,12 @@ def sync_catalog(api, store: Storage) -> list[str]:
                 have.add(item["pixel_id"])
                 pixels.append(item)
         except TikTokError as exc:
-            if _error_kind(exc) != "permission":
-                _warn_section(
-                    warnings,
-                    f"Không đọc được Pixel của Business Center {_bc_label(bc)}. {_sync_error_text(exc, *secrets)}",
-                    *secrets,
-                )
+            # Báo cả lỗi quyền: im lặng ở đây là lý do ô Pixel trống mà không ai biết vì sao.
+            _warn_section(
+                warnings,
+                f"Không đọc được Pixel của Business Center {_bc_label(bc)}. {_sync_error_text(exc, *secrets)}",
+                *secrets,
+            )
             for old in old_pixels:
                 if (
                     not old.get("advertiser_id")
@@ -5212,6 +5212,13 @@ def sync_catalog(api, store: Storage) -> list[str]:
                 ):
                     have.add(str(old.get("pixel_id")))
                     pixels.append(old)
+    if not pixels and rows:
+        _warn_section(
+            warnings,
+            f"Không tìm thấy Pixel nào ở {len(rows)} tài khoản quảng cáo và {len(bcs or [])} Business Center. "
+            "Kiểm tra Events Manager: Pixel phải thuộc Business Center này hoặc thuộc một TKQC trong danh sách.",
+            *secrets,
+        )
     if catalog_gap:
         shown = catalog_notes if len(catalog_notes) <= 8 else catalog_notes[:3]
         extra = f" (+{len(catalog_notes) - 3} lỗi nữa)" if len(catalog_notes) > 8 else ""

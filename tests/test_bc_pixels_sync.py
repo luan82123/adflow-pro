@@ -66,3 +66,25 @@ def test_bc_pixel_read_failure_keeps_old_bc_pixels(app, client, monkeypatch):
     page = client.post("/sync", data={"csrf": _csrf(client)}, follow_redirects=True).get_data(as_text=True)
     assert BC_ONLY in {row["pixel_id"] for row in store.list_pixels()}
     assert "Không đọc được Pixel của Business Center" in page
+
+
+def test_no_pixel_anywhere_is_reported(app, client, monkeypatch):
+    _allow(monkeypatch)
+    with mock_tiktok._lock:
+        mock_tiktok.STATE["pixels"].clear()
+    page = client.post("/sync", data={"csrf": _csrf(client)}, follow_redirects=True).get_data(as_text=True)
+    assert "Không tìm thấy Pixel nào" in page
+
+
+def test_bc_pixel_permission_error_is_reported(app, client, monkeypatch):
+    _allow(monkeypatch)
+    real = app_module.TikTokAPI.bc_asset_get
+
+    def denied(self, bc_id, asset_type, page=1):
+        if asset_type == "PIXEL":
+            raise app_module.TikTokError("No permission to operate", code=40001)
+        return real(self, bc_id, asset_type, page=page)
+
+    monkeypatch.setattr(app_module.TikTokAPI, "bc_asset_get", denied)
+    page = client.post("/sync", data={"csrf": _csrf(client)}, follow_redirects=True).get_data(as_text=True)
+    assert "Không đọc được Pixel của Business Center" in page
