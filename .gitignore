@@ -17,3 +17,4 @@ seller/dev_private.pem
 screens/
 
 seller/
+.venv-mac/
