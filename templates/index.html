@@ -25,7 +25,15 @@
   <div class="af-card !p-4"><div class="text-xs text-gray-500">Đang hoạt động</div><div class="text-2xl font-semibold mt-1 text-green-600">{{ advertisers|selectattr('status', 'equalto', 'STATUS_ENABLE')|list|length }}</div></div>
 </div>
 
-<div class="grid lg:grid-cols-12 gap-4 mb-4">
+{#- Đã kết nối thì thu gọn phần kết nối để danh sách TKQC (việc làm hằng ngày) lên đầu trang. -#}
+<details class="af-card af-collapse mb-4" data-conn-panel {% if not connections %}open{% endif %}>
+  <summary class="af-collapse-summary">
+    <span class="font-semibold">Kết nối TikTok &amp; Business Center</span>
+    <span class="text-sm text-gray-500">{{ connections|length }} kết nối · {{ bcs|length }} BC · {{ advertisers|length }} TKQC{% if connections and connections[0].last_sync_at %} · làm mới lúc {{ connections[0].last_sync_at }}{% endif %}</span>
+    <span class="af-collapse-hint">Thêm BC, làm mới, đổi tên</span>
+  </summary>
+  <div class="mt-4">
+<div class="grid lg:grid-cols-12 gap-4">
   <div class="lg:col-span-4 min-w-0">
     <div class="af-card h-full">
       <div class="af-card-title">Kết nối Business Center</div>
@@ -84,13 +92,15 @@
     </div>
   </div>
 </div>
+  </div>
+</details>
 
 {% if bcs %}
 <div class="af-card !py-3 mb-4 flex flex-wrap items-center gap-2">
   <span class="text-sm font-semibold mr-1">Business Center ({{ bcs|length }}):</span>
   {% for b in bcs %}
-    <span class="af-badge af-badge-muted !py-1" title="ID {{ b.bc_id }} · {{ b.user_role or '' }} · {{ b.status or '' }}">
-      {{ b.name or b.bc_id }} <span class="text-gray-400">({{ b.advertiser_count or 0 }})</span></span>
+    <button type="button" class="af-badge af-badge-muted !py-1 cursor-pointer hover:bg-gray-200" data-bc-chip="{{ b.bc_id }}" title="Lọc TKQC của BC này · ID {{ b.bc_id }} · {{ b.user_role or '' }} · {{ b.status or '' }}">
+      {{ b.name or b.bc_id }} <span class="text-gray-400">({{ b.advertiser_count or 0 }})</span></button>
   {% endfor %}
 </div>
 {% endif %}
@@ -106,7 +116,7 @@
     </select>
     <select id="f-status" class="af-select af-input-sm" style="max-width:170px">
       <option value="">Tất cả trạng thái</option>
-      {% for s in advertisers|map(attribute='status')|reject('none')|unique|sort %}<option>{{ s }}</option>{% endfor %}
+      {% for s in advertisers|map(attribute='status')|reject('none')|unique|sort %}<option value="{{ s }}">{{ ui.adv_status_text(s) }}</option>{% endfor %}
     </select>
     <select id="f-cur" class="af-select af-input-sm" style="max-width:120px">
       <option value="">Mọi tiền tệ</option>
@@ -115,7 +125,19 @@
   </div>
   {# Selection action bar #}
   <div class="flex flex-wrap gap-2 items-center px-4 py-3 bg-gray-50 border-b border-gray-200">
-    <span class="text-sm text-gray-600">Đã chọn: <b id="cnt-sel" class="text-tiktok-dark">0</b> tài khoản</span>
+    <span class="text-sm text-gray-600">Đã chọn: <b id="cnt-sel" class="text-tiktok-dark">0</b> tài khoản<span id="cnt-sel-hidden" class="text-xs text-amber-700 ml-1"></span></span>
+    <button type="button" class="af-btn af-btn-ghost af-btn-sm" id="btn-clear-sel" hidden>Bỏ chọn</button>
+    <details class="relative" id="paste-ids">
+      <summary class="af-btn af-btn-ghost af-btn-sm list-none cursor-pointer">Dán danh sách ID…</summary>
+      <div class="absolute z-30 mt-1 w-80 p-3 bg-white border border-gray-200 rounded-lg shadow-lg">
+        <label class="af-label" for="paste-ids-text">Advertiser ID, mỗi dòng một ID (hoặc cách nhau bởi dấu phẩy)</label>
+        <textarea id="paste-ids-text" class="af-input text-xs" rows="5" placeholder="7200000000000002003&#10;7200000000000002004"></textarea>
+        <div class="flex items-center gap-2 mt-2">
+          <button type="button" class="af-btn af-btn-primary af-btn-sm" id="paste-ids-go">Chọn các ID này</button>
+          <span class="text-xs text-gray-500" id="paste-ids-msg" role="status"></span>
+        </div>
+      </div>
+    </details>
     <div class="ml-auto flex flex-wrap gap-2 items-center">
       <form id="export-form" method="post" action="{{ url_for('export_csv') }}" class="sel-form">
 <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -142,7 +164,7 @@
     </thead>
     <tbody>
     {% for a in advertisers %}
-      <tr data-bc="{{ a.bc_id_list|join(' ') }}" data-status="{{ a.status or '' }}" data-cur="{{ a.currency or '' }}"
+      <tr class="cursor-pointer" data-bc="{{ a.bc_id_list|join(' ') }}" data-status="{{ a.status or '' }}" data-cur="{{ a.currency or '' }}"
           data-text="{{ (a.name or '')|lower }} {{ a.advertiser_id }} {{ (a.company or '')|lower }} {{ (a.bc_names or '')|lower }}">
         <td><label class="af-hit"><input type="checkbox" class="af-check row-chk" value="{{ a.advertiser_id }}" aria-label="Chọn tài khoản {{ a.name or a.advertiser_id }}"></label></td>
         <td class="font-medium">{{ a.name or '—' }}{% if a.authorized %} <span class="af-badge af-badge-info" title="Đã ủy quyền trực tiếp cho app">app</span>{% endif %}</td>
@@ -150,7 +172,7 @@
         <td>{{ ui.adv_status(a.status) }}</td>
         <td>{{ a.currency or '' }}</td>
         <td class="text-xs text-gray-500">{{ a.timezone or '' }}</td>
-        <td class="text-right tabular-nums">{% if a.balance is not none %}{{ "{:,.2f}".format(a.balance) }}{% endif %}</td>
+        <td class="text-right tabular-nums">{% if a.balance is not none %}{{ a.balance|money(a.currency or "VND") }}{% endif %}</td>
         <td>{{ a.bc_names or '' }}</td>
         <td class="text-xs">{{ a.role or '' }}</td>
         <td class="text-xs text-gray-500">{{ a.connections|join(', ') }}</td>
@@ -180,11 +202,36 @@
       r.style.display = ok ? '' : 'none'; if (ok) n++;
     });
     document.getElementById('cnt-visible').textContent = n;
+    if (document.getElementById('cnt-sel')) updSel();
   }
-  [q, fbc, fst, fcur].forEach(el => { if (el) { el.addEventListener('input', apply); el.addEventListener('change', apply); } });
+  // Nhớ bộ lọc và mẫu đã chọn giữa các lần mở trang (chỉ trên máy này).
+  const FKEY = 'adflow.accounts.filters', TKEY = 'adflow.accounts.template';
+  const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+                  set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
+  try {
+    const saved = JSON.parse(store.get(FKEY) || '{}');
+    [['q', q], ['bc', fbc], ['st', fst], ['cur', fcur]].forEach(([k, el]) => {
+      if (el && saved[k] != null && (el.tagName !== 'SELECT' || [...el.options].some(o => o.value === saved[k]))) el.value = saved[k];
+    });
+  } catch (e) {}
+  function saveFilters() { store.set(FKEY, JSON.stringify({ q: q.value, bc: fbc.value, st: fst.value, cur: fcur.value })); }
+  [q, fbc, fst, fcur].forEach(el => { if (el) { el.addEventListener('input', apply); el.addEventListener('change', apply); el.addEventListener('change', saveFilters); el.addEventListener('input', saveFilters); } });
+  const tplSel = document.querySelector('#bulk-form select[name=template_id]');
+  if (tplSel) {
+    const last = store.get(TKEY);
+    if (last && !tplSel.value && [...tplSel.options].some(o => o.value === last)) tplSel.value = last;
+    tplSel.addEventListener('change', () => store.set(TKEY, tplSel.value));
+  }
+  document.querySelectorAll('[data-bc-chip]').forEach(chip => chip.addEventListener('click', () => {
+    fbc.value = fbc.value === chip.dataset.bcChip ? '' : chip.dataset.bcChip; apply(); saveFilters();
+    document.getElementById('q').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }));
   function updSel(){
     const n = document.querySelectorAll('.row-chk:checked').length;
     document.getElementById('cnt-sel').textContent = n;
+    const hiddenSel = rows.filter(r => r.style.display === 'none' && r.querySelector('.row-chk').checked).length;
+    document.getElementById('cnt-sel-hidden').textContent = hiddenSel ? `(${hiddenSel} đang bị bộ lọc ẩn)` : '';
+    document.getElementById('btn-clear-sel').hidden = !n;
     document.getElementById('btn-export').textContent = n ? `Xuất CSV (${n} đã chọn)` : 'Xuất CSV';
     rows.forEach(r => r.classList.toggle('bg-rose-50', r.querySelector('.row-chk').checked));
   }
@@ -192,7 +239,36 @@
     rows.forEach(r => { if (r.style.display !== 'none') r.querySelector('.row-chk').checked = e.target.checked; });
     updSel();
   });
-  document.querySelectorAll('.row-chk').forEach(c => c.addEventListener('change', updSel));
+  // Shift + bấm: chọn cả dải. Bấm vào dòng (ngoài ô chọn/link) cũng chọn dòng đó.
+  let lastIdx = -1;
+  const visible = () => rows.filter(r => r.style.display !== 'none');
+  document.querySelectorAll('.row-chk').forEach(c => {
+    c.addEventListener('click', e => {
+      const vis = visible(), idx = vis.indexOf(c.closest('tr'));
+      if (e.shiftKey && lastIdx >= 0 && idx >= 0) {
+        const [a, b] = [Math.min(lastIdx, idx), Math.max(lastIdx, idx)];
+        vis.slice(a, b + 1).forEach(r => { r.querySelector('.row-chk').checked = c.checked; });
+      }
+      lastIdx = idx;
+    });
+    c.addEventListener('change', updSel);
+  });
+  rows.forEach(r => r.addEventListener('click', e => {
+    if (e.target.closest('input,a,button,label,select,textarea,code')) return;
+    const c = r.querySelector('.row-chk'); c.checked = !c.checked; lastIdx = visible().indexOf(r); updSel();
+  }));
+  document.getElementById('btn-clear-sel').addEventListener('click', () => {
+    rows.forEach(r => { r.querySelector('.row-chk').checked = false; }); document.getElementById('chk-all').checked = false; updSel();
+  });
+  document.getElementById('paste-ids-go').addEventListener('click', () => {
+    const ids = (document.getElementById('paste-ids-text').value.match(/\d{6,}/g) || []);
+    const byId = new Map(rows.map(r => [r.querySelector('.row-chk').value, r]));
+    let found = 0; const missing = [];
+    ids.forEach(id => { const r = byId.get(id); if (r) { r.querySelector('.row-chk').checked = true; found++; } else missing.push(id); });
+    updSel();
+    document.getElementById('paste-ids-msg').textContent = `Đã chọn ${found}/${ids.length}` + (missing.length ? ` · không thấy: ${missing.slice(0, 3).join(', ')}${missing.length > 3 ? '…' : ''}` : '');
+  });
+  apply(); updSel();
   document.querySelectorAll('.sel-form').forEach(form => form.addEventListener('submit', e => {
     const f = e.target; f.querySelectorAll('input[name=ids]').forEach(x => x.remove());
     const sel = document.querySelectorAll('.row-chk:checked');

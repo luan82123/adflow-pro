@@ -34,13 +34,11 @@
       <button class="af-btn af-btn-ghost af-btn-sm" title="Đăng xuất khỏi mọi phiên trên mọi thiết bị">Đăng xuất</button>
     </form>
     {% endif %}
-    {% if current_user and current_user.role == 'admin' and request.endpoint != 'login' %}
-    <form method="post" action="{{ url_for('quit_app') }}" onsubmit="return confirm('Ngắt kết nối TikTok và xoá token trên máy này? Quảng cáo đang chạy trên TikTok không bị dừng.')">
-<input type="hidden" name="csrf" value="{{ csrf }}">
-      <button class="af-btn af-btn-secondary af-btn-sm" title="Ngắt kết nối TikTok và xoá token trên máy này">
-        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" d="M12 3v9M6.3 6.3a8 8 0 1 0 11.4 0"/></svg>
-        Ngắt kết nối TikTok</button>
-    </form>
+    {#- Trạng thái kết nối TikTok. Ngắt kết nối nằm ở Cài đặt (có hộp thoại xác nhận), không để ở thanh trên cùng. -#}
+    {% if current_user and request.endpoint not in ('login', 'onboarding') and ui.has_ep('settings') %}
+    <a class="af-conn-chip {{ 'is-on' if connected else 'is-off' }}" href="{{ url_for('settings') }}" data-conn-chip
+       title="{{ 'Đã kết nối TikTok · bấm để xem hoặc ngắt kết nối trong Cài đặt' if connected else 'Chưa kết nối TikTok · bấm để kết nối' }}">
+      <span class="af-conn-dot" aria-hidden="true"></span>{{ 'TikTok đã kết nối' if connected else 'Chưa kết nối TikTok' }}</a>
     {% endif %}
   </div>
 </header>
@@ -163,6 +161,7 @@
   </main>
 </div>
 {% block scripts %}{% endblock %}
+<script src="{{ url_for('static', filename='js/af-upload.js') }}" defer></script>
 <script src="{{ url_for('static', filename='js/af-desktop.js') }}" defer></script>
 </body>
 </html>

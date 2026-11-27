@@ -18,7 +18,9 @@ def test_logout_button_is_in_the_header_for_every_role(client, app):
     admin = client.get("/accounts").get_data(as_text=True)
     assert 'action="/logout"' in admin
     assert "Đăng xuất" in admin
-    assert "Ngắt kết nối TikTok" in admin
+    # Ngắt kết nối không còn ở thanh trên cùng (dễ bấm nhầm khi muốn thoát app); thay bằng chip trạng thái dẫn tới Cài đặt.
+    assert 'action="/quit"' not in admin
+    assert "data-conn-chip" in admin
     assert "mọi thiết bị" in admin
     store = app.extensions["adflow"]["store"]
     store.upsert_user("staff6@x.vn", hash_password("Staff@123"), "staff")
@@ -27,7 +29,7 @@ def test_logout_button_is_in_the_header_for_every_role(client, app):
     staff = client.get("/accounts").get_data(as_text=True)
     assert 'action="/logout"' in staff
     assert "Đăng xuất" in staff
-    assert "Ngắt kết nối TikTok" not in staff
+    assert 'action="/quit"' not in staff
     login = client.get("/login").get_data(as_text=True)
     assert 'action="/logout"' not in login
 

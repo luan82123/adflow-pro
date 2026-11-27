@@ -6,13 +6,13 @@
     <h1 class="text-xl font-semibold tracking-tight">Thư viện media</h1>
     <p class="text-sm text-gray-500 mt-0.5">Video và ảnh đã tải lên. File trùng nội dung không được thêm lần nữa.</p>
   </div>
-  <form class="ml-auto" method="post" action="{{ url_for('upload_creative') }}" enctype="multipart/form-data">
-    <input type="hidden" name="csrf" value="{{ csrf }}">
-    <label class="af-btn af-btn-primary af-btn-sm cursor-pointer">Tải lên<input class="hidden" type="file" name="file" accept=".mp4,.mov,.jpg,.jpeg,.png" onchange="this.form.submit()"></label>
-  </form>
 </div>
+<form class="af-card !p-4 mb-4" method="post" action="{{ url_for('upload_creative') }}" enctype="multipart/form-data" data-media-upload>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input class="af-input" type="file" name="file" accept=".mp4,.mov,.jpg,.jpeg,.png" aria-label="Tải video hoặc ảnh lên thư viện" onchange="if (this.files.length) this.form.requestSubmit()">
+</form>
 {% if not rows %}
-<div class="af-card !p-8 text-center text-sm text-gray-500">Chưa có file nào trong thư viện.</div>
+<div class="af-card !p-8 text-center text-sm text-gray-500">Chưa có file nào trong thư viện. Kéo thả video/ảnh vào ô phía trên để bắt đầu.</div>
 {% else %}
 <div class="af-table-wrap">
 <table class="af-table">

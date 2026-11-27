@@ -553,3 +553,43 @@ a.af-chip-unknown { box-shadow: inset 3px 0 0 #9CA3AF; }
 .af-evt-foot { justify-content: space-between; }
 .af-evt-help { font-size: .75rem; color: #6B7280; cursor: help; }
 .af-evt.is-picked .af-evt-name { font-weight: 600; }
+
+/* UX-R1: chip trạng thái kết nối TikTok trên thanh trên cùng (ngắt kết nối nằm ở Cài đặt) */
+.af-conn-chip { display: inline-flex; align-items: center; gap: .4rem; font-size: .8125rem; font-weight: 500; padding: .3rem .7rem;
+  border-radius: 999px; border: 1px solid var(--af-border); color: var(--af-ink); text-decoration: none; white-space: nowrap; }
+.af-conn-chip:hover { background: #F9FAFB; }
+.af-conn-dot { width: .5rem; height: .5rem; border-radius: 999px; background: #9CA3AF; }
+.af-conn-chip.is-on .af-conn-dot { background: #16A34A; box-shadow: 0 0 0 3px #DCFCE7; }
+.af-conn-chip.is-off { border-color: #FCD34D; background: #FFFBEB; color: #92400E; }
+.af-conn-chip.is-off .af-conn-dot { background: #F59E0B; }
+
+/* UX-R1: khối gập (kết nối/BC ở trang TKQC) */
+.af-collapse > .af-collapse-summary { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .75rem; cursor: pointer; list-style: none; }
+.af-collapse > .af-collapse-summary::-webkit-details-marker { display: none; }
+.af-collapse > .af-collapse-summary::before { content: "▸"; color: #9CA3AF; transition: transform .15s; }
+.af-collapse[open] > .af-collapse-summary::before { transform: rotate(90deg); }
+.af-collapse-hint { margin-left: auto; font-size: .8125rem; color: var(--af-primary, #E11D48); }
+.af-collapse[open] .af-collapse-hint { display: none; }
+
+/* UX-R1: ô kéo thả file */
+.af-drop { position: relative; border: 1.5px dashed #CBD5E1; border-radius: var(--af-radius-sm, .5rem); background: #F9FAFB;
+  padding: .9rem 1rem; text-align: center; transition: border-color .15s, background .15s; }
+.af-drop:hover, .af-drop.is-over { border-color: var(--af-brand, #FE2C55); background: #FFF1F3; }
+.af-drop:focus-within { outline: 2px solid var(--af-brand, #FE2C55); outline-offset: 2px; }
+.af-drop-input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.af-drop-title { font-size: .875rem; color: var(--af-ink); }
+.af-drop-link { color: var(--af-primary, #E11D48); font-weight: 600; text-decoration: underline; }
+.af-drop-hint { font-size: .75rem; color: #6B7280; margin-top: .15rem; }
+.af-drop-list { list-style: none; margin: .5rem 0 0; padding: 0; text-align: left; }
+.af-drop-list li { display: flex; justify-content: space-between; gap: .75rem; font-size: .8125rem; padding: .25rem .5rem; background: #fff;
+  border: 1px solid var(--af-border); border-radius: .375rem; margin-top: .25rem; }
+.af-drop-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.af-drop-size { color: #6B7280; flex: none; }
+.af-drop-err { font-size: .8125rem; color: #B91C1C; margin-top: .35rem; text-align: left; }
+.af-drop-err:empty { display: none; }
+.af-uploading { position: fixed; left: 50%; bottom: 1.25rem; transform: translateX(-50%); z-index: 9999; background: var(--af-ink, #161823);
+  color: #fff; font-size: .875rem; padding: .7rem 1.1rem; border-radius: 999px; box-shadow: 0 8px 24px rgba(0,0,0,.25); }
+
+/* UX-R1: thanh nút cuối form mẫu không xuống dòng ở màn 1366px */
+.af-footer-bar .af-btn { white-space: nowrap; }
+@media (max-width: 1440px) { .af-footer-bar > span.text-xs { display: none !important; } .af-footer-bar > span.text-xs + .af-btn { margin-left: auto; } }
