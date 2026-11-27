@@ -30,9 +30,37 @@ def _windows() -> bool:
     return sys.platform == "win32"
 
 
+def _mac() -> bool:
+    return sys.platform == "darwin"
+
+
+def _osascript(script: str) -> str:
+    import subprocess
+
+    try:
+        done = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=600)
+        return (done.stdout or "").strip()
+    except Exception:
+        log.exception("osascript")
+        return ""
+
+
+def _applescript_text(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 def message_box(text: str, *, error: bool = False, yes_no: bool = False) -> bool:
     """Hộp thoại Windows. Trả True khi bấm OK/Yes. Ngoài Windows chỉ ghi nhật ký."""
     log.info("message_box: %s", text.replace("\n", " | "))
+    if _mac():
+        buttons = '{"Không", "Có"}' if yes_no else '{"OK"}'
+        default = '"Có"' if yes_no else '"OK"'
+        icon = "stop" if error else ("caution" if yes_no else "note")
+        answer = _osascript(
+            f"display dialog {_applescript_text(text)} with title {_applescript_text(APP_TITLE)} "
+            f"buttons {buttons} default button {default} with icon {icon}"
+        )
+        return (not yes_no) or answer.endswith(":Có")
     if not _windows():
         return True
     import ctypes
@@ -42,10 +70,22 @@ def message_box(text: str, *, error: bool = False, yes_no: bool = False) -> bool
     return result in (1, 6)
 
 
-def acquire_single_instance():
-    """Handle mutex nếu đây là AdFlow đầu tiên; None nếu AdFlow đã mở. Giữ handle tới lúc thoát."""
+def acquire_single_instance(lock_dir: Path | None = None):
+    """Handle mutex (Windows) / file khoá (macOS) nếu đây là AdFlow đầu tiên; None nếu AdFlow đã mở.
+    Giữ giá trị trả về tới lúc thoát."""
     if not _windows():
-        return True
+        if lock_dir is None:
+            return True
+        import fcntl
+
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        handle = open(lock_dir / "adflow.lock", "a+")
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            handle.close()
+            return None
+        return handle
     import ctypes
     from ctypes import wintypes
 
@@ -62,6 +102,9 @@ def acquire_single_instance():
 
 
 def focus_existing_window() -> bool:
+    if _mac():
+        _osascript(f"tell application {_applescript_text(APP_TITLE)} to activate")
+        return True
     if not _windows():
         return False
     import ctypes
@@ -192,7 +235,8 @@ def run_window(url: str, data_dir: Path, store) -> None:
     window.events.closing += closing_guard(store)
     storage = data_dir / "webview"
     storage.mkdir(parents=True, exist_ok=True)
-    webview.start(gui="edgechromium", private_mode=False, storage_path=str(storage), debug=False)
+    gui = "edgechromium" if _windows() else None  # macOS: WebKit (Safari) có sẵn trong máy
+    webview.start(gui=gui, private_mode=False, storage_path=str(storage), debug=False)
 
 
 def run_browser_fallback(url: str) -> None:
@@ -213,7 +257,7 @@ def main(argv: list[str] | None = None) -> int:
         log_path = setup_logging(data_dir / "logs")
     log.info("AdFlow desktop khởi động, dữ liệu: %s", data_dir)
 
-    lock = acquire_single_instance()
+    lock = acquire_single_instance(None if _windows() else data_dir)
     if lock is None:
         if not focus_existing_window():
             message_box("AdFlow Pro đang mở hoặc đang khởi động. Chờ vài giây rồi xem trên thanh tác vụ.")
@@ -232,13 +276,27 @@ def main(argv: list[str] | None = None) -> int:
         message_box(f"AdFlow không khởi động được.\n\nChi tiết lỗi trong:\n{log_path}", error=True)
         return 1
 
+    if os.environ.get("ADFLOW_SMOKE_TEST") == "1":
+        # Kiểm tra gói build (CI): nạp đủ app + thư viện cửa sổ rồi thoát, không mở cổng/cửa sổ.
+        import importlib
+
+        import webview  # noqa: F401
+
+        if _mac():
+            importlib.import_module("webview.platforms.cocoa")
+        elif _windows():
+            importlib.import_module("webview.platforms.winforms")
+        log.info("SMOKE OK %s", sys.platform)
+        return 0
+
     try:
         server = ServerThread(app, config.host, config.port)
     except OSError:
         log.exception("bind port")
+        old = "cửa sổ màu đen" if _windows() else "cửa sổ Terminal"
         message_box(
             f"Cổng {config.port} đang bị chương trình khác dùng.\n\n"
-            "Thường là AdFlow bản cũ (cửa sổ màu đen) vẫn còn mở. Hãy đóng nó rồi mở lại AdFlow Pro.",
+            f"Thường là AdFlow bản cũ ({old}) vẫn còn mở. Hãy đóng nó rồi mở lại AdFlow Pro.",
             error=True,
         )
         return 1

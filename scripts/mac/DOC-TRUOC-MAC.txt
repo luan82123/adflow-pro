@@ -1,0 +1,20 @@
+ADFLOW PRO CHO MAC - CÀI ĐẶT
+
+1. Kéo biểu tượng "AdFlow Pro" vào thư mục "Applications" trong cửa sổ này.
+2. Mở Launchpad hoặc thư mục Applications, mở AdFlow Pro.
+
+LẦN ĐẦU MỞ, macOS báo "không thể xác minh nhà phát triển" (app chưa ký với Apple):
+- macOS 14 trở về trước: chuột phải (hoặc Control + bấm) vào AdFlow Pro > Open > Open.
+- macOS 15 trở lên: bấm Done, mở System Settings > Privacy & Security,
+  kéo xuống mục Security, bấm "Open Anyway" cạnh dòng AdFlow Pro, nhập mật khẩu máy Mac.
+Chỉ cần làm 1 lần. Lần sau mở bình thường.
+
+Nếu macOS báo "AdFlow Pro is damaged" (bị hỏng): mở Terminal, dán dòng sau rồi Enter:
+  xattr -cr "/Applications/AdFlow Pro.app"
+rồi mở lại.
+
+3. Nhập key ADFLOW-XXXX-XXXX-XXXX và email để kích hoạt.
+   Mỗi key dùng cho 1 máy. Đăng nhập TikTok sẽ mở trên trình duyệt (Safari/Chrome).
+
+Dữ liệu lưu ở: ~/Library/Application Support/AdFlowPro
+Gỡ cài đặt: kéo AdFlow Pro từ Applications vào Thùng rác (dữ liệu vẫn giữ).

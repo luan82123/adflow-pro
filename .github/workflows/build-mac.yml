@@ -1,0 +1,26 @@
+name: build-mac
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]   # chip Apple (arm64) và Intel (x86_64)
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build .dmg
+        run: bash scripts/mac/build_mac.sh "$(git rev-parse --short=7 HEAD)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AdFlowPro-mac-${{ matrix.runner }}
+          path: |
+            dist/*.dmg
+            dist/*.dmg.sha256.txt
+          if-no-files-found: error

@@ -162,6 +162,8 @@ def resolve_data_dir() -> Path:
     elif getattr(sys, "frozen", False) and sys.platform == "win32":
         local = (os.environ.get("LOCALAPPDATA") or "").strip() or str(Path.home() / "AppData" / "Local")
         path = Path(local) / "AdFlowPro" / "data"
+    elif getattr(sys, "frozen", False) and sys.platform == "darwin":
+        path = Path.home() / "Library" / "Application Support" / "AdFlowPro" / "data"
     elif getattr(sys, "frozen", False):
         path = Path.home() / ".local" / "share" / "AdFlowPro" / "data"
     else:

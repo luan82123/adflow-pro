@@ -165,3 +165,51 @@ def test_broker_problem_navigates_with_message(app, client, monkeypatch):
     assert data["ok"] is False
     assert data["navigate"].startswith("/")
 
+
+
+def test_file_lock_allows_only_one_instance_on_mac_and_linux(tmp_path):
+    first = desktop.acquire_single_instance(tmp_path)
+    assert first not in (None, True)
+    try:
+        import multiprocessing
+
+        ctx = multiprocessing.get_context("spawn")
+        with ctx.Pool(1) as pool:
+            assert pool.apply(_try_lock_in_child, (str(tmp_path),)) is False
+    finally:
+        first.close()
+    again = desktop.acquire_single_instance(tmp_path)
+    assert again not in (None, True)
+    again.close()
+
+
+def _try_lock_in_child(path):
+    import desktop as d
+    from pathlib import Path as P
+
+    got = d.acquire_single_instance(P(path))
+    return got is not None
+
+
+def test_mac_dialog_uses_osascript_with_escaped_text(monkeypatch):
+    calls = []
+    monkeypatch.setattr(desktop.sys, "platform", "darwin")
+    monkeypatch.setattr(desktop, "_osascript", lambda script: calls.append(script) or "button returned:Có")
+    assert desktop.message_box('Thoát "AdFlow"?\\ok', yes_no=True) is True
+    assert 'display dialog "Thoát \\"AdFlow\\"?\\\\ok"' in calls[0]
+    assert '{"Không", "Có"}' in calls[0]
+    monkeypatch.setattr(desktop, "_osascript", lambda script: "button returned:Không")
+    assert desktop.message_box("x", yes_no=True) is False
+
+
+def test_frozen_mac_keeps_data_in_application_support(monkeypatch, tmp_path):
+    import sys
+
+    import appconfig
+
+    monkeypatch.delenv("ADFLOW_DATA", raising=False)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "AdFlow Pro.app" / "Contents" / "MacOS" / "AdFlowPro"))
+    monkeypatch.setattr(appconfig.Path, "home", lambda: tmp_path)
+    assert appconfig.resolve_data_dir() == tmp_path / "Library" / "Application Support" / "AdFlowPro" / "data"
