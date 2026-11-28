@@ -60,3 +60,22 @@ def test_other_errors_not_retried(monkeypatch):
     except TikTokError:
         pass
     assert api.calls == 1
+
+
+def test_job_page_has_report_button(client, app):
+    store = app.extensions["adflow"]["store"]
+    jid = store.create_job("Lượt thử", {"campaign": {}}, [{"advertiser_id": "7200000000000002001", "spec": {}}], True)
+    html = client.get(f"/jobs/{jid}").get_data(as_text=True)
+    assert "Gửi báo lỗi cho người bán" in html and f"Lượt chạy #{jid} bị lỗi" in html
+
+
+def test_create_failure_is_logged_with_request_id(monkeypatch, caplog):
+    runner = _runner(monkeypatch)
+    api = _Api(fails=5)
+    with caplog.at_level("WARNING", logger="adflow.bulk"):
+        try:
+            runner._invoke_create(api, "ad", {"advertiser_id": "1", "identity_type": "TT_USER", "ad_name": "x"}, {}, "ad_create")
+        except TikTokError:
+            pass
+    text = caplog.text
+    assert "request_id=r1" in text and "TT_USER" in text and "code=40002" in text

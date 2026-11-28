@@ -521,6 +521,18 @@ _log = logging.getLogger("adflow.bulk")
 SUBMISSION_RETRY_WAITS = (5.0, 15.0)
 
 
+def _log_create_failure(method_name: str, body: dict, exc: Exception) -> None:
+    """Ghi đủ mã lỗi, request_id và nội dung đã gửi để «Gửi báo lỗi» tìm được nguyên nhân (TikTok hay chỉ báo chung chung)."""
+    try:
+        shown = json.dumps(body, ensure_ascii=False, default=str)
+    except Exception:
+        shown = str(body)
+    _log.warning(
+        "TikTok từ chối %s: code=%s request_id=%s message=%s body=%s",
+        method_name, getattr(exc, "code", ""), getattr(exc, "request_id", ""), str(exc)[:300], shown[:4000],
+    )
+
+
 def is_submission_failed(exc: Exception) -> bool:
     text = str(exc).lower()
     return "submission failed" in text and "try again" in text
@@ -1380,6 +1392,7 @@ class ItemRunner:
                     intent=self._money_intent("create", str(body.get("advertiser_id") or ""), kind),
                 )
             except TikTokError as exc:
+                _log_create_failure(method_name, body, exc)
                 if getattr(exc, "in_progress", False):
                     found = self._adopt_level(api, kind, body, created)
                     if not found:

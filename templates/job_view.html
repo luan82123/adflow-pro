@@ -44,6 +44,11 @@
     <form method="post" action="{{ url_for('job_retry', jid=job.id) }}" onsubmit="return confirm('Chạy lại các tài khoản lỗi? Tài khoản đã có chiến dịch sẽ được bỏ qua.')">
 <input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn af-btn-warning af-btn-sm" id="btn-retry">↻ Chạy lại các tài khoản lỗi</button></form>
     <a class="af-btn af-btn-secondary af-btn-sm" href="{{ url_for('job_export', jid=job.id) }}">Xuất CSV</a>
+    {% if current_user %}
+    <form method="post" action="{{ url_for('support_report') }}" id="job-report" onsubmit="return confirm('Gửi nhật ký của lượt chạy này cho người bán để tìm lỗi? (đã xoá mã truy cập TikTok)')">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="note" value="Lượt chạy #{{ job.id }} bị lỗi">
+<button class="af-btn af-btn-secondary af-btn-sm">Gửi báo lỗi cho người bán</button></form>
+    {% endif %}
     {% for item in job["items"] %}
     {% set created = (item.result or {}).get("created") or {} %}
     {% if current_user and current_user.role == 'admin' and created.campaign_id %}
