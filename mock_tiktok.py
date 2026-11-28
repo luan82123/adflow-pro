@@ -1383,6 +1383,14 @@ def create_mock_app() -> Flask:
         }
         if not row["bc_id"] or not row["asset_id"]:
             return _err("Thiếu bc_id hoặc asset_id")
+        if row["asset_type"] not in ("ADVERTISER", "CATALOG", "TIKTOK_SHOP", "LEAD", "TT_ACCOUNT", "MANAGED_BUSINESS_ACCOUNT"):
+            return _err("asset_type is invalid", 40002)
+        if row["asset_type"] == "TT_ACCOUNT":
+            roles = body.get("tt_account_roles") or []
+            if not roles or "PUBLISH_VIDEO_ADS_ONLY" in roles and "PUBLISH_VIDEO_SHOW_ON_TT_PROFILE_AND_ADS" in roles:
+                return _err("tt_account_roles is invalid", 40002)
+            row["tt_account_roles"] = list(roles)
+            row.pop("advertiser_role")
         with _lock:
             STATE["assignments"].append(row)
         return _ok(row)

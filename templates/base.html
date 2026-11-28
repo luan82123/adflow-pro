@@ -75,7 +75,7 @@
     <div class="af-nav-section">Quản lý</div>
     {% if ui.has_ep('assets_users') %}
     {% set L_assets = 'assets' in nav_locked or 'assets_users' in nav_locked %}
-    <a title="{{ 'Cần nâng cấp gói' if L_assets else 'Tài sản BC' }}" class="{% if ep in ['assets_users','assets_pixels'] %}is-active{% endif %}{% if L_assets %} is-locked{% endif %}" href="{{ url_for('license_page') if L_assets and nav_lic else url_for('assets_users') }}" data-nav-key="assets"{% if L_assets %} aria-label="Tài sản BC (Cần nâng cấp gói)"{% endif %}>
+    <a title="{{ 'Cần nâng cấp gói' if L_assets else 'Tài sản BC' }}" class="{% if ep in ['assets_users','assets_pixels','assets_autolink','assets_autolink_run'] %}is-active{% endif %}{% if L_assets %} is-locked{% endif %}" href="{{ url_for('license_page') if L_assets and nav_lic else url_for('assets_users') }}" data-nav-key="assets"{% if L_assets %} aria-label="Tài sản BC (Cần nâng cấp gói)"{% endif %}>
       <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0M16 4a3 3 0 0 1 0 6M21 20a5 5 0 0 0-4-5"/></svg><span class="af-nav-label">Tài sản BC</span>{% if L_assets %}<span class="af-nav-lock" title="Cần nâng cấp gói" aria-hidden="true">🔒</span>{% endif %}</a>
     {% else %}
     <span class="is-disabled" title="Tính năng đang phát triển">Tài sản BC <span class="af-soon">Sắp có</span></span>

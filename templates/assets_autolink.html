@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% import "_macros.html" as ui with context %}
+{% block title %}Tài sản BC · Liên kết tự động{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-end gap-3 mb-5">
+  <div>
+    <h1 class="text-xl font-semibold tracking-tight">Tài sản BC — Liên kết tự động</h1>
+    <p class="text-sm text-gray-500 mt-0.5">Liên kết hàng loạt pixel, kênh TikTok, người dùng và tài khoản quảng cáo trong một Business Center. Cần quyền Admin BC.</p>
+  </div>
+  <div class="ml-auto">{% include "_assets_tabs.html" %}</div>
+</div>
+
+{% for n in notes %}<div class="af-alert af-alert-warning mb-3">{{ n }}</div>{% endfor %}
+
+{% if results %}
+<div class="af-card mb-5" id="autolink-results" role="status">
+  <div class="af-card-title">Kết quả: {{ results|selectattr('ok')|list|length }}/{{ results|length }} liên kết thành công</div>
+  <table class="af-table text-sm">
+    <thead><tr><th>Việc</th><th>Liên kết</th><th>Kết quả</th></tr></thead>
+    <tbody>
+    {% for r in results %}
+      <tr><td>{{ r.kind }}</td><td>{{ r.label }}</td>
+        <td>{% if r.ok %}<span class="af-badge af-badge-ok">{{ r.detail }}</span>{% else %}<span class="af-badge af-badge-err">Lỗi</span> <span class="text-red-600">{{ r.detail }}</span>{% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+<form method="get" action="{{ url_for('assets_autolink') }}" class="flex items-end gap-2 mb-4">
+  <label><span class="af-label">Business Center</span>
+    <select class="af-select" name="bc_id" onchange="this.form.submit()">
+      {% for b in bcs %}<option value="{{ b.bc_id }}" {% if b.bc_id|string == bc_id|string %}selected{% endif %}>{{ b.name or b.bc_id }}</option>{% else %}<option value="">— Chưa có BC —</option>{% endfor %}
+    </select></label>
+  <noscript><button class="af-btn af-btn-secondary af-btn-sm">Xem</button></noscript>
+</form>
+
+<form method="post" action="{{ url_for('assets_autolink_run') }}" id="autolink-form"
+      onsubmit="return confirm('Liên kết trên TikTok theo các lựa chọn này?')">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="bc_id" value="{{ bc_id }}">
+
+<div class="af-card mb-4">
+  <div class="af-card-title">1. Chọn việc cần làm</div>
+  <div class="grid sm:grid-cols-2 gap-2 text-sm">
+    <label class="flex gap-2 items-start"><input type="checkbox" name="action" value="pixel_account" checked> <span><b>Pixel → TKQC</b>: các TKQC đã chọn dùng được pixel đã chọn.</span></label>
+    <label class="flex gap-2 items-start"><input type="checkbox" name="action" value="channel_account" checked> <span><b>Kênh → TKQC</b>: chạy quảng cáo bằng kênh TikTok của BC trên các TKQC đã chọn.</span></label>
+    <label class="flex gap-2 items-start"><input type="checkbox" name="action" value="user_channel"> <span><b>Người dùng → Kênh</b>: người dùng được dùng kênh TikTok để chạy quảng cáo.</span></label>
+    <label class="flex gap-2 items-start"><input type="checkbox" name="action" value="user_account"> <span><b>Người dùng → TKQC</b>: người dùng được vào các TKQC (qua TKQC sẽ dùng được pixel đã liên kết).</span></label>
+  </div>
+  <div class="grid sm:grid-cols-2 gap-3 mt-3 text-sm">
+    <label><span class="af-label">Quyền của người dùng với kênh</span>
+      <select class="af-select" name="tt_role">
+        <option value="ads">Bài có sẵn + đăng video chỉ làm quảng cáo</option>
+        <option value="profile">Bài có sẵn + đăng video lên trang cá nhân và quảng cáo</option>
+        <option value="post">Chỉ dùng bài có sẵn</option>
+      </select></label>
+    <label><span class="af-label">Quyền của người dùng với TKQC</span>
+      <select class="af-select" name="advertiser_role">
+        <option value="OPERATOR">Vận hành (tạo, sửa quảng cáo)</option>
+        <option value="ADMIN">Quản trị</option>
+        <option value="ANALYST">Chỉ xem báo cáo</option>
+      </select></label>
+  </div>
+  <p class="af-hint mt-3"><b>Pixel → Người dùng:</b> TikTok không cho làm việc này qua API, phải gán trong Business Center (Tài sản → Sự kiện/Pixel → Thêm thành viên). Cách thay thế: gán người dùng vào TKQC đã liên kết pixel.</p>
+</div>
+
+<div class="grid lg:grid-cols-2 gap-4 mb-4">
+  {% macro pick(title, field, rows, id_key, name_fn, sub_fn, all_id) %}
+  <div class="af-card">
+    <div class="flex items-center mb-2"><div class="af-card-title mb-0">{{ title }} ({{ rows|length }})</div>
+      <label class="ml-auto text-xs flex gap-1 items-center"><input type="checkbox" data-all="{{ all_id }}"> Chọn tất cả</label></div>
+    <div class="max-h-64 overflow-auto text-sm" id="{{ all_id }}">
+      {% for r in rows %}
+      <label class="flex gap-2 items-start py-1 border-b border-gray-100"><input type="checkbox" name="{{ field }}" value="{{ r[id_key] }}">
+        <span>{{ name_fn(r) }}<span class="block text-xs text-gray-500">{{ sub_fn(r) }}</span></span></label>
+      {% else %}<p class="text-gray-500">Không có.</p>{% endfor %}
+    </div>
+  </div>
+  {% endmacro %}
+  {% macro n_member(r) %}{{ r.user_name or r.user_email or r.email or r.user_id }}{% endmacro %}
+  {% macro s_member(r) %}{{ r.user_email or r.email or '' }} · {{ r.user_role or '' }}{% endmacro %}
+  {% macro n_pixel(r) %}{{ r.name or r.pixel_name or r.pixel_id }}{% endmacro %}
+  {% macro s_pixel(r) %}{{ r.pixel_code or r.pixel_id }}{% endmacro %}
+  {% macro n_channel(r) %}{{ r.asset_name or r.asset_id }}{% endmacro %}
+  {% macro s_channel(r) %}{{ r.asset_id }}{% endmacro %}
+  {% macro n_acc(r) %}{{ r.name or r.advertiser_id }}{% endmacro %}
+  {% macro s_acc(r) %}{{ r.advertiser_id }}{% endmacro %}
+  {{ pick('Người dùng BC', 'user_id', members, 'user_id', n_member, s_member, 'pick-users') }}
+  {{ pick('Pixel', 'pixel_id', pixels, 'pixel_id', n_pixel, s_pixel, 'pick-pixels') }}
+  {{ pick('Kênh TikTok của BC', 'channel_id', channels, 'asset_id', n_channel, s_channel, 'pick-channels') }}
+  {{ pick('Tài khoản quảng cáo', 'advertiser_id', accounts, 'advertiser_id', n_acc, s_acc, 'pick-accounts') }}
+</div>
+
+<div class="flex justify-end"><button class="af-btn af-btn-primary">Liên kết</button></div>
+</form>
+<script>
+document.querySelectorAll('[data-all]').forEach(function (box) {
+  box.addEventListener('change', function () {
+    document.querySelectorAll('#' + box.dataset.all + ' input[type=checkbox]').forEach(function (c) { c.checked = box.checked; });
+  });
+});
+</script>
+{% endblock %}

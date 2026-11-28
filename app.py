@@ -4387,6 +4387,131 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         store.audit("bc_asset_assign", body["asset_id"] or "", _actor(), request.remote_addr or "")
         return redirect(url_for("assets_users", bc_id=body["bc_id"]))
 
+    TT_ROLE_CHOICES = {
+        "ads": ["POST", "PUBLISH_VIDEO_ADS_ONLY"],
+        "profile": ["POST", "PUBLISH_VIDEO_SHOW_ON_TT_PROFILE_AND_ADS"],
+        "post": ["POST"],
+    }
+
+    def _autolink_data(bc_id: str) -> dict:
+        """Đọc trực tiếp từ TikTok: thành viên, tài khoản TikTok (kênh), pixel, TKQC của một BC."""
+        api = client()
+        notes: list[str] = []
+        try:
+            members = _collect_members(api, bc_id)
+            store.replace_members(bc_id, members)
+        except TikTokError as exc:
+            notes.append("Không đọc được thành viên BC: " + redact(str(exc)))
+            members = [json.loads(row.get("raw_json") or "{}") or row for row in store.list_members(bc_id)]
+        try:
+            channels = _bc_tt_accounts(api, bc_id, {})
+        except TikTokError as exc:
+            notes.append("Không đọc được tài khoản TikTok của BC: " + redact(str(exc)))
+            channels = []
+        accounts = [row for row in store.list_accounts() if bc_id in _memberships(row)]
+        ids = {str(row["advertiser_id"]) for row in accounts}
+        pixels = [row for row in store.list_pixels()
+                  if str(row.get("bc_id") or "") == bc_id or (builder.pixel_links(row) & ids)]
+        return {"members": [m for m in members if m.get("user_id")], "channels": channels,
+                "accounts": accounts, "pixels": pixels, "notes": notes}
+
+    @app.get("/assets/auto-link")
+    @feature_required("asset_share")
+    @admin_required
+    def assets_autolink():
+        bcs = store.list_bcs()
+        bc_id = request.args.get("bc_id") or (bcs[0]["bc_id"] if bcs else "")
+        data = {"members": [], "channels": [], "accounts": [], "pixels": [], "notes": []}
+        if _sandbox_notice():
+            data["notes"].append("Liên kết tự động không hỗ trợ trên Sandbox.")
+        elif bc_id:
+            try:
+                data = _autolink_data(str(bc_id))
+            except TikTokError as exc:
+                data["notes"].append(redact(str(exc)))
+        return render("assets_autolink.html", bcs=bcs, bc_id=bc_id, results=None, **data)
+
+    @app.post("/assets/auto-link")
+    @feature_required("asset_share")
+    @admin_required
+    def assets_autolink_run():
+        """Liên kết hàng loạt trong một BC. Mỗi cặp gọi TikTok riêng; lỗi cặp này không chặn cặp khác."""
+        bc_id = str(request.form.get("bc_id") or "")
+        if _sandbox_notice() or not bc_id:
+            flash("Liên kết tự động không hỗ trợ trên Sandbox." if bc_id else "Chọn Business Center.")
+            return redirect(url_for("assets_autolink", bc_id=bc_id))
+        users = [u for u in request.form.getlist("user_id") if u][:50]
+        pixel_ids = [p for p in request.form.getlist("pixel_id") if p][:20]
+        channel_ids = [c for c in request.form.getlist("channel_id") if c][:50]
+        account_ids = [a for a in request.form.getlist("advertiser_id") if a][:200]
+        actions = set(request.form.getlist("action"))
+        roles = TT_ROLE_CHOICES.get(request.form.get("tt_role") or "ads", TT_ROLE_CHOICES["ads"])
+        acc_role = request.form.get("advertiser_role") or "OPERATOR"
+        if acc_role not in ("ADMIN", "OPERATOR", "ANALYST"):
+            acc_role = "OPERATOR"
+        try:
+            api = client()
+        except TikTokError as exc:
+            flash(redact(str(exc)))
+            return redirect(url_for("assets_autolink", bc_id=bc_id))
+        data = _autolink_data(bc_id)
+        names = {
+            **{str(m.get("user_id")): str(m.get("user_name") or m.get("user_email") or m.get("email") or m.get("user_id")) for m in data["members"]},
+            **{str(c.get("asset_id")): str(c.get("asset_name") or c.get("asset_id")) for c in data["channels"]},
+            **{str(a["advertiser_id"]): str(a.get("name") or a["advertiser_id"]) for a in data["accounts"]},
+            **{str(p.get("pixel_id")): str(p.get("name") or p.get("pixel_name") or p.get("pixel_id")) for p in data["pixels"]},
+        }
+        results: list[dict] = []
+
+        def run(kind: str, left: str, right: str, call) -> None:
+            label = f"{names.get(left, left)} → {names.get(right, right)}"
+            try:
+                call()
+                results.append({"kind": kind, "label": label, "ok": True, "detail": "Đã liên kết"})
+            except TikTokError as exc:
+                results.append({"kind": kind, "label": label, "ok": False, "detail": redact(str(exc))})
+
+        if "pixel_account" in actions and pixel_ids and account_ids:
+            for pid in pixel_ids:
+                run("Pixel → TKQC", pid, f"{len(account_ids)} TKQC", lambda pid=pid: _link_pixel(api, bc_id, pid, account_ids))
+        if "channel_account" in actions:
+            for cid in channel_ids:
+                for adv in account_ids:
+                    run("Kênh → TKQC", cid, adv, lambda cid=cid, adv=adv: api.bc_tt_account_assign(bc_id, cid, adv))
+        if "user_channel" in actions:
+            for uid in users:
+                for cid in channel_ids:
+                    run("Người dùng → Kênh", uid, cid, lambda uid=uid, cid=cid: api.bc_asset_assign(
+                        {"bc_id": bc_id, "user_id": uid, "asset_type": "TT_ACCOUNT", "asset_id": cid, "tt_account_roles": roles}))
+        if "user_account" in actions:
+            for uid in users:
+                for adv in account_ids:
+                    run("Người dùng → TKQC", uid, adv, lambda uid=uid, adv=adv: api.bc_asset_assign(
+                        {"bc_id": bc_id, "user_id": uid, "asset_type": "ADVERTISER", "asset_id": adv, "advertiser_role": acc_role}))
+        if not results:
+            flash("Chưa có gì để liên kết: chọn ít nhất một việc và đủ hai phía (vd pixel và TKQC).")
+            return redirect(url_for("assets_autolink", bc_id=bc_id))
+        if any(r["ok"] for r in results if r["kind"] in ("Pixel → TKQC",)):
+            _refresh_account_pixels(account_ids)
+        if any(r["ok"] for r in results if r["kind"] == "Kênh → TKQC"):
+            fresh: list[dict] = []
+            for adv in account_ids:
+                try:
+                    for row in _response_rows(api.identity_get(adv, "BC_AUTH_TT", bc_id), "identity_list", "list", dicts=True):
+                        stamped = _stamp_identity(row, adv)
+                        stamped.setdefault("identity_type", "BC_AUTH_TT")
+                        stamped.setdefault("identity_authorized_bc_id", bc_id)
+                        fresh.append(stamped)
+                except TikTokError:
+                    continue
+            if fresh:
+                keys = {(str(r.get("advertiser_id")), str(r.get("identity_id"))) for r in fresh}
+                kept = [r for r in store.list_identities() if (str(r.get("advertiser_id")), str(r.get("identity_id"))) not in keys]
+                store.replace_identities(kept + fresh)
+        store.audit("bc_autolink", f"{bc_id}: {sum(r['ok'] for r in results)}/{len(results)} OK", _actor(), request.remote_addr or "")
+        data = _autolink_data(bc_id)
+        return render("assets_autolink.html", bcs=store.list_bcs(), bc_id=bc_id, results=results, **data)
+
     @app.get("/assets/pixels")
     @feature_required("asset_share")
     def assets_pixels():

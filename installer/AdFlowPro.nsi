@@ -34,7 +34,7 @@ OutFile "${OUTFILE}"
 InstallDir "$LOCALAPPDATA\Programs\AdFlowPro"
 ; Không nhớ chỗ cài cũ: máy thật cài ở ổ D (HDD) mở lần đầu sau khi để lâu mất 35 giây, ổ C (SSD) 0,2 giây.
 BrandingText "${APPNAME} ${VERSION}"
-VIProductVersion "3.0.2.0"
+VIProductVersion "3.0.3.0"
 VIAddVersionKey /LANG=0 "ProductName" "${APPNAME}"
 VIAddVersionKey /LANG=0 "ProductVersion" "${VERSION}"
 VIAddVersionKey /LANG=0 "FileDescription" "Bo cai ${APPNAME}"
