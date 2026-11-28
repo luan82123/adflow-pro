@@ -1063,9 +1063,6 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             seen.add(key)
             chosen.append(key)
 
-        for key in request.form.getlist("keep_videos"):
-            add(key)
-        add(request.form.get("library_video") or "")
         posted_file = bool(blobs)
         for safe_name, blob in blobs or []:
             try:
@@ -1078,18 +1075,23 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             if video_id:
                 by_video[video_id] = row
             add(media_id)
+        # A newly chosen video replaces the active (first) video. Retain the
+        # checked older videos afterwards so they remain available in the form.
+        add(request.form.get("library_video") or "")
+        for key in request.form.getlist("keep_videos"):
+            add(key)
         if not chosen and not posted_file:
             return errors
         normalized: list[str] = []
         video_id = ""
         for key in chosen:
             row = by_id.get(key) or by_video.get(key)
-            if row:
-                normalized.append(str(row["id"]))
-                video_id = video_id or str(row.get("video_id") or "")
-            else:
-                normalized.append(key)
-                video_id = video_id or key
+            token = str(row["id"]) if row else key
+            if token in normalized:
+                continue
+            if not normalized:
+                video_id = str(row.get("video_id") or "") if row else key
+            normalized.append(token)
         template.videos = normalized
         template.video_id = video_id
         return errors
@@ -1271,6 +1273,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         errors = []
         if request.method == "POST":
             current = builder.form_to_template(request.form)
+            current.cover_media = (stored or {}).get("spec", {}).get("cover_media")
             fx_errors = _apply_budget_input_mode(current, (stored or {}).get("spec") or {}, request.form)
             fx_errors += _apply_carousel_uploads(current)
             fx_errors += _apply_music_upload(current)
