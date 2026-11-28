@@ -10,15 +10,20 @@ ACTIVE = "active"
 LIMITED = "limited"
 DEAD = "dead"
 PENDING = "pending"
+NO_ACCESS = "no_access"
 UNKNOWN = "unknown"
 
-GROUP_ORDER = (ACTIVE, LIMITED, DEAD, PENDING, UNKNOWN)
+# Mã riêng của AdFlow (không phải enum TikTok): TK có trong BC nhưng chưa cấp quyền cho AdFlow khi kết nối.
+NO_ACCESS_CODE = "ADFLOW_NO_ACCESS"
+
+GROUP_ORDER = (ACTIVE, LIMITED, DEAD, PENDING, NO_ACCESS, UNKNOWN)
 
 LABELS = {
     ACTIVE: "Hoạt động",
     LIMITED: "Hạn chế",
     DEAD: "Die",
     PENDING: "Chờ duyệt",
+    NO_ACCESS: "Chưa cấp quyền",
     UNKNOWN: "Chưa rõ",
 }
 
@@ -27,6 +32,7 @@ HINTS = {
     LIMITED: "TikTok đang hạn chế tài khoản này (STATUS_LIMIT). Vẫn sửa được, nhưng nên kiểm tra trên Ads Manager.",
     DEAD: "Tài khoản đã đóng hoặc không được duyệt. Không bật được chiến dịch.",
     PENDING: "Tài khoản đang chờ TikTok duyệt.",
+    NO_ACCESS: "Tài khoản có trong Business Center nhưng chưa được cấp quyền cho AdFlow. Kết nối TikTok lại và tick chọn tài khoản này.",
     UNKNOWN: "Chưa đọc được trạng thái từ TikTok.",
 }
 
@@ -44,6 +50,7 @@ _CODES = {
     "STATUS_WAIT_FOR_PUBLIC_AUTH": PENDING,
     "STATUS_SELF_SERVICE_UNAUDITED": PENDING,
     "STATUS_CONTRACT_PENDING": PENDING,
+    NO_ACCESS_CODE: NO_ACCESS,
 }
 
 

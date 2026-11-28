@@ -5191,17 +5191,41 @@ def _token_advertiser_ids(store: Storage, mode: str | None) -> list[str]:
     return ids
 
 
-def _fill_advertiser_info(api, accounts: dict[str, dict], synced_bc_ids: set[str], warnings: list[str], secrets: tuple[str, ...] = (), checked: dict | None = None, unread: list | None = None) -> tuple[int, int]:
+def _fill_advertiser_info(api, accounts: dict[str, dict], synced_bc_ids: set[str], warnings: list[str], secrets: tuple[str, ...] = (), checked: dict | None = None, unread: list | None = None, authorized: set[str] | None = None) -> tuple[int, int]:
+    """Đọc /advertiser/info theo lô 100.
+
+    Lỗi thật 28/11 (khách BC 1018 TKQC): TikTok từ chối CẢ LÔ khi trong lô có một TK chưa cấp quyền cho app,
+    nên toàn bộ 1018 TK hiện «?». Giờ: TK đã cấp quyền (theo token) đọc trước; lô bị từ chối vì quyền thì chia đôi
+    đọc tiếp; TK chưa cấp quyền ghi rõ ADFLOW_NO_ACCESS («Chưa cấp quyền») thay vì để trống.
+    """
+    import accstatus
+
     ids = list(accounts)
+    # TK đã cấp quyền và chưa cấp quyền không chung lô: một TK chưa cấp quyền làm hỏng cả lô.
+    groups = [[adv for adv in ids if adv in authorized], [adv for adv in ids if adv not in authorized]] if authorized else [ids]
+    queue = [group[start:start + 100] for group in groups for start in range(0, len(group), 100)]
     batches = 0
     failures = 0
-    for start in range(0, len(ids), 100):
-        chunk = ids[start:start + 100]
+    no_access: list[str] = []
+    split_budget = 300  # quyền thiếu toàn bộ (token thiếu scope) thì không chia nhỏ mãi, báo lỗi như cũ
+    while queue:
+        chunk = queue.pop(0)
         batches += 1
         try:
             payload = api.advertiser_info(chunk)
             info_rows = _response_rows(payload, "list", dicts=True)
         except TikTokError as exc:
+            if _error_kind(exc) == "permission" and split_budget > 0:
+                if authorized and not (set(chunk) & authorized):
+                    no_access.extend(chunk)
+                    continue
+                if len(chunk) > 1:
+                    split_budget -= 1
+                    half = len(chunk) // 2
+                    queue[:0] = [chunk[:half], chunk[half:]]
+                    continue
+                no_access.extend(chunk)
+                continue
             failures += 1
             labels = []
             for adv in chunk:
@@ -5235,6 +5259,16 @@ def _fill_advertiser_info(api, accounts: dict[str, dict], synced_bc_ids: set[str
                 row["owner_bc_id"] = owner
             if not row.get("bc_id") and owner and owner in synced_bc_ids:
                 row["bc_id"] = owner
+    for adv in no_access:
+        row = accounts[adv]
+        row["status"] = accstatus.NO_ACCESS_CODE
+        if checked is not None:
+            checked[adv] = accstatus.NO_ACCESS_CODE
+    if no_access:
+        warnings.append(
+            f"{len(no_access)} tài khoản trong Business Center chưa cấp quyền cho AdFlow nên không đọc được trạng thái, "
+            "tiền tệ, số dư. Muốn dùng: bấm Kết nối TikTok lại và tick chọn tất cả tài khoản trên trang TikTok."
+        )
     return batches, failures
 
 
@@ -5547,7 +5581,8 @@ def sync_catalog(api, store: Storage) -> list[str]:
         )
     status_checked: dict[str, str] = {}
     status_unread: list[str] = []
-    batches, failures = _fill_advertiser_info(api, accounts, synced, warnings, secrets, status_checked, status_unread)
+    authorized = set(_token_advertiser_ids(store, slot))
+    batches, failures = _fill_advertiser_info(api, accounts, synced, warnings, secrets, status_checked, status_unread, authorized)
     if bcs is None and failures == batches:
         detail = next((item for item in warnings if item), "")
         raise TikTokError(detail or "Không kết nối được TikTok API.")

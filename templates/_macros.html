@@ -17,11 +17,11 @@
   'STATUS_PENDING_CONFIRM': 'Chờ duyệt', 'STATUS_PENDING_VERIFIED': 'Chờ xác minh', 'STATUS_CONFIRM_FAIL': 'Duyệt không đạt',
   'STATUS_CONFIRM_FAIL_END': 'Duyệt không đạt', 'STATUS_CONFIRM_MODIFY_FAIL': 'Sửa không đạt', 'STATUS_WAIT_FOR_BPM_AUDIT': 'Chờ xét duyệt',
   'STATUS_WAIT_FOR_PUBLIC_AUTH': 'Chờ xác thực', 'STATUS_SELF_SERVICE_UNAUDITED': 'Chưa xét duyệt', 'STATUS_CONTRACT_PENDING': 'Chờ hợp đồng',
-  'STATUS_PUNISH': 'Bị phạt', 'STATUS_DENY': 'Bị từ chối'} -%}
-{% macro adv_status_text(s) -%}{{ ADV_STATUS_VI.get(s or '', (s or '?')) }}{%- endmacro %}
+  'STATUS_PUNISH': 'Bị phạt', 'STATUS_DENY': 'Bị từ chối', 'ADFLOW_NO_ACCESS': 'Chưa cấp quyền'} -%}
+{% macro adv_status_text(s) -%}{{ ADV_STATUS_VI.get(s or '', (s or 'Chưa rõ')) }}{%- endmacro %}
 {% macro adv_status(s) -%}
 {%- set s = s or '' -%}
-<span class="af-badge {% if s in ['STATUS_ENABLE'] %}af-badge-ok{% elif 'DISABLE' in s or 'LIMIT' in s or 'PUNISH' in s or 'DENY' in s %}af-badge-err{% elif s %}af-badge-muted{% else %}af-badge-muted{% endif %}" title="{{ s or '' }}">{{ ADV_STATUS_VI.get(s, s or '?') }}</span>
+<span class="af-badge {% if s in ['STATUS_ENABLE'] %}af-badge-ok{% elif 'DISABLE' in s or 'LIMIT' in s or 'PUNISH' in s or 'DENY' in s %}af-badge-err{% elif s == 'ADFLOW_NO_ACCESS' %}af-badge-warn{% else %}af-badge-muted{% endif %}" title="{{ 'Chưa cấp quyền cho AdFlow: kết nối TikTok lại và tick chọn tài khoản này' if s == 'ADFLOW_NO_ACCESS' else (s or 'Chưa đọc được trạng thái từ TikTok') }}">{{ ADV_STATUS_VI.get(s, s or 'Chưa rõ') }}</span>
 {%- endmacro %}
 
 {% macro page_header(title, subtitle='') -%}
