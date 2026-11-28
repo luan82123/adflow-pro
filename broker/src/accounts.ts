@@ -12,7 +12,7 @@ import { allow } from "./ratelimit";
  */
 
 const EMAIL_RE = /^[^\s@<>"',;]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$/;
-const IID_RE = /^[0-9a-f]{32}$/;
+export const IID_RE = /^[0-9a-f]{32}$/;
 const PBKDF2_ITER = 100000; // tối đa của Workers WebCrypto
 const USER_SESSION_DAYS = 30;
 const ADMIN_SESSION_HOURS = 12;
@@ -22,7 +22,7 @@ export const TIER_LABEL: Record<string, string> = { basic: "Basic", pro: "Pro", 
 const TIER_ACCOUNT_CAP: Record<string, number> = { basic: 5, pro: 0, agency: 0, ai: 0 };
 /** Liên hệ người bán khi biến SELLER_CONTACT của Worker để trống. */
 export const DEFAULT_CONTACT = "Liên hệ người bán qua Zalo 0775434989 để kích hoạt gói.";
-function contactOf(env: Env): string {
+export function contactOf(env: Env): string {
   return (env.SELLER_CONTACT || "").trim() || DEFAULT_CONTACT;
 }
 
@@ -40,7 +40,7 @@ export interface Account {
   created_at: number;
 }
 
-interface Device {
+export interface Device {
   account_id: number;
   installation_id: string;
   label: string | null;
@@ -49,7 +49,7 @@ interface Device {
   last_seen: number;
 }
 
-function now(): number {
+export function now(): number {
   return Math.floor(Date.now() / 1000);
 }
 
@@ -58,11 +58,11 @@ export function normalizeEmail(raw: unknown): string {
   return email.length <= 254 && EMAIL_RE.test(email) ? email : "";
 }
 
-function clean(raw: unknown, max: number): string {
+export function clean(raw: unknown, max: number): string {
   return String(raw ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max);
 }
 
-function randomToken(bytes = 32): string {
+export function randomToken(bytes = 32): string {
   return b64uEncode(crypto.getRandomValues(new Uint8Array(bytes)));
 }
 
@@ -109,20 +109,20 @@ export function passwordProblem(password: string, again: string | null, email: s
 
 // ---------- DB ----------
 
-function db(env: Env): D1Like {
+export function db(env: Env): D1Like {
   if (!env.LICENSE_DB) throw new Error("no_db");
   return env.LICENSE_DB;
 }
 
-async function accountByEmail(env: Env, email: string): Promise<Account | null> {
+export async function accountByEmail(env: Env, email: string): Promise<Account | null> {
   return (await db(env).prepare("SELECT * FROM accounts WHERE email = ?").bind(email).first()) as Account | null;
 }
 
-async function accountById(env: Env, id: number): Promise<Account | null> {
+export async function accountById(env: Env, id: number): Promise<Account | null> {
   return (await db(env).prepare("SELECT * FROM accounts WHERE id = ?").bind(id).first()) as Account | null;
 }
 
-async function devicesOf(env: Env, accountId: number): Promise<Device[]> {
+export async function devicesOf(env: Env, accountId: number): Promise<Device[]> {
   const rows = await db(env).prepare("SELECT * FROM account_devices WHERE account_id = ? ORDER BY first_seen").bind(accountId).all();
   return (rows.results || []) as Device[];
 }
@@ -182,7 +182,7 @@ async function endSession(env: Env, request: Request, kind: "user" | "admin"): P
 
 // ---------- HTML ----------
 
-function esc(value: unknown): string {
+export function esc(value: unknown): string {
   return String(value ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -204,7 +204,7 @@ button,.btn{display:inline-block;border:0;border-radius:8px;padding:10px 16px;fo
 .badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600}.b-on{background:#dcfce7;color:#166534}.b-off{background:#fef3c7;color:#92400e}.b-err{background:#fee2e2;color:#b91c1c}
 .hero{text-align:center;padding:40px 24px}.hero h1{font-size:32px}td .row input,td .row select{width:auto}`;
 
-function page(title: string, body: string, nav = ""): Response {
+export function page(title: string, body: string, nav = ""): Response {
   const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)} · AdFlow Pro</title><style>${CSS}</style></head><body>
 <header><a class="brand" href="/">Ad<span>Flow</span> Pro</a><nav>${nav}</nav></header><main>${body}</main></body></html>`;
@@ -220,13 +220,13 @@ function page(title: string, body: string, nav = ""): Response {
   });
 }
 
-function redirect(location: string, setCookie?: string): Response {
+export function redirect(location: string, setCookie?: string): Response {
   const headers = new Headers({ Location: location, "Cache-Control": "no-store" });
   if (setCookie) headers.append("Set-Cookie", setCookie);
   return new Response(null, { status: 303, headers });
 }
 
-function msg(kind: "err" | "ok", text: string): string {
+export function msg(kind: "err" | "ok", text: string): string {
   return text ? `<div class="msg ${kind}" role="${kind === "err" ? "alert" : "status"}">${esc(text)}</div>` : "";
 }
 
@@ -246,13 +246,13 @@ function planBadge(acc: Account): string {
   return `<span class="badge b-off">Chưa có gói</span>`;
 }
 
-async function form(request: Request): Promise<URLSearchParams> {
+export async function form(request: Request): Promise<URLSearchParams> {
   const text = (await request.text()).slice(0, 20000);
   return new URLSearchParams(text);
 }
 
 /** Chặn CSRF: POST từ web phải cùng origin. */
-function sameOrigin(request: Request): boolean {
+export function sameOrigin(request: Request): boolean {
   const origin = request.headers.get("origin");
   const host = new URL(request.url).origin;
   if (origin) return origin === host;
@@ -260,11 +260,11 @@ function sameOrigin(request: Request): boolean {
   return !!referer && (referer === host || referer.startsWith(host + "/"));
 }
 
-function ip(request: Request): string {
+export function ip(request: Request): string {
   return (request.headers.get("cf-connecting-ip") || "unknown").slice(0, 100);
 }
 
-async function limited(env: Env, bucket: string, key: string, limit = 10): Promise<boolean> {
+export async function limited(env: Env, bucket: string, key: string, limit = 10): Promise<boolean> {
   const binding = env.RATE_LIMIT_BACKEND === "memory" ? undefined : env.RL_ACTIVATE;
   return !(await allow(binding, bucket, `${bucket}:${key}`, limit, 60));
 }
@@ -534,7 +534,7 @@ async function adminUpdate(request: Request, env: Env): Promise<Response> {
 
 // ---------- API cho app ----------
 
-function apiJson(data: unknown, status = 200): Response {
+export function apiJson(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: { "content-type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" },
@@ -558,7 +558,7 @@ async function licenseDer(env: Env): Promise<Uint8Array | null> {
   }
 }
 
-async function issue(env: Env, acc: Account, iid: string): Promise<{ license: string; exp: number } | null> {
+export async function issue(env: Env, acc: Account, iid: string): Promise<{ license: string; exp: number } | null> {
   const der = await licenseDer(env);
   if (!der || !acc.tier) return null;
   const until = now() + LICENSE_WINDOW;
@@ -579,11 +579,11 @@ async function issue(env: Env, acc: Account, iid: string): Promise<{ license: st
   return { license, exp };
 }
 
-function planError(state: PlanState): string {
+export function planError(state: PlanState): string {
   return state === "no_plan" ? "no_plan" : state === "expired" ? "expired" : "disabled";
 }
 
-async function readBody(request: Request): Promise<Record<string, unknown> | null> {
+export async function readBody(request: Request): Promise<Record<string, unknown> | null> {
   const raw = (await request.text()).slice(0, 20000);
   try {
     const parsed = JSON.parse(raw);

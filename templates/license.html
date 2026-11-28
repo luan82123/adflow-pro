@@ -38,7 +38,7 @@
 
 {#- Onboarding pack: cảnh báo trạng thái. Context optional thêm: license.days_left, license.reason, license_error (lỗi kích hoạt vừa xảy ra). -#}
 {% if lic.status == 'expired' %}
-<div class="af-callout af-callout-block mb-4" role="alert"><b>License đã hết hạn{% if lic.expires_at %} từ {{ lic.expires_at }}{% endif %}.</b> Nhập license đã gia hạn bên dưới. Mẫu chiến dịch và dữ liệu trên máy vẫn được giữ.</div>
+<div class="af-callout af-callout-block mb-4" role="alert"><b>License đã hết hạn{% if lic.expires_at %} từ {{ lic.expires_at }}{% endif %}.</b> {% if email_login is defined and email_login %}Liên hệ người bán để gia hạn cho email tài khoản.{% else %}Nhập license đã gia hạn bên dưới.{% endif %} Mẫu chiến dịch và dữ liệu trên máy vẫn được giữ.</div>
 {% elif lic.status == 'revoked' %}
 <div class="af-callout af-callout-block mb-4" role="alert"><b>License này đã ngừng hoạt động.</b> Liên hệ người bán để được cấp license mới. {{ onb.support_line('license-revoked-support', 'af-hint !mt-2') }}</div>
 {% elif lic.status == 'active' and lic.days_left is defined and lic.days_left is not none and lic.days_left != '' and lic.days_left|int <= 14 %}
@@ -49,6 +49,10 @@
     <div class="af-card-title">Tài khoản AdFlow</div>
     {% set account_next = '' %}{% set account_action = url_for('license_activate') if can_activate else '#' %}
     {% include "_account_login.html" %}
+    {% if email_login is defined and email_login %}
+    <p class="af-hint mt-3">Gói do người bán cấp cho email này trong trang quản trị. Gia hạn hoặc đổi gói xong, bấm «Cập nhật gói» (app cũng tự cập nhật mỗi ngày). Không cần nhập key.</p>
+    {{ onb.support_line('license-support', 'af-hint') }}
+    {% else %}
     <details class="mt-4" {% if license_error is defined and license_error and not adflow_account.email %}open{% endif %}>
     <summary class="text-sm font-medium cursor-pointer">Có key bán sẵn (ADFLOW-…)? Nhập key</summary>
     <div class="mt-3">
@@ -65,6 +69,7 @@
 {{ onb.support_line('license-support', 'af-hint') }}
     {% if not can_activate %}<p class="af-hint text-amber-600">Chưa có endpoint <code>license_activate</code> — nút kích hoạt đang tắt.</p>{% endif %}
     </div></details>
+    {% endif %}
   </div>
   <div class="af-card">
     <div class="af-card-title">Trạng thái</div>
@@ -90,6 +95,7 @@
     <p class="text-sm text-gray-500 mb-3 flex-1">{{ p.desc }}</p>
     <div class="text-sm font-medium mb-3">{{ p.price }}</div>
     {% if is_cur %}<button class="af-btn af-btn-secondary af-btn-sm w-full" disabled>Gói hiện tại</button>
+    {% elif email_login is defined and email_login %}<p class="af-hint text-center">{{ 'Nâng cấp' if loop.index0 > cur_idx else 'Chuyển gói' }}: liên hệ người bán qua Zalo 0775434989.</p>
     {% else %}<a class="af-btn {{ 'af-btn-primary' if loop.index0 > cur_idx else 'af-btn-secondary' }} af-btn-sm w-full" href="#license_key" onclick="document.querySelector('[name=license_key]').focus();return false;">{{ 'Nâng cấp' if loop.index0 > cur_idx else 'Chuyển gói' }}</a>{% endif %}
   </div>
   {% endfor %}

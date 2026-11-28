@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Đăng ký' if tab == 'register' else 'Đăng nhập' }}{% endblock %}
+{% block main_class %}p-6{% endblock %}
+{% block content %}
+{#- Version 2: đăng nhập/đăng ký tài khoản AdFlow bằng email ngay trong app. Người bán cấp gói cho email trong trang quản trị. -#}
+<div class="max-w-md mx-auto mt-8">
+  <div class="af-card">
+    <h1 class="text-xl font-semibold tracking-tight">AdFlow Pro</h1>
+    <p class="text-sm text-gray-500 mt-1 mb-4">Dùng một email cho cả đăng ký và đăng nhập. Người bán kích hoạt gói cho email này, không cần nhập key.</p>
+    <div class="flex gap-2 mb-4" role="tablist" aria-label="Đăng nhập hoặc đăng ký">
+      <a role="tab" aria-selected="{{ 'true' if tab != 'register' else 'false' }}" class="af-btn {{ 'af-btn-primary' if tab != 'register' else 'af-btn-secondary' }} af-btn-sm flex-1 justify-center" href="{{ url_for('login', tab='login', next=next) }}">Đăng nhập</a>
+      <a role="tab" aria-selected="{{ 'true' if tab == 'register' else 'false' }}" class="af-btn {{ 'af-btn-primary' if tab == 'register' else 'af-btn-secondary' }} af-btn-sm flex-1 justify-center" href="{{ url_for('login', tab='register', next=next) }}">Đăng ký</a>
+    </div>
+    <form method="post" action="{{ url_for('login') }}" autocomplete="on" id="email-auth-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="next" value="{{ next or '/accounts' }}">
+      <input type="hidden" name="action" value="{{ 'register' if tab == 'register' else 'login' }}">
+      <label class="af-label" for="auth-email">Email</label>
+      <input id="auth-email" class="af-input mb-3" name="email" type="email" autocomplete="{{ 'email' if tab == 'register' else 'username' }}" value="{{ values.email or '' }}" required placeholder="ten@gmail.com" autofocus>
+      {% if tab == 'register' %}
+      <label class="af-label" for="auth-name">Họ tên <span class="font-normal text-gray-500">tuỳ chọn</span></label>
+      <input id="auth-name" class="af-input mb-3" name="name" autocomplete="name" maxlength="100" value="{{ values.name or '' }}">
+      <label class="af-label" for="auth-phone">Số điện thoại / Zalo <span class="font-normal text-gray-500">để người bán liên hệ kích hoạt</span></label>
+      <input id="auth-phone" class="af-input mb-3" name="phone" autocomplete="tel" inputmode="tel" maxlength="30" value="{{ values.phone or '' }}">
+      {% endif %}
+      <label class="af-label" for="auth-password">Mật khẩu{% if tab == 'register' %} <span class="font-normal text-gray-500">ít nhất 8 ký tự</span>{% endif %}</label>
+      <input id="auth-password" class="af-input mb-3" name="password" type="password" autocomplete="{{ 'new-password' if tab == 'register' else 'current-password' }}" required{% if tab == 'register' %} minlength="8"{% endif %}>
+      {% if tab == 'register' %}
+      <label class="af-label" for="auth-again">Nhập lại mật khẩu</label>
+      <input id="auth-again" class="af-input mb-4" name="again" type="password" autocomplete="new-password" required minlength="8">
+      {% endif %}
+      <button class="af-btn af-btn-primary w-full justify-center" type="submit" data-busy-text="Đang gửi…">{{ 'Tạo tài khoản' if tab == 'register' else 'Đăng nhập' }}</button>
+    </form>
+    <p class="af-hint mt-4">{% if tab == 'register' %}Đã có tài khoản? <a class="underline" href="{{ url_for('login', tab='login', next=next) }}">Đăng nhập</a>.{% else %}Chưa có tài khoản? <a class="underline" href="{{ url_for('login', tab='register', next=next) }}">Đăng ký</a>. Quên mật khẩu? Liên hệ người bán để đặt lại.{% endif %}</p>
+    <p class="af-hint">Máy này sẽ nhớ đăng nhập cho tới khi bạn bấm Đăng xuất.</p>
+  </div>
+</div>
+<script>
+(function () {
+  var f = document.getElementById('email-auth-form');
+  if (!f) return;
+  f.addEventListener('submit', function () {
+    var b = f.querySelector('button[type=submit]');
+    if (b) { b.disabled = true; b.textContent = b.getAttribute('data-busy-text') || b.textContent; }
+  });
+})();
+</script>
+{% endblock %}

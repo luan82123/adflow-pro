@@ -35,6 +35,8 @@ export interface Env {
   RL_REVOKE?: RateLimitBinding;
   RL_IP_START?: RateLimitBinding;
   RL_IP_REVOKE?: RateLimitBinding;
+  /** Worker V2: mã một lần để tạo tài khoản quản trị đầu tiên ở /admin/khoi-tao. Secret, xoá sau khi tạo. */
+  ADMIN_SETUP_CODE?: string;
   /** Câu hiện cho khách chưa có gói (vd «Zalo 09xx…»). Biến thường, không phải secret. */
   SELLER_CONTACT?: string;
   /** Link tải app (tuỳ chọn), hiện ở trang chủ. */

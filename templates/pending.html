@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Chờ kích hoạt{% endblock %}
+{% block main_class %}p-6{% endblock %}
+{% block content %}
+{#- Version 2: tài khoản đã đăng nhập nhưng chưa có gói / hết hạn / bị khoá. Tự kiểm tra lại, có gói là vào dùng ngay. -#}
+<div class="max-w-md mx-auto mt-10">
+  <div class="af-card" id="pending-card" data-status="{{ status }}">
+    {% if status == 'expired' %}
+      <h1 class="text-xl font-semibold tracking-tight">Gói đã hết hạn</h1>
+      <p class="text-gray-600 mt-2">Tài khoản <b>{{ email }}</b> đã hết hạn dùng. Liên hệ người bán để gia hạn, app tự mở lại khi gia hạn xong.</p>
+    {% elif status == 'disabled' %}
+      <h1 class="text-xl font-semibold tracking-tight">Tài khoản đang bị khoá</h1>
+      <p class="text-gray-600 mt-2">Tài khoản <b>{{ email }}</b> đang bị khoá. Liên hệ người bán.</p>
+    {% elif status == 'error' %}
+      <h1 class="text-xl font-semibold tracking-tight">Chưa nhận được gói</h1>
+      <p class="text-gray-600 mt-2">Có lỗi khi nhận gói cho <b>{{ email }}</b>. Bấm Kiểm tra lại, nếu vẫn lỗi hãy gửi báo lỗi cho người bán.</p>
+    {% else %}
+      <h1 class="text-xl font-semibold tracking-tight">Đang chờ kích hoạt gói</h1>
+      <p class="text-gray-600 mt-2">Đã đăng nhập <b>{{ email }}</b>. Gửi email này cho người bán để được kích hoạt gói. Kích hoạt xong, app tự mở, không cần nhập key.</p>
+    {% endif %}
+    <div class="af-callout af-callout-info mt-4" role="note">{{ contact }}</div>
+    {% if error %}<p class="af-error mt-3" role="alert">{{ error }}</p>{% endif %}
+    <p class="af-hint mt-3" id="pending-note" aria-live="polite">App tự kiểm tra lại mỗi 30 giây.</p>
+    <div class="flex flex-wrap gap-2 mt-4">
+      <button type="button" class="af-btn af-btn-primary" id="pending-check">Kiểm tra lại</button>
+      <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="af-btn af-btn-ghost">Đăng xuất / dùng email khác</button></form>
+    </div>
+  </div>
+</div>
+<script>
+(function () {
+  var note = document.getElementById('pending-note');
+  var btn = document.getElementById('pending-check');
+  var busy = false;
+  function check(manual) {
+    if (busy) return;
+    busy = true;
+    if (manual && btn) { btn.disabled = true; btn.textContent = 'Đang kiểm tra…'; }
+    fetch('{{ url_for("pending_check") }}', { method: 'POST', headers: { 'X-CSRF-Token': '{{ csrf }}' } })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (d.status === 'active') { window.location.assign('{{ url_for("index") }}'); return; }
+        if (d.status === 'signed_out') { window.location.assign('{{ url_for("login") }}'); return; }
+        if (note) note.textContent = 'Chưa có gói (kiểm tra lúc ' + new Date().toLocaleTimeString('vi-VN') + '). App tự kiểm tra lại mỗi 30 giây.' + (d.error ? ' ' + d.error : '');
+      })
+      .catch(function () { if (note) note.textContent = 'Không kết nối được máy chủ. Kiểm tra mạng, app sẽ thử lại.'; })
+      .finally(function () { busy = false; if (btn) { btn.disabled = false; btn.textContent = 'Kiểm tra lại'; } });
+  }
+  if (btn) btn.addEventListener('click', function () { check(true); });
+  setInterval(function () { check(false); }, 30000);
+})();
+</script>
+{% endblock %}

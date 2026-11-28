@@ -1,0 +1,19 @@
+{
+  "main_module": "worker.mjs",
+  "compatibility_date": "2026-03-10",
+  "keep_bindings": [
+    "secret_text"
+  ],
+  "bindings": [
+    {
+      "type": "d1",
+      "name": "LICENSE_DB",
+      "id": "6823cc76-1770-4cd7-ae3a-6d17066dc2f2"
+    },
+    {
+      "type": "plain_text",
+      "name": "SELLER_CONTACT",
+      "text": "Liên hệ người bán qua Zalo 0775434989 để kích hoạt gói."
+    }
+  ]
+}

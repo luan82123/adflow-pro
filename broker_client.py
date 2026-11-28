@@ -283,7 +283,62 @@ ACCOUNT_ERRORS = {
     "rate_limited": "Thử quá nhiều lần. Đợi một phút rồi thử lại.",
     "not_configured": "Máy chủ tài khoản AdFlow chưa sẵn sàng. Liên hệ người bán.",
     "bad_request": "Yêu cầu không hợp lệ. Cập nhật AdFlow lên bản mới nhất.",
+    "email_invalid": "Email không hợp lệ.",
+    "email_taken": "Email này đã có tài khoản. Chuyển sang Đăng nhập.",
+    "password_weak": "Mật khẩu chưa đủ mạnh.",
 }
+
+V2_STATUSES = ("active", "no_plan", "expired", "disabled")
+
+
+def _v2_result(status: int, payload: dict) -> dict:
+    """Kết quả V2: {status, email, tier, plan_exp, contact, refresh?, license?}. Lỗi → BrokerError tiếng Việt."""
+    if payload.get("ok") and payload.get("status") in V2_STATUSES:
+        if payload["status"] == "active" and not str(payload.get("license") or "").startswith("adflow1."):
+            raise BrokerError("Máy chủ tài khoản chưa trả license. Liên hệ người bán.", "not_configured")
+        return payload
+    code = str(payload.get("error") or "")
+    if code == "password_weak" and payload.get("message"):
+        raise BrokerError(str(payload["message"])[:200], code)
+    message = ACCOUNT_ERRORS.get(code)
+    if message:
+        if code in ("disabled", "device_limit"):
+            contact = str(payload.get("contact") or "").strip()[:200] or SELLER_CONTACT
+            message = message.split(" Liên hệ người bán", 1)[0] + " " + contact
+        raise BrokerError(message, code)
+    detail = re.sub(r"[^\w .:-]", "", code)[:60] or "không rõ"
+    raise BrokerError(f"Máy chủ tài khoản chưa xử lý được (HTTP {status}, {detail}).", code or "account")
+
+
+def v2_register(base: str, email: str, password: str, again: str, name: str, phone: str, installation_id: str, device_label: str = "", timeout: float = START_TIMEOUT) -> dict:
+    status, payload = _post_json(
+        base.rstrip("/") + "/v2/app/register",
+        {
+            "email": normalize_email(email) or str(email or "")[:254],
+            "password": str(password or "")[:200],
+            "again": str(again or "")[:200],
+            "name": str(name or "")[:100],
+            "phone": str(phone or "")[:30],
+            "installation_id": installation_id,
+            "device_label": str(device_label or "")[:80],
+        },
+        timeout,
+    )
+    return _v2_result(status, payload)
+
+
+def v2_login(base: str, email: str, password: str, installation_id: str, device_label: str = "", timeout: float = START_TIMEOUT) -> dict:
+    status, payload = _post_json(
+        base.rstrip("/") + "/v2/app/login",
+        {"email": normalize_email(email), "password": str(password or "")[:200], "installation_id": installation_id, "device_label": str(device_label or "")[:80]},
+        timeout,
+    )
+    return _v2_result(status, payload)
+
+
+def v2_refresh(base: str, installation_id: str, refresh: str, timeout: float = START_TIMEOUT) -> dict:
+    status, payload = _post_json(base.rstrip("/") + "/v2/app/refresh", {"installation_id": installation_id, "refresh": refresh}, timeout)
+    return _v2_result(status, payload)
 
 
 def _post_json(url: str, body: dict, timeout: float) -> tuple[int, dict]:

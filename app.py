@@ -49,6 +49,7 @@ from appconfig import (
     bind_runtime_config,
     broker_public_key_pem,
     broker_ready,
+    account_url,
     broker_url,
     effective_mode,
     effective_oauth_mode,
@@ -76,6 +77,9 @@ from broker_client import (
     pkcs8_b64,
     signature_ok,
     split_sealed,
+    v2_login,
+    v2_refresh,
+    v2_register,
 )
 from bulk import MUSIC_MAX_BYTES, JobManager, _seconds_until, _stamp_bodies, is_smart_plus_campaign
 from license import b64u_encode, check_license, dev_public_key, embedded_public_key, locked_features
@@ -95,6 +99,8 @@ from storage import Storage
 from tiktok_api import TikTokAPI, TikTokError, file_upload_id, note_status_write
 
 _login_hits: dict[str, list[float]] = {}
+# V2: tài khoản chưa có gói / hết hạn / bị khoá chỉ vào được các trang này.
+PENDING_OPEN = frozenset({"pending_page", "pending_check", "logout", "login", "static", "healthz", "support_report", "help_page"})
 
 _AUTH_ERROR_TEXT = {
     "state": "Mã đăng nhập hoặc state không hợp lệ. Hãy thử lại.",
@@ -218,7 +224,15 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
     if not env("ADFLOW_SECRET_KEY"):
         config.secret_key = _protect_flask_secret(config.data_dir, token_key)
         app.config["SECRET_KEY"] = config.secret_key
-    _ensure_admin(store, config.mode)
+    # Version 2: khách đăng ký/đăng nhập bằng email ngay trong app (máy chủ tài khoản V2), không còn mật khẩu quản trị
+    # riêng trên máy và không nhập key. Bản đóng gói luôn bật; dev/test bật bằng ADFLOW_EMAIL_LOGIN=1.
+    email_login = release_build() or env("ADFLOW_EMAIL_LOGIN", "") == "1"
+    app.extensions.setdefault("adflow_flags", {})["email_login"] = email_login
+    if email_login:
+        if store.get_setting("must_set_admin_password") == "1":
+            store.set_setting("must_set_admin_password", "0")
+    else:
+        _ensure_admin(store, config.mode)
     _apply_sandbox_env(store, config)
     if (
         not store.read_license_token()
@@ -347,11 +361,16 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         user = current_user()
         if had_session_user and user and "logged_in" not in session and not (config.mode == "mock" and config.open_mock):
             session["logged_in"] = True
+        if email_login and user is None and request.endpoint not in ("static", "healthz", "login"):
+            user = _auto_login()
         g.user = user
         g.license = license_state()
         g.config = config
         g.store = store
         open_endpoints = {"login", "healthz", "static", "telegram_webhook", "callback", "auth_error", "broker_finish"}
+        if email_login and user is not None and store.get_setting("account_status") != "active":
+            if request.endpoint not in PENDING_OPEN:
+                return redirect(url_for("pending_page"))
         if store.get_setting("must_set_admin_password") == "1":
             open_endpoints |= {"onboarding", "onboarding_admin", "onboarding_skip"}
             posting_login = request.endpoint == "login" and request.method == "POST"
@@ -396,7 +415,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
     @app.context_processor
     def inject():
         lic = getattr(g, "license", None)
-        site = broker_url()
+        site = account_url() if email_login else broker_url()
         plan_exp = int(store.get_setting("account_plan_exp") or 0)
         adflow_account = {
             "email": store.get_setting("account_email") or "",
@@ -422,6 +441,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         return {
             "catalog_sync": (sync_state() if sync_state and request.endpoint == "index" else {}),
             "app_update": app_update,
+            "email_login": email_login,
             "image_accept": imagefit.IMAGE_ACCEPT,
             "adflow_account": adflow_account,
             "csrf": session.get("csrf", ""),
@@ -581,8 +601,176 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
     def healthz():
         return jsonify({"ok": True, "mode": config.mode})
 
+    # ---------- Version 2: tài khoản email trong app ----------
+
+    def _device_label() -> str:
+        import socket as _socket
+
+        kind = "Mac" if sys.platform == "darwin" else "Windows" if sys.platform == "win32" else "Máy tính"
+        return f"{kind} · {_socket.gethostname()[:40]}"
+
+    def _local_user_for(email: str) -> dict:
+        user = store.get_user(email)
+        if not user:
+            # Người dùng cục bộ chỉ để gắn phiên; đăng nhập luôn qua máy chủ tài khoản nên mật khẩu này không ai dùng.
+            store.upsert_user(email, hash_password(secrets.token_urlsafe(24)), "admin")
+            user = store.get_user(email)
+        return user
+
+    def _sign_in(user: dict) -> None:
+        session["user_id"] = user["id"]
+        session["auth_epoch"] = int(user.get("session_epoch") or 0)
+        session["logged_in"] = True
+
+    def _auto_login():
+        """Máy đã đăng nhập tài khoản (còn refresh) thì mở app là vào luôn, tới khi bấm Đăng xuất."""
+        email = store.get_setting("account_email") or ""
+        if not email or not store.get_secret_setting("account_refresh"):
+            return None
+        user = store.get_user(email)
+        if not user:
+            return None
+        _sign_in(user)
+        return user
+
+    def _apply_v2(result: dict) -> str:
+        """Lưu trạng thái tài khoản V2. Có gói thì lưu license. Trả '' hoặc câu lỗi."""
+        if result.get("refresh"):
+            store.set_secret_setting("account_refresh", str(result["refresh"]))
+        status = str(result.get("status") or "")
+        for key, value in (
+            ("account_email", str(result.get("email") or "")),
+            ("account_name", str(result.get("name") or "")),
+            ("account_tier", str(result.get("tier") or "")),
+            ("account_plan_exp", str(int(result.get("plan_exp") or 0))),
+            ("account_contact", str(result.get("contact") or "")[:200]),
+            ("account_last_refresh", str(int(time.time()))),
+            ("account_error", ""),
+        ):
+            store.set_setting(key, value)
+        if status == "active":
+            checked = _verify_license(
+                str(result.get("license") or ""), public_key, mode=config.mode, installation_id=store.installation_id(),
+                require_installation_id=config.mode != "mock",
+            )
+            if not checked.valid:
+                store.set_setting("account_status", "error")
+                store.set_setting("account_error", checked.reason)
+                return checked.reason
+            store.save_license(str(result["license"]))
+        store.set_setting("account_status", status)
+        return ""
+
+    def _forget_account() -> None:
+        store.set_secret_setting("account_refresh", "")
+        for key in ("account_email", "account_name", "account_tier", "account_plan_exp", "account_status", "account_error", "account_contact"):
+            store.set_setting(key, "")
+
+    def _v2_refresh_once(force: bool = False) -> str:
+        refresh = store.get_secret_setting("account_refresh") if store.get_setting("account_email") else ""
+        if not refresh:
+            return ""
+        last = int(store.get_setting("account_last_refresh") or 0)
+        lic_exp = int(getattr(license_state(), "exp", 0) or 0)
+        active = store.get_setting("account_status") == "active"
+        due = force or not active or time.time() - last > 20 * 3600 or (lic_exp and lic_exp - time.time() < 3 * 86400)
+        if not due:
+            return ""
+        try:
+            result = v2_refresh(account_url(), store.installation_id(), refresh, timeout=START_TIMEOUT)
+        except BrokerError as exc:
+            if exc.code == "device_removed":
+                # Người bán gỡ máy / khách đổi máy: phải đăng nhập lại.
+                _forget_account()
+                return str(exc)
+            store.set_setting("account_error", str(exc))
+            return str(exc)
+        return _apply_v2(result)
+
+    def _email_auth():
+        tab = "register" if (request.values.get("tab") or request.form.get("action")) == "register" else "login"
+        nxt = request.values.get("next") or "/accounts"
+        if not nxt.startswith("/") or nxt.startswith("//"):
+            nxt = "/accounts"
+        if request.method == "GET":
+            if g.user:
+                return redirect(nxt)
+            return render("login_email.html", tab=tab, next=nxt, values={})
+        ip = request.remote_addr or "?"
+        now = time.time()
+        hits = [item for item in _login_hits.get(ip, []) if now - item < 300]
+        if len(hits) >= 12:
+            abort(429)
+        values = {
+            "email": (request.form.get("email") or "").strip()[:254],
+            "name": (request.form.get("name") or "").strip()[:100],
+            "phone": (request.form.get("phone") or "").strip()[:30],
+        }
+        password = request.form.get("password") or ""
+        try:
+            if tab == "register":
+                result = v2_register(
+                    account_url(), values["email"], password, request.form.get("again") or "", values["name"], values["phone"],
+                    store.installation_id(), _device_label(),
+                )
+            else:
+                result = v2_login(account_url(), values["email"], password, store.installation_id(), _device_label())
+        except BrokerError as exc:
+            hits.append(now)
+            _login_hits[ip] = hits
+            flash(str(exc))
+            return render("login_email.html", tab=tab, next=nxt, values=values), 400
+        problem = _apply_v2(result)
+        user = _local_user_for(str(result.get("email") or normalize_email(values["email"])))
+        _sign_in(user)
+        session["csrf"] = secrets.token_hex(16)
+        store.audit("account_login", f"{tab} {result.get('status')}", user["email"], ip)
+        # Bước «quản trị» và «license» của hướng dẫn đầu tiên đã xong nhờ tài khoản.
+        state = __import__("rcflow").onboarding_state(store)
+        for step in ("welcome", "admin", "license"):
+            if step not in state["done"]:
+                state["done"] = list(state["done"]) + [step]
+        __import__("rcflow").save_onboarding_state(store, state)
+        if problem:
+            flash(problem)
+        if store.get_setting("account_status") != "active":
+            return redirect(url_for("pending_page"))
+        flash(f"Chào {user['email']} · gói {str(result.get('tier') or '').capitalize()}.")
+        return redirect(nxt)
+
+    @app.get("/cho-kich-hoat")
+    def pending_page():
+        if not g.user:
+            return redirect(url_for("login"))
+        status = store.get_setting("account_status") or ""
+        if status == "active":
+            return redirect(url_for("index"))
+        return render(
+            "pending.html",
+            status=status,
+            email=store.get_setting("account_email") or g.user.get("email"),
+            contact=store.get_setting("account_contact") or SELLER_CONTACT,
+            error=store.get_setting("account_error") or "",
+        )
+
+    _pending_checked = {"at": 0.0}
+
+    @app.post("/cho-kich-hoat/kiem-tra")
+    def pending_check():
+        if not g.user:
+            return jsonify({"ok": False, "status": "signed_out"}), 401
+        if time.time() - _pending_checked["at"] >= 15:
+            _pending_checked["at"] = time.time()
+            account_refresh_once(force=True)
+        status = store.get_setting("account_status") or ""
+        if not store.get_setting("account_email"):
+            status = "signed_out"
+        return jsonify({"ok": True, "status": status, "error": store.get_setting("account_error") or ""})
+
     @app.route("/login", methods=["GET", "POST"])
     def login():
+        if email_login:
+            return _email_auth()
         if request.method == "POST":
             ip = request.remote_addr or "?"
             now = time.time()
@@ -632,6 +820,8 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
 
     @app.post("/logout")
     def logout():
+        if email_login:
+            _forget_account()
         user = getattr(g, "user", None)
         if user:
             store.bump_session_epoch(user["email"])
@@ -3618,6 +3808,8 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
 
     def account_refresh_once(force: bool = False) -> str:
         """Làm mới license từ tài khoản online. Trả '' nếu ổn/không cần, hoặc câu lỗi tiếng Việt."""
+        if email_login:
+            return _v2_refresh_once(force)
         refresh = store.get_secret_setting("account_refresh") if store.get_setting("account_email") else ""
         base = broker_url()
         if not refresh or not base:
@@ -3714,7 +3906,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             "log": f"mode={config.mode} os={sys.platform}\n{text}",
         }
         try:
-            report_id = send_report(broker_url(), body)
+            report_id = send_report(account_url() if email_login else broker_url(), body)
         except BrokerError as exc:
             flash(str(exc))
         else:
@@ -3730,7 +3922,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         from broker_client import BrokerError, latest_release
 
         try:
-            info = latest_release(broker_url())
+            info = latest_release(account_url() if email_login else broker_url())
         except BrokerError:
             return
         store.set_setting("update_checked_at", str(int(time.time())))
@@ -3744,6 +3936,8 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
     def license_account_logout():
         if not g.user or g.user.get("role") != "admin":
             abort(403)
+        if email_login:
+            return logout()
         store.set_secret_setting("account_refresh", "")
         for key in ("account_email", "account_tier", "account_plan_exp", "account_error"):
             store.set_setting(key, "")

@@ -25,7 +25,7 @@
       <span class="af-badge {{ 'af-badge-ok' if mode == 'live' else ('af-badge-info' if mode == 'sandbox' else 'af-badge-warn') }}">{{ app_mode }}</span>
     {% endif %}
     {% if logged_in is defined and logged_in and current_user and request.endpoint != 'login' and ui.has_ep('logout') %}
-    <form method="post" action="{{ url_for('logout') }}" onsubmit="return confirm('Đăng xuất khỏi AdFlow trên mọi thiết bị? Kết nối TikTok không bị xoá.')">
+    <form method="post" action="{{ url_for('logout') }}" onsubmit='return confirm({{ ('Đăng xuất tài khoản ' ~ (current_user.email or '') ~ ' trên máy này? Lần sau mở app cần nhập lại email và mật khẩu. Kết nối TikTok không bị xoá.') | tojson if email_login is defined and email_login else ('Đăng xuất khỏi AdFlow trên mọi thiết bị? Kết nối TikTok không bị xoá.' | tojson) }})'>
 <input type="hidden" name="csrf" value="{{ csrf }}">
       <button class="af-btn af-btn-ghost af-btn-sm" title="Đăng xuất khỏi mọi phiên trên mọi thiết bị">Đăng xuất</button>
     </form>

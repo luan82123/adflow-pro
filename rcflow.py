@@ -286,6 +286,9 @@ def attach(app, *, store, config, render, license_state, oauth_is_broker) -> Non
     @app.get("/welcome")
     def onboarding():
         step = _step(request.args.get("step") or "welcome")
+        # V2: tài khoản email đã thay bước «quản trị» và «license».
+        if app.extensions.get("adflow_flags", {}).get("email_login") and step in ("welcome", "admin", "license"):
+            step = "connect"
         if store.get_setting("must_set_admin_password") == "1" and step != "admin":
             return redirect(url_for("onboarding", step="admin"))
         if step == "done" and store.get_setting("must_set_admin_password") != "1":
