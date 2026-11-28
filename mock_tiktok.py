@@ -1397,13 +1397,17 @@ def create_mock_app() -> Flask:
     @app.post("/open_api/v1.3/bc/pixel/link/update/")
     def pixel_link():
         body = request.get_json(force=True, silent=True) or {}
-        pixel_id = str(body.get("pixel_id") or body.get("pixel_code") or "")
+        code = str(body.get("pixel_code") or "")
         advertiser_ids = [str(item) for item in body.get("advertiser_ids") or []]
         relation = body.get("relation_status") or "LINK"
-        if not pixel_id or not advertiser_ids:
-            return _err("Thiếu pixel_id hoặc advertiser_ids")
+        # TikTok thật: bắt buộc pixel_code (mã chữ), không nhận pixel_id.
+        if not code or not advertiser_ids or not body.get("bc_id"):
+            return _err("pixel_code: Missing data for required field.", 40002)
         with _lock:
-            pixel = next((row for row in STATE["pixels"] if str(row.get("pixel_id")) == pixel_id), None)
+            pixel = next((row for row in STATE["pixels"] if str(row.get("pixel_code")) == code), None)
+            if pixel is None:
+                return _err("Pixel not found", 40002)
+            pixel_id = str(pixel.get("pixel_id"))
             owner = (pixel or {}).get("bc_id") or ""
             owners = {str(row["advertiser_id"]): row.get("bc_id") for row in STATE["advertisers"]}
             if owner and any(owners.get(adv) and owners.get(adv) != owner for adv in advertiser_ids):

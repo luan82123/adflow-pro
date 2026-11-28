@@ -1509,6 +1509,8 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         except TikTokError as exc:
             return jsonify({"ok": False, "error": redact(str(exc))}), 400
         accounts = {str(row["advertiser_id"]): row for row in store.list_accounts()}
+        # Pixel có thể đã được thêm tay trên TikTok sau lần Làm mới cuối: đọc lại trước khi liên kết.
+        _refresh_account_pixels(_advs_missing_pixel(spec, ids))
         pixels = store.list_pixels()
         identities = store.list_identities()
         template_pixel = str((spec.get("adgroup") or {}).get("pixel_id") or "")
@@ -1562,9 +1564,10 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
                         else "Business Center của TK này chưa có tài khoản TikTok nào. Thêm tài khoản TikTok vào BC trước."
                     )
         changed_pixels = False
+        linked_advs: list[str] = []
         for (pixel_id, bc_id), advs in pixel_plan.items():
             try:
-                api.bc_pixel_link_update({"bc_id": bc_id, "pixel_id": pixel_id, "advertiser_ids": advs, "relation_status": "LINK"})
+                _link_pixel(api, bc_id, pixel_id, advs)
             except TikTokError as exc:
                 for adv in advs:
                     results[adv]["errors"].append("Chưa liên kết được pixel: " + redact(str(exc)))
@@ -1575,9 +1578,12 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
                     name = row.get("name") or row.get("pixel_name") or pixel_id
             for adv in advs:
                 results[adv]["done"].append(f"Đã liên kết pixel {name}")
+            linked_advs.extend(advs)
             changed_pixels = True
         if changed_pixels:
             store.replace_pixels(pixels)
+            # Lấy ID pixel thật (số) của TKQC vừa liên kết để nhóm quảng cáo dùng đúng pixel.
+            _refresh_account_pixels(linked_advs)
         if new_identities:
             keys = {(str(r.get("advertiser_id")), str(r.get("identity_id"))) for r in new_identities}
             kept = [r for r in identities if (str(r.get("advertiser_id")), str(r.get("identity_id"))) not in keys]
@@ -1605,14 +1611,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         if not allowed:
             return jsonify({"ok": False, "error": "Chỉ chia sẻ pixel cho tài khoản cùng Business Center.", "rejected": rejected}), 400
         try:
-            client().bc_pixel_link_update(
-                {
-                    "bc_id": owner_bc,
-                    "pixel_id": pixel_id,
-                    "advertiser_ids": allowed,
-                    "relation_status": "LINK",
-                }
-            )
+            _link_pixel(client(), owner_bc, pixel_id, allowed)
         except TikTokError as exc:
             return jsonify({"ok": False, "error": redact(str(exc))}), 400
         links = set(pixel.get("linked_advertiser_ids") or [])
@@ -1625,6 +1624,87 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         store.replace_pixels(current)
         store.audit("pixel_share", pixel_id, _actor(), request.remote_addr or "")
         return jsonify({"ok": True, "linked_advertiser_ids": pixel["linked_advertiser_ids"]})
+
+    def _refresh_account_pixels(advs, budget: float = 25.0) -> int:
+        """Đọc /pixel/list/ ngay cho các TKQC (pixel thêm tay trên TikTok sau lần Làm mới cuối vẫn được nhận)."""
+        from concurrent.futures import ThreadPoolExecutor, wait
+
+        wanted = [str(a) for a in dict.fromkeys(advs or []) if str(a)][:300]
+        if not wanted or _sandbox_notice():
+            return 0
+        try:
+            api = client()
+        except TikTokError:
+            return 0
+        accounts = {str(row["advertiser_id"]): row for row in store.list_accounts()}
+
+        def one(adv: str):
+            return adv, _response_rows(api.pixel_list(adv), "pixels", "list", dicts=True)
+
+        pool = ThreadPoolExecutor(max_workers=8)
+        futures = [pool.submit(one, adv) for adv in wanted]
+        done, _pending = wait(futures, timeout=budget)
+        pool.shutdown(wait=False, cancel_futures=True)
+        found: dict[str, dict] = {}
+        for future in done:
+            try:
+                adv, rows = future.result()
+            except Exception as exc:  # TKQC lỗi quyền / mạng: bỏ qua, giữ pixel đã lưu
+                _log.info("pixel refresh skipped: %s", redact(str(exc))[:200])
+                continue
+            for row in rows:
+                pid = str(row.get("pixel_id") or "").strip()
+                if not pid:
+                    continue
+                prev = found.get(pid)
+                if prev is None:
+                    item = dict(row)
+                    item["advertiser_id"] = adv
+                    item["bc_id"] = str((accounts.get(adv) or {}).get("bc_id") or "")
+                    item["linked_advertiser_ids"] = [adv]
+                    found[pid] = item
+                else:
+                    prev["linked_advertiser_ids"] = sorted(set(prev.get("linked_advertiser_ids") or []) | {adv})
+        if found:
+            store.replace_pixels(merge_pixel_rows(store.list_pixels(), found))
+        return len(found)
+
+    def _advs_missing_pixel(spec, advs) -> list[str]:
+        campaign = (spec or {}).get("campaign") or {}
+        requirement = builder.pixel_requirement(
+            campaign.get("objective_type") or "",
+            ((spec or {}).get("adgroup") or {}).get("promotion_target_type") or "",
+            campaign.get("campaign_product_source") or "",
+        )
+        if requirement == "hidden":
+            return []
+        pixels = store.list_pixels()
+        return [str(adv) for adv in advs if not builder.pixels_for_account(pixels, str(adv))]
+
+    def _pixel_code(api, pixel_id) -> str:
+        pid = str(pixel_id or "").strip()
+        row = next((r for r in store.list_pixels() if str(r.get("pixel_id")) == pid), None) or {}
+        code = str(row.get("pixel_code") or "").strip()
+        if code:
+            return code
+        for adv in sorted(builder.pixel_links(row)) if row else []:
+            try:
+                rows = _response_rows(api.pixel_list(adv), "pixels", "list", dicts=True)
+            except TikTokError:
+                continue
+            for item in rows:
+                if str(item.get("pixel_id")) == pid and item.get("pixel_code"):
+                    return str(item["pixel_code"])
+        return pid if _looks_like_pixel_code(pid) else ""
+
+    def _link_pixel(api, bc_id, pixel_id, advs, relation: str = "LINK"):
+        """/bc/pixel/link/update/ nhận pixel_code (mã chữ của pixel), không nhận pixel_id."""
+        code = _pixel_code(api, pixel_id)
+        if not code:
+            raise TikTokError("Không tìm được mã pixel (pixel_code). Bấm «Làm mới» rồi thử lại.")
+        return api.bc_pixel_link_update(
+            {"bc_id": str(bc_id or ""), "pixel_code": code, "advertiser_ids": [str(a) for a in advs], "relation_status": relation}
+        )
 
     @app.post("/api/pixels/reload")
     @feature_required("wizard")
@@ -1714,19 +1794,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
                     errors.append(f"Hết thời gian: mới đọc {read}/{len(acc_by_id)} TKQC. Bấm lại để đọc tiếp.")
                     break
         # Gộp với Pixel đã lưu (không xoá Pixel cũ khi lần này đọc thiếu).
-        merged = {str(row["pixel_id"]): row for row in store.list_pixels()}
-        for pid, item in found.items():
-            if not pid:
-                continue
-            old = merged.get(pid)
-            if old:
-                links = set(old.get("linked_advertiser_ids") or []) | set(item.get("linked_advertiser_ids") or [])
-                if item.get("advertiser_id"):
-                    links.add(str(item["advertiser_id"]))
-                item = {**old, **{k: v for k, v in item.items() if v not in (None, "", [])}}
-                item["linked_advertiser_ids"] = sorted(links)
-            merged[pid] = item
-        store.replace_pixels(list(merged.values()))
+        store.replace_pixels(merge_pixel_rows(store.list_pixels(), found))
         pixels = store.list_pixels()
         store.audit("pixels_reload", f"{len(found)} pixel, {read}/{len(acc_by_id)} TKQC, {len(errors)} lỗi", _actor(), request.remote_addr or "")
         return jsonify(
@@ -1797,6 +1865,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         account = next((row for row in store.list_accounts() if str(row["advertiser_id"]) == adv), None)
         if account is None:
             return jsonify({"ok": False, "blocked": True, "errors": ["Không có tài khoản này."]}), 400
+        _refresh_account_pixels(_advs_missing_pixel(spec, [adv]), budget=10.0)
         pixels = store.list_pixels()
         identities = store.list_identities()
         posted_pixel = (request.form.get("pixel_id") or "").strip()
@@ -1863,6 +1932,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             spec = builder.empty_spec()
         selected = session.get("selected") or []
         accounts = [row for row in store.list_accounts() if not selected or row["advertiser_id"] in selected]
+        _refresh_account_pixels(_advs_missing_pixel(spec, [row["advertiser_id"] for row in accounts]))
         pixels = store.list_pixels()
         identities = store.list_identities()
         opts = []
@@ -1976,6 +2046,8 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         accounts = {row["advertiser_id"]: row for row in store.list_accounts()}
         if posted_adv or posted_ids or posted_enabled:
             enabled = [adv for adv in enabled if adv in accounts]
+        if not dry_run:
+            _refresh_account_pixels(_advs_missing_pixel(spec, enabled))
         pixel_rows = store.list_pixels()
         identities = store.list_identities()
         from guard import check_spec, load_guard
@@ -4403,7 +4475,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             flash("Chỉ chia sẻ pixel cho tài khoản cùng Business Center.")
             return redirect(url_for("assets_pixels", bc_id=body["bc_id"]))
         try:
-            client().bc_pixel_link_update(body)
+            _link_pixel(client(), body["bc_id"], body["pixel_id"], body["advertiser_ids"], body["relation_status"])
             sync_from_tiktok()
             flash("Đã cập nhật liên kết pixel.")
         except Exception as exc:
@@ -4433,7 +4505,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             "relation_status": "UNLINK",
         }
         try:
-            client().bc_pixel_link_update(body)
+            _link_pixel(client(), body["bc_id"], body["pixel_id"], body["advertiser_ids"], body["relation_status"])
             sync_from_tiktok()
             flash("Đã gỡ pixel khỏi tài khoản.")
         except Exception as exc:
@@ -5574,6 +5646,8 @@ def _collect_bc_pixels(api, bc_id: str) -> list[dict]:
             added += 1
             item = {key: value for key, value in row.items() if key not in ("asset_id", "asset_name", "asset_type")}
             item["pixel_id"] = pixel_id
+            if not item.get("pixel_code") and _looks_like_pixel_code(pixel_id):
+                item["pixel_code"] = pixel_id
             item["name"] = str(row.get("name") or row.get("pixel_name") or row.get("asset_name") or pixel_id)
             item["bc_id"] = str(bc_id)
             item.setdefault("advertiser_id", "")
@@ -5582,6 +5656,54 @@ def _collect_bc_pixels(api, bc_id: str) -> list[dict]:
         if not added or len(rows) < 50:
             break
     return found
+
+
+def _looks_like_pixel_code(value) -> bool:
+    text = str(value or "").strip()
+    return bool(text) and not text.isdigit()
+
+
+def dedupe_pixels(rows: list[dict]) -> list[dict]:
+    """Pixel của BC (/bc/asset/get/) có thể chỉ có mã chữ (pixel_code) làm ID; /pixel/list/ của TKQC trả ID số
+    kèm pixel_code. Cùng một pixel thì giữ dòng ID số, gộp BC và các TKQC đã liên kết của dòng mã chữ vào đó."""
+    by_code: dict[str, dict] = {}
+    for row in rows:
+        code = str(row.get("pixel_code") or "").strip()
+        if code and not _looks_like_pixel_code(row.get("pixel_id")):
+            by_code.setdefault(code, row)
+    out: list[dict] = []
+    for row in rows:
+        pid = str(row.get("pixel_id") or "").strip()
+        code = str(row.get("pixel_code") or "").strip() or (pid if _looks_like_pixel_code(pid) else "")
+        real = by_code.get(code) if _looks_like_pixel_code(pid) else None
+        if real is not None and real is not row:
+            links = set(real.get("linked_advertiser_ids") or []) | set(row.get("linked_advertiser_ids") or [])
+            if row.get("advertiser_id"):
+                links.add(str(row["advertiser_id"]))
+            real["linked_advertiser_ids"] = sorted(str(x) for x in links if str(x))
+            if not real.get("bc_id") and row.get("bc_id"):
+                real["bc_id"] = row["bc_id"]
+            continue
+        out.append(row)
+    return out
+
+
+def merge_pixel_rows(stored: list[dict], found: dict[str, dict]) -> list[dict]:
+    """Gộp pixel vừa đọc vào pixel đã lưu, không làm mất TKQC đã liên kết (kể cả TKQC sở hữu cũ)."""
+    merged = {str(row["pixel_id"]): row for row in stored}
+    for pid, item in found.items():
+        if not pid:
+            continue
+        old = merged.get(pid)
+        if old:
+            links = set(old.get("linked_advertiser_ids") or []) | set(item.get("linked_advertiser_ids") or [])
+            for owner in (old.get("advertiser_id"), item.get("advertiser_id")):
+                if owner:
+                    links.add(str(owner))
+            item = {**old, **{k: v for k, v in item.items() if v not in (None, "", [])}}
+            item["linked_advertiser_ids"] = sorted(str(x) for x in links if str(x))
+        merged[pid] = item
+    return dedupe_pixels(list(merged.values()))
 
 
 def _collect_assets(api, bc_id: str) -> list[dict]:
@@ -6147,7 +6269,7 @@ def sync_catalog(api, store: Storage) -> list[str]:
             *secrets,
         )
     try:
-        store.replace_pixels(pixels)
+        store.replace_pixels(dedupe_pixels(pixels))
     except Exception as exc:
         _fail_section(warnings, "Không ghi được pixel", exc, *secrets)
     try:

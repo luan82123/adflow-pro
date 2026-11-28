@@ -28,8 +28,14 @@ def _setup(app, client, adv, bc_id):
     store = app.extensions["adflow"]["store"]
     # TK này mất hết pixel và tài khoản TikTok; BC còn 1 pixel cấp BC chưa liên kết.
     pixels = [p for p in store.list_pixels() if adv not in builder.pixel_links(p)]
-    bc_pixel = {"pixel_id": "7399000000000000077", "name": "Pixel BC", "bc_id": bc_id, "advertiser_id": "", "linked_advertiser_ids": [], "events": []}
+    # /bc/asset/get/ trả pixel của BC với mã chữ (pixel_code) làm ID; /pixel/list/ của TK trả ID số.
+    bc_pixel = {"pixel_id": "CBCPIXEL77", "name": "Pixel BC", "bc_id": bc_id, "advertiser_id": "", "linked_advertiser_ids": [], "events": []}
     store.replace_pixels(pixels + [bc_pixel])
+    with mock_tiktok._lock:
+        mock_tiktok.STATE["pixels"] = [r for r in mock_tiktok.STATE["pixels"] if r["advertiser_id"] != adv] + [
+            {"pixel_id": "7399000000000000077", "pixel_code": "CBCPIXEL77", "pixel_name": "Pixel BC", "bc_id": bc_id, "advertiser_id": "", "events": []}
+        ]
+        mock_tiktok.STATE["pixel_links"] = [r for r in mock_tiktok.STATE["pixel_links"] if adv not in r["advertiser_ids"]]
     store.replace_identities([r for r in store.list_identities() if str(r.get("advertiser_id")) != adv])
     with mock_tiktok._lock:
         mock_tiktok.STATE["identities"] = [r for r in mock_tiktok.STATE["identities"] if r["advertiser_id"] != adv]
@@ -56,7 +62,11 @@ def test_mapping_offers_autofix_and_links_pixel_and_tiktok_account(client, app, 
     monkeypatch.setattr(TikTokAPI, "bc_pixel_link_update", lambda self, body: links.append(body) or real(self, body))
     res = client.post("/bulk/autofix", data={"csrf": token, "ids": adv}).get_json()
     assert res["ok"] and res["fixed"] == 1 and res["failed"] == 0, res
-    assert links and links[0]["pixel_id"] == bc_pixel["pixel_id"] and links[0]["advertiser_ids"] == [adv]
+    assert links and links[0]["pixel_code"] == "CBCPIXEL77" and links[0]["advertiser_ids"] == [adv] and "pixel_id" not in links[0]
+    # Sau khi liên kết, app đọc lại pixel của TK: dùng ID số thật, không còn dòng mã chữ trùng.
+    mine_px = [p for p in store.list_pixels() if adv in builder.pixel_links(p)]
+    assert [p["pixel_id"] for p in mine_px] == ["7399000000000000077"]
+    assert not any(p["pixel_id"] == "CBCPIXEL77" for p in store.list_pixels())
     assign = mock_tiktok.STATE["tt_assigns"][-1]
     assert assign == {"bc_id": bc_id, "asset_id": "TTBC1001", "advertiser_id": adv}
     mine = [r for r in store.list_identities() if str(r.get("advertiser_id")) == adv]
@@ -95,3 +105,29 @@ def test_event_select_marks_active_events(client, app):
     _setup(app, client, adv, bc_id)
     page = client.get("/campaigns/new").get_data(as_text=True)
     assert "af-evt-dot" in page and "is-inactive" in page
+
+
+def test_pixel_added_on_tiktok_after_sync_is_seen_without_refresh(client, app):
+    """Phản hồi 28/11: pixel thêm tay vào TKQC sau khi cài app thì app không nhận."""
+    store = app.extensions["adflow"]["store"]
+    adv, bc_id = "7200000000000002001", "7100000000000001001"
+    token, _ = _setup(app, client, adv, bc_id)
+    with mock_tiktok._lock:  # khách thêm pixel trên TikTok Ads Manager, chưa bấm Làm mới trong app
+        mock_tiktok.STATE["pixels"].append({"pixel_id": "7399000000000000088", "pixel_code": "CMANUAL88", "pixel_name": "Pixel thêm tay",
+                                            "bc_id": bc_id, "advertiser_id": adv, "events": []})
+    html = client.get("/bulk-mapping").get_data(as_text=True)
+    assert "Pixel thêm tay" in html or "7399000000000000088" in html
+    assert any(p["pixel_id"] == "7399000000000000088" and adv in builder.pixel_links(p) for p in store.list_pixels())
+
+
+def test_dedupe_keeps_numeric_pixel_and_merges_links():
+    import app as appmod
+
+    rows = [
+        {"pixel_id": "CABC", "bc_id": "B1", "advertiser_id": "", "linked_advertiser_ids": ["A2"]},
+        {"pixel_id": "123", "pixel_code": "CABC", "advertiser_id": "A1", "linked_advertiser_ids": ["A1"]},
+        {"pixel_id": "999", "pixel_code": "COTHER", "advertiser_id": "A3"},
+    ]
+    out = appmod.dedupe_pixels(rows)
+    assert [r["pixel_id"] for r in out] == ["123", "999"]
+    assert out[0]["linked_advertiser_ids"] == ["A1", "A2"] and out[0]["bc_id"] == "B1"

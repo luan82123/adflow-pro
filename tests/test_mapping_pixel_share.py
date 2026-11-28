@@ -29,7 +29,12 @@ def test_lead_gen_mapping_shows_pixel_column_and_offers_bc_share(client, app):
     bc_id = next(str(a.get("bc_id")) for a in accounts if a.get("bc_id"))
     members = [a["advertiser_id"] for a in accounts if str(a.get("bc_id")) == bc_id][:3]
     pixels = [p for p in store.list_pixels() if not set(p.get("linked_advertiser_ids") or []) & set(members) and str(p.get("advertiser_id") or "") not in members]
-    shared = {"pixel_id": "7399000000000000001", "name": "KUME lOVE tiktok", "bc_id": bc_id, "advertiser_id": "", "linked_advertiser_ids": [], "events": []}
+    shared = {"pixel_id": "7399000000000000001", "pixel_code": "CKUMELOVE01", "name": "KUME lOVE tiktok", "bc_id": bc_id, "advertiser_id": "", "linked_advertiser_ids": [], "events": []}
+    import pytest as _pytest
+    from tiktok_api import TikTokAPI as _API
+
+    _empty = _pytest.MonkeyPatch()
+    _empty.setattr(_API, "pixel_list", lambda self, adv, *a, **k: {"pixels": []})  # TikTok: các TK này thật sự chưa có pixel
     store.replace_pixels(pixels + [shared])
     _lead_draft(app, shared["pixel_id"])
     token = _csrf(client)
@@ -61,6 +66,8 @@ def test_lead_gen_mapping_shows_pixel_column_and_offers_bc_share(client, app):
         mp.undo()
     assert done.get_json()["ok"] is True
     assert calls and calls[0]["relation_status"] == "LINK"
+    assert calls[0]["pixel_code"] == "CKUMELOVE01" and "pixel_id" not in calls[0]
     after = client.get("/bulk-mapping").get_data(as_text=True)
     assert "không thuộc TK này" not in after
     assert 'id="pixel-share-btn"' not in after
+    _empty.undo()

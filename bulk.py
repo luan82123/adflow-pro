@@ -7,6 +7,7 @@ import copy
 from contextlib import nullcontext
 import hashlib
 import json
+import logging
 import math
 import os
 import threading
@@ -514,6 +515,15 @@ def ensure_carousel_images(store, api: TikTokAPI, spec: dict, advertiser_id: str
         found.append(image_id)
     ad["image_ids"] = found
     return None
+
+
+_log = logging.getLogger("adflow.bulk")
+SUBMISSION_RETRY_WAITS = (5.0, 15.0)
+
+
+def is_submission_failed(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return "submission failed" in text and "try again" in text
 
 
 AUTO_MUSIC_KEYWORDS = ("background music", "upbeat")
@@ -1360,20 +1370,31 @@ class ItemRunner:
                 raise builder.SalesPayloadError(problem)
         import money_gateway
 
-        try:
-            return money_gateway.call(
-                api,
-                method_name,
-                body,
-                intent=self._money_intent("create", str(body.get("advertiser_id") or ""), kind),
-            )
-        except TikTokError as exc:
-            if not getattr(exc, "in_progress", False):
-                raise
-            found = self._adopt_level(api, kind, body, created)
-            if not found:
-                raise
-            return found
+        attempt = 0
+        while True:
+            try:
+                return money_gateway.call(
+                    api,
+                    method_name,
+                    body,
+                    intent=self._money_intent("create", str(body.get("advertiser_id") or ""), kind),
+                )
+            except TikTokError as exc:
+                if getattr(exc, "in_progress", False):
+                    found = self._adopt_level(api, kind, body, created)
+                    if not found:
+                        raise
+                    return found
+                # Phản hồi 28/11: «Error: Submission failed. Try again» khi tạo quảng cáo là lỗi tạm của TikTok.
+                # Đối soát trước (không tạo trùng), chưa có thì gửi lại tối đa 2 lần.
+                if kind != "ad" or attempt >= len(SUBMISSION_RETRY_WAITS) or not is_submission_failed(exc):
+                    raise
+                _log.warning("TikTok %s: «%s» (request_id %s), thử lại lần %d", method_name, str(exc)[:120], getattr(exc, "request_id", ""), attempt + 1)
+                time.sleep(SUBMISSION_RETRY_WAITS[attempt])
+                attempt += 1
+                found = self._adopt_level(api, kind, body, created)
+                if found:
+                    return found
 
     def _note(self, created: dict, checkpoint) -> None:
         if checkpoint:
