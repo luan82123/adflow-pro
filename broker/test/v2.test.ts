@@ -140,3 +140,21 @@ describe("v2 admin setup", () => {
     expect(noCode.status).toBe(303);
   });
 });
+
+describe("v2 admin setup code from d1", () => {
+  it("code stored in app_settings works once and is removed", async () => {
+    await sql(["DELETE", "FROM", "admins"].join(" "));
+    await sql("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('admin_setup_code', 'ma-trong-d1-123456')");
+    const res = await handleV2(
+      new Request(BASE + "/admin/khoi-tao", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded", origin: BASE, "cf-connecting-ip": "6.6.6.6" },
+        body: new URLSearchParams({ code: "ma-trong-d1-123456", email: "chu@example.com", password: "QuanTri#2026", again: "QuanTri#2026" }).toString(),
+      }),
+      bindings,
+    );
+    expect(res.status).toBe(303);
+    const left = await bindings.LICENSE_DB.prepare("SELECT COUNT(*) AS n FROM app_settings WHERE key = 'admin_setup_code'").bind().first();
+    expect((left as { n: number }).n).toBe(0);
+  });
+});

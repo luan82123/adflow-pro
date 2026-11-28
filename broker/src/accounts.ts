@@ -59,7 +59,7 @@ export function normalizeEmail(raw: unknown): string {
 }
 
 export function clean(raw: unknown, max: number): string {
-  return String(raw ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max);
+  return String(raw ?? "").replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, max);
 }
 
 export function randomToken(bytes = 32): string {

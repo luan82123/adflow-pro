@@ -822,12 +822,13 @@ async function v2Refresh(request, env) {
   return statusBody(env, acc, iid);
 }
 async function adminSetup(request, env) {
-  const code = (env.ADMIN_SETUP_CODE || "").trim();
+  const stored = await db(env).prepare("SELECT value FROM app_settings WHERE key = 'admin_setup_code'").bind().first();
+  const code = (env.ADMIN_SETUP_CODE || "").trim() || String(stored?.value || "").trim();
   const count = await db(env).prepare("SELECT COUNT(*) AS n FROM admins").bind().first();
   if (Number(count?.n || 0) > 0 || code.length < 12) return redirect("/admin");
   const view = (error = "", email2 = "") => page(
     "T\u1EA1o qu\u1EA3n tr\u1ECB",
-    `<div class="card narrow"><h1>T\u1EA1o t\xE0i kho\u1EA3n qu\u1EA3n tr\u1ECB</h1><p class="sub">Ch\u1EC9 l\xE0m m\u1ED9t l\u1EA7n. Xong th\xEC xo\xE1 bi\u1EBFn ADMIN_SETUP_CODE tr\xEAn Cloudflare.</p>${msg("err", error)}
+    `<div class="card narrow"><h1>T\u1EA1o t\xE0i kho\u1EA3n qu\u1EA3n tr\u1ECB</h1><p class="sub">Ch\u1EC9 l\xE0m m\u1ED9t l\u1EA7n. M\xE3 ch\u1EC9 d\xF9ng \u0111\u01B0\u1EE3c m\u1ED9t l\u1EA7n.</p>${msg("err", error)}
 <form method="post" action="/admin/khoi-tao"><label for="code">M\xE3 kh\u1EDFi t\u1EA1o (ADMIN_SETUP_CODE)</label><input id="code" name="code" type="password" required>
 <label for="email">Email qu\u1EA3n tr\u1ECB</label><input id="email" name="email" type="email" required value="${esc(email2)}">
 <label for="password">M\u1EADt kh\u1EA9u (\xEDt nh\u1EA5t 8 k\xFD t\u1EF1)</label><input id="password" name="password" type="password" required minlength="8" autocomplete="new-password">
@@ -850,6 +851,7 @@ async function adminSetup(request, env) {
   const problem = passwordProblem(password, String(data.get("again") || ""), email);
   if (problem) return view(problem, email);
   await db(env).prepare("INSERT INTO admins (email, pass_hash) VALUES (?, ?)").bind(email, await hashPassword(password)).run();
+  await db(env).prepare("DELETE FROM app_settings WHERE key = 'admin_setup_code'").bind().run();
   return redirect("/admin");
 }
 async function handleV2(request, env) {

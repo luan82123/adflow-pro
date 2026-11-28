@@ -142,13 +142,15 @@ async function v2Refresh(request: Request, env: Env): Promise<Response> {
 
 /** Tạo quản trị đầu tiên: chỉ khi bảng admins trống và nhập đúng ADMIN_SETUP_CODE (secret người bán tự đặt). */
 async function adminSetup(request: Request, env: Env): Promise<Response> {
-  const code = (env.ADMIN_SETUP_CODE || "").trim();
+  // Mã một lần: biến ADMIN_SETUP_CODE hoặc dòng app_settings 'admin_setup_code' (người bán đặt trong D1). Dùng xong bị xoá.
+  const stored = (await db(env).prepare("SELECT value FROM app_settings WHERE key = 'admin_setup_code'").bind().first()) as { value: string } | null;
+  const code = ((env.ADMIN_SETUP_CODE || "").trim() || String(stored?.value || "").trim());
   const count = (await db(env).prepare("SELECT COUNT(*) AS n FROM admins").bind().first()) as { n: number } | null;
   if (Number(count?.n || 0) > 0 || code.length < 12) return redirect("/admin");
   const view = (error = "", email = "") =>
     page(
       "Tạo quản trị",
-      `<div class="card narrow"><h1>Tạo tài khoản quản trị</h1><p class="sub">Chỉ làm một lần. Xong thì xoá biến ADMIN_SETUP_CODE trên Cloudflare.</p>${msg("err", error)}
+      `<div class="card narrow"><h1>Tạo tài khoản quản trị</h1><p class="sub">Chỉ làm một lần. Mã chỉ dùng được một lần.</p>${msg("err", error)}
 <form method="post" action="/admin/khoi-tao"><label for="code">Mã khởi tạo (ADMIN_SETUP_CODE)</label><input id="code" name="code" type="password" required>
 <label for="email">Email quản trị</label><input id="email" name="email" type="email" required value="${esc(email)}">
 <label for="password">Mật khẩu (ít nhất 8 ký tự)</label><input id="password" name="password" type="password" required minlength="8" autocomplete="new-password">
@@ -171,6 +173,7 @@ async function adminSetup(request: Request, env: Env): Promise<Response> {
   const problem = passwordProblem(password, String(data.get("again") || ""), email);
   if (problem) return view(problem, email);
   await db(env).prepare("INSERT INTO admins (email, pass_hash) VALUES (?, ?)").bind(email, await hashPassword(password)).run();
+  await db(env).prepare("DELETE FROM app_settings WHERE key = 'admin_setup_code'").bind().run();
   return redirect("/admin");
 }
 
