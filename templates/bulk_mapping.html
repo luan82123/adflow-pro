@@ -92,7 +92,7 @@
         <select class="af-select af-input-sm" name="identity_{{ o.advertiser_id }}" style="min-width:150px;max-width:200px">
           {% for i in o.identities %}{% set push = '' if i.can_push_video is none else ('1' if i.can_push_video else '0') %}
             <option value="{{ i.identity_type }}|{{ i.identity_id }}|{{ i.identity_authorized_bc_id or '' }}|{{ push }}" {% if i.identity_id|string == a.identity_id %}selected{% endif %}>
-              {{ i.display_name or i.identity_id }} ({{ i.identity_type }}){% if i.can_push_video == false %} – không đăng được video{% endif %}</option>
+              {{ i.display_name or i.identity_id }} ({{ i.identity_type }}){% if i.can_push_video == false or (i.available_status and i.available_status != 'AVAILABLE') %} – không đăng được bài{% endif %}</option>
           {% endfor %}
         </select>{% else %}<span class="af-badge af-badge-err">Không có tài khoản TikTok</span>{% endif %}</td>
       {% endif %}

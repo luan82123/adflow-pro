@@ -1828,6 +1828,31 @@ def spec_for_account(spec: dict, account: dict, override_budget=None) -> tuple[d
     return out, error
 
 
+IDENTITY_STATUS_TEXT = {
+    "NO_VALID_BIND_ACCOUNT": "kênh không còn liên kết hợp lệ với TKQC",
+    "SCOPE_UNAVAILABLE": "kênh chưa cấp đủ quyền cho quảng cáo",
+    "IS_PRIVATE_ACCOUNT": "kênh TikTok đang để riêng tư",
+    "NOT_BUSINESS_ACCOUNT": "kênh không phải tài khoản doanh nghiệp (Business Account)",
+}
+
+
+def identity_problem(row: dict) -> str:
+    """Câu lỗi khi kênh TT_USER/BC_AUTH_TT không đăng được quảng cáo mới; rỗng khi dùng được (hoặc chưa rõ)."""
+    if str(row.get("identity_type") or "") not in PUSH_IDENTITY_TYPES:
+        return ""
+    name = str(row.get("display_name") or row.get("identity_id") or "")
+    status = str(row.get("available_status") or "").strip().upper()
+    if status and status != "AVAILABLE":
+        reason = IDENTITY_STATUS_TEXT.get(status, f"trạng thái {status}")
+        return (f"Kênh «{name}» không dùng được để chạy quảng cáo: {reason}. "
+                "Chọn kênh khác, hoặc cấp lại quyền cho kênh trên TikTok Ads Manager rồi bấm Làm mới.")
+    flag = row.get("can_push_video")
+    if flag is False or str(flag).lower() in ("0", "false"):
+        return (f"Kênh «{name}» chưa cho phép đăng video/ảnh quảng cáo (TikTok báo can_push_video = false). "
+                "Chọn kênh khác, hoặc liên kết lại kênh với quyền đăng bài rồi bấm Làm mới.")
+    return ""
+
+
 def resolve_identity(spec: dict, account: dict, identities: list, posted=None):
     """Identity của đúng tài khoản. Trả dict hoặc câu lỗi."""
     ad = (spec or {}).get("ad") or {}
@@ -1841,13 +1866,12 @@ def resolve_identity(spec: dict, account: dict, identities: list, posted=None):
     carousel = str(ad.get("ad_format") or "") == "CAROUSEL_ADS"
 
     def _can_push(row) -> bool:
-        # Chỉ siết với carousel (bài ảnh mới). Video giữ hành vi cũ đã chạy thật với AUTH_CODE.
-        if not carousel:
-            return True
-        if str(row.get("identity_type") or "") not in PUSH_IDENTITY_TYPES:
-            return False
-        flag = row.get("can_push_video")
-        return flag is None or flag is True or str(flag).lower() in ("1", "true")
+        # Phản hồi 28/11: TikTok trả «Submission failed» khi kênh TT_USER/BC_AUTH_TT không còn quyền đăng bài
+        # (can_push_video=false hoặc available_status khác AVAILABLE). App luôn đăng ảnh/video mới nên kiểm cả video.
+        if str(row.get("identity_type") or "") in PUSH_IDENTITY_TYPES:
+            return not identity_problem(row)
+        # AUTH_CODE: video giữ hành vi cũ đã chạy thật; carousel (ảnh mới) thì không được.
+        return not carousel
 
     if posted:
         parts = str(posted).split("|")
@@ -1861,10 +1885,15 @@ def resolve_identity(spec: dict, account: dict, identities: list, posted=None):
         if not match or not identity_id:
             return "Identity không thuộc tài khoản này."
         if not _can_push(match):
-            # AUTH_CODE không bao giờ đăng được carousel (thường là lựa chọn mặc định cũ của dòng, vd «Chạy lại»
-            # một lượt tạo trước bản sửa). Có tài khoản liên kết thì dùng nó; không có mới báo lỗi.
-            fallback = next((row for row in owned if _can_push(row)), None)
+            # Kênh đã chọn không đăng được (AUTH_CODE với carousel, hoặc kênh mất quyền đăng). Có kênh khác dùng được
+            # thì dùng kênh đó (ưu tiên kênh liên kết); không có mới báo lỗi, trước khi tạo chiến dịch.
+            usable = sorted((row for row in owned if _can_push(row)),
+                            key=lambda row: 0 if str(row.get("identity_type") or "") in PUSH_IDENTITY_TYPES else 1)
+            fallback = usable[0] if usable else None
             if fallback is None:
+                problem = identity_problem(match)
+                if problem:
+                    return problem
                 return ("Tài khoản TikTok đã chọn chỉ là mã ủy quyền bài đăng (AUTH_CODE), không đăng được carousel ảnh mới. "
                         "Hãy liên kết tài khoản TikTok với TKQC hoặc Business Center.")
             return {
@@ -1889,6 +1918,9 @@ def resolve_identity(spec: dict, account: dict, identities: list, posted=None):
         return "Không có tài khoản TikTok"
     pushable = [row for row in owned if _can_push(row)]
     if not pushable:
+        problems = [identity_problem(row) for row in owned if identity_problem(row)]
+        if problems:
+            return problems[0]
         return ("Carousel ảnh cần tài khoản TikTok liên kết (TT_USER/BC_AUTH_TT); TKQC này chỉ có mã ủy quyền "
                 "bài đăng (AUTH_CODE). Liên kết tài khoản TikTok với TKQC hoặc Business Center rồi đồng bộ lại.")
     # Tự chọn: ưu tiên tài khoản TikTok liên kết (TT_USER/BC_AUTH_TT) hơn mã ủy quyền AUTH_CODE

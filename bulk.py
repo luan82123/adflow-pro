@@ -533,6 +533,61 @@ def _log_create_failure(method_name: str, body: dict, exc: Exception) -> None:
     )
 
 
+def submission_failed_hint(api, body: dict) -> str:
+    """Sau khi thử lại vẫn «Submission failed»: đọc lại kênh TikTok của TKQC để nói rõ nguyên nhân thường gặp."""
+    creative = ((body.get("creatives") or [{}])[0]) if isinstance(body, dict) else {}
+    adv = str((body or {}).get("advertiser_id") or "")
+    ident = str(creative.get("identity_id") or "")
+    base = "TikTok từ chối tạo quảng cáo («Submission failed. Try again.»)."
+    try:
+        rows = (api.identity_get(adv) or {}).get("identity_list") or []
+    except Exception:
+        rows = []
+    row = next((r for r in rows if isinstance(r, dict) and str(r.get("identity_id")) == ident), None)
+    if row is not None:
+        problem = builder.identity_problem(row)
+        if problem:
+            return f"{base} {problem}"
+    return (f"{base} Thường do kênh TikTok «{creative.get('display_name') or ident or '?'}» chưa được cấp quyền đăng bài quảng cáo "
+            "cho TKQC này, hoặc ảnh/video/nhạc chưa duyệt xong. Thử chọn kênh khác ở cột «Tài khoản TikTok» rồi chạy lại.")
+
+
+def _fallback_music(api, body: dict) -> str:
+    """Nhạc TikTok gợi ý theo chính các ảnh carousel (khác nhạc đang gửi). Rỗng khi không phải carousel có nhạc."""
+    creative = ((body.get("creatives") or [{}])[0]) if isinstance(body, dict) else {}
+    current = str(creative.get("music_id") or "")
+    images = [str(x) for x in (creative.get("image_ids") or []) if str(x).strip()]
+    if not current or not images:
+        return ""
+    probe = {"ad": {"ad_format": "CAROUSEL_ADS", "image_ids": images, "music_id": ""}}
+    try:
+        if ensure_carousel_music(api, probe, str(body.get("advertiser_id") or "")):
+            return ""
+    except Exception:
+        return ""
+    picked = str(probe["ad"].get("music_id") or "")
+    return picked if picked and picked != current else ""
+
+
+def _fallback_identity(api, body: dict) -> dict | None:
+    """Kênh khác của TKQC còn đăng được bài (ưu tiên kênh BC), khác kênh đang gửi."""
+    creative = ((body.get("creatives") or [{}])[0]) if isinstance(body, dict) else {}
+    current = str(creative.get("identity_id") or "")
+    adv = str((body or {}).get("advertiser_id") or "")
+    try:
+        rows = (api.identity_get(adv) or {}).get("identity_list") or []
+    except Exception:
+        return None
+    usable = [r for r in rows if isinstance(r, dict) and str(r.get("identity_id") or "") and str(r.get("identity_id")) != current
+              and str(r.get("identity_type") or "") in builder.PUSH_IDENTITY_TYPES and not builder.identity_problem(r)]
+    usable.sort(key=lambda r: 0 if str(r.get("identity_type")) == "BC_AUTH_TT" else 1)
+    if not usable:
+        return None
+    row = usable[0]
+    return {"identity_id": str(row["identity_id"]), "identity_type": str(row.get("identity_type") or ""),
+            "identity_authorized_bc_id": str(row.get("identity_authorized_bc_id") or ""), "display_name": row.get("display_name") or ""}
+
+
 def is_submission_failed(exc: Exception) -> bool:
     text = str(exc).lower()
     return "submission failed" in text and "try again" in text
@@ -1306,7 +1361,7 @@ class ItemRunner:
             })
         else:
             request_id = getattr(api, "last_request_id", "") or ""
-            warnings = self._sweep_extras(api, advertiser_id, bodies, created)
+            warnings = list(created.pop("_notes", None) or []) + list(self._sweep_extras(api, advertiser_id, bodies, created) or [])
             return finish({"ok": True, "dry_run": False, "created": created, "payloads": bodies, "warnings": warnings, "request_id": request_id})
         finally:
             _claim_owner.reset(owner)
@@ -1400,14 +1455,80 @@ class ItemRunner:
                     return found
                 # Phản hồi 28/11: «Error: Submission failed. Try again» khi tạo quảng cáo là lỗi tạm của TikTok.
                 # Đối soát trước (không tạo trùng), chưa có thì gửi lại tối đa 2 lần.
-                if kind != "ad" or attempt >= len(SUBMISSION_RETRY_WAITS) or not is_submission_failed(exc):
+                if kind != "ad" or not is_submission_failed(exc):
                     raise
+                if attempt >= len(SUBMISSION_RETRY_WAITS):
+                    rescued = self._submission_fallbacks(api, method_name, body, created)
+                    if rescued is not None:
+                        return rescued
+                    raise TikTokError(
+                        submission_failed_hint(api, body),
+                        code=getattr(exc, "code", None), request_id=getattr(exc, "request_id", ""),
+                    ) from exc
                 _log.warning("TikTok %s: «%s» (request_id %s), thử lại lần %d", method_name, str(exc)[:120], getattr(exc, "request_id", ""), attempt + 1)
                 time.sleep(SUBMISSION_RETRY_WAITS[attempt])
                 attempt += 1
                 found = self._adopt_level(api, kind, body, created)
                 if found:
                     return found
+
+    def _submission_fallbacks(self, api, method_name: str, body: dict, created: dict):
+        """Thử lại «Submission failed» không ăn thua (TikTok từ chối chính nội dung): đổi lần lượt phần hay bị từ chối
+        rồi gửi lại, mỗi biến thể một lần, đối soát trước mỗi lần để không tạo trùng.
+        1) Nhạc tải lên → nhạc TikTok gợi ý theo ảnh (nhạc tự tải có thể chưa duyệt xong).
+        2) Kênh TikTok đang chọn → kênh khác của TKQC còn quyền đăng bài.
+        3) Cả hai. Thành công thì ghi rõ đã đổi gì vào ghi chú của dòng."""
+        variants = []
+        first = ((body.get("creatives") or [{}])[0]) if isinstance(body, dict) else {}
+        if str(first.get("identity_type") or "") in builder.PUSH_IDENTITY_TYPES and (first.get("display_name") or first.get("avatar_icon_web_uri")):
+            # Tên/ảnh đại diện tuỳ chỉnh chỉ dành cho CUSTOMIZED_USER; gửi kèm kênh TikTok có thể bị từ chối.
+            variants.append(("tên hiển thị", None, None))
+        music = _fallback_music(api, body)
+        ident = _fallback_identity(api, body)
+        if music:
+            variants.append(("nhạc", music, None))
+        if ident:
+            variants.append(("kênh", None, ident))
+        if music and ident:
+            variants.append(("nhạc và kênh", music, ident))
+        for label, music_id, identity in variants:
+            trial = copy.deepcopy(body)
+            note_parts = []
+            for creative in trial.get("creatives") or []:
+                if str((identity or creative).get("identity_type") or "") in builder.PUSH_IDENTITY_TYPES:
+                    creative.pop("display_name", None)
+                    creative.pop("avatar_icon_web_uri", None)
+                if music_id:
+                    creative["music_id"] = music_id
+                if identity:
+                    creative["identity_id"] = identity["identity_id"]
+                    creative["identity_type"] = identity["identity_type"]
+                    if identity.get("identity_authorized_bc_id"):
+                        creative["identity_authorized_bc_id"] = identity["identity_authorized_bc_id"]
+                    else:
+                        creative.pop("identity_authorized_bc_id", None)
+            if label == "tên hiển thị":
+                note_parts.append("bỏ tên hiển thị tuỳ chỉnh (kênh TikTok tự dùng tên của kênh)")
+            if music_id:
+                note_parts.append("dùng nhạc TikTok gợi ý thay nhạc tải lên")
+            if identity:
+                note_parts.append(f"đăng bằng kênh «{identity.get('display_name') or identity['identity_id']}»")
+            found = self._adopt_level(api, "ad", body, created)
+            if found:
+                return found
+            try:
+                import money_gateway
+
+                out = money_gateway.call(api, method_name, trial,
+                                         intent=self._money_intent("create", str(trial.get("advertiser_id") or ""), "ad"))
+            except TikTokError as exc:
+                _log_create_failure(method_name + f" (đổi {label})", trial, exc)
+                continue
+            note = "TikTok từ chối nội dung gốc («Submission failed»); đã tạo quảng cáo khi " + " và ".join(note_parts) + "."
+            created.setdefault("_notes", []).append(note)
+            _log.warning("%s: %s", method_name, note)
+            return out
+        return None
 
     def _note(self, created: dict, checkpoint) -> None:
         if checkpoint:

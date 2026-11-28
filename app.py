@@ -1669,6 +1669,50 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             store.replace_pixels(merge_pixel_rows(store.list_pixels(), found))
         return len(found)
 
+    def _refresh_account_identities(advs, budget: float = 20.0) -> int:
+        """Đọc lại kênh TikTok (identity) ngay từ TikTok cho các TKQC sắp chạy: cập nhật quyền đăng bài
+        (can_push_video, available_status) và thêm kênh mới. Chỉ gộp, không xoá kênh đã lưu khi TikTok trả thiếu."""
+        from concurrent.futures import ThreadPoolExecutor, wait
+
+        wanted = [str(a) for a in dict.fromkeys(advs or []) if str(a)][:300]
+        if not wanted or _sandbox_notice():
+            return 0
+        try:
+            api = client()
+        except TikTokError:
+            return 0
+
+        def one(adv: str):
+            return adv, _response_rows(api.identity_get(adv), "identity_list", "list", dicts=True)
+
+        pool = ThreadPoolExecutor(max_workers=8)
+        futures = [pool.submit(one, adv) for adv in wanted]
+        done, _pending = wait(futures, timeout=budget)
+        pool.shutdown(wait=False, cancel_futures=True)
+        fresh: dict[tuple[str, str], dict] = {}
+        for future in done:
+            try:
+                adv, rows = future.result()
+            except Exception as exc:
+                _log.info("identity refresh skipped: %s", redact(str(exc))[:200])
+                continue
+            for row in rows:
+                stamped = _stamp_identity(row, adv)
+                key = (str(stamped.get("advertiser_id")), str(stamped.get("identity_id") or ""))
+                if key[1]:
+                    fresh[key] = stamped
+        if not fresh:
+            return 0
+        merged = []
+        for row in store.list_identities():
+            key = (str(row.get("advertiser_id")), str(row.get("identity_id") or ""))
+            if key in fresh:
+                merged.append({**row, **fresh.pop(key)})
+            else:
+                merged.append(row)
+        store.replace_identities(merged + list(fresh.values()))
+        return len(merged)
+
     def _advs_missing_pixel(spec, advs) -> list[str]:
         campaign = (spec or {}).get("campaign") or {}
         requirement = builder.pixel_requirement(
@@ -1933,6 +1977,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         selected = session.get("selected") or []
         accounts = [row for row in store.list_accounts() if not selected or row["advertiser_id"] in selected]
         _refresh_account_pixels(_advs_missing_pixel(spec, [row["advertiser_id"] for row in accounts]))
+        _refresh_account_identities([row["advertiser_id"] for row in accounts])
         pixels = store.list_pixels()
         identities = store.list_identities()
         opts = []
@@ -2048,6 +2093,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             enabled = [adv for adv in enabled if adv in accounts]
         if not dry_run:
             _refresh_account_pixels(_advs_missing_pixel(spec, enabled))
+            _refresh_account_identities(enabled)
         pixel_rows = store.list_pixels()
         identities = store.list_identities()
         from guard import check_spec, load_guard
