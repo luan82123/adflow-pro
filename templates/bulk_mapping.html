@@ -21,6 +21,24 @@
   </div>
 </div>
 {% if t.mode == 'legacy' %}{% include "_legacy_banner.html" %}{% endif %}
+{% if share %}
+<div class="af-alert af-alert-warning mb-4" id="pixel-share" role="status">
+  <div>
+    <b>{{ share.blocked }} tài khoản chưa có pixel «{{ share.name }}» của mẫu.</b>
+    {% if share.ids and share.allowed %}
+    Pixel này thuộc Business Center của các tài khoản, có thể chia sẻ ngay cho {{ share.ids|length }} tài khoản (giống Tài sản BC → Pixel → Thêm tài khoản trên Ads Manager).
+    <div class="mt-2 flex items-center gap-2">
+      <button type="button" class="af-btn af-btn-primary af-btn-sm" id="pixel-share-btn" data-url="{{ url_for('share_pixel_to_accounts') }}" data-pixel="{{ share.pixel_id }}" data-bc="{{ share.bc_id }}" data-ids="{{ share.ids|join(',') }}">Chia sẻ pixel cho {{ share.ids|length }} tài khoản</button>
+      <span class="text-sm" id="pixel-share-msg" role="status"></span>
+    </div>
+    {% elif share.ids %}
+    Gói hiện tại chưa có chức năng chia sẻ tài sản BC. Vào Ads Manager → Business Center → Tài sản → Pixel để thêm các tài khoản, rồi bấm «Làm mới» ở trang Tài khoản QC.
+    {% else %}
+    Pixel này không thuộc Business Center của các tài khoản nên không chia sẻ được. Sửa mẫu, chọn pixel mà các tài khoản này dùng được (hoặc tạo pixel trong từng tài khoản).
+    {% endif %}
+  </div>
+</div>
+{% endif %}
 <div class="af-alert af-alert-info mb-4">
   <span>Tool đã tự chọn pixel/sự kiện/tài khoản TikTok cho từng tài khoản quảng cáo. Kiểm tra lại rồi bấm <b>Kiểm tra trước</b> (không tạo gì) hoặc <b>Tạo thật</b>.
   Tài khoản không có pixel sẽ bị bỏ qua.</span>
@@ -31,7 +49,7 @@
 <div class="af-table-wrap mb-4">
 <table class="af-table">
   <thead><tr><th class="w-14"><label class="inline-flex items-center gap-1" title="Chọn / bỏ tất cả"><input type="checkbox" class="af-check" id="inc-all" checked> Chạy</label></th><th>Tài khoản</th><th class="whitespace-nowrap">Tiền tệ</th>
-    {% if t.objective == 'WEB_CONVERSIONS' %}<th>Pixel</th><th>Sự kiện tối ưu</th>{% endif %}
+    {% if show_pixel %}<th>Pixel</th>{% endif %}{% if show_event %}<th>Sự kiện tối ưu</th>{% endif %}
     {% if t.identity_mode == 'tiktok' %}<th>Tài khoản TikTok (identity)</th>{% endif %}<th>Cảnh báo</th></tr></thead>
   <tbody>
   {% for o in opts %}{% set a = o.auto or {} %}{% set blocked = o.precheck|length > 0 %}{% set warn_only = not blocked and o.errors|length > 0 %}
@@ -41,11 +59,13 @@
         <label class="af-hit"><input type="checkbox" class="af-check inc-chk" name="include_{{ o.advertiser_id }}" value="1" {% if not blocked %}checked{% endif %} aria-label="Chạy cho {{ o.name or o.advertiser_id }}"></label></td>
       <td><div class="font-medium">{{ o.name or '—' }}</div><code>{{ o.advertiser_id }}</code></td>
       <td>{{ o.currency or '?' }}<div class="text-xs text-gray-500 tabular-nums">{% set bud = t.budgets.get(o.currency or '', 0) %}{{ '{:,.0f}'.format(bud or 0) }}</div></td>
-      {% if t.objective == 'WEB_CONVERSIONS' %}
+      {% if show_pixel %}
       <td>{% if o.pixels %}
         <select class="af-select af-input-sm pixel-sel" name="pixel_{{ o.advertiser_id }}" data-adv="{{ o.advertiser_id }}" style="min-width:150px;max-width:200px">
           {% for p in o.pixels %}<option value="{{ p.pixel_id }}" data-events="{{ p.events|join(',') }}" {% if p.pixel_id == a.pixel_id %}selected{% endif %}>{{ p.pixel_name or p.pixel_id }}{% if p.activity_status %} ({{ p.activity_status }}){% endif %}</option>{% endfor %}
         </select>{% else %}<span class="af-badge af-badge-err">Không có pixel</span>{% endif %}</td>
+      {% endif %}
+      {% if show_event %}
       <td>{% if o.pixels %}
         <select class="af-select af-input-sm" name="event_{{ o.advertiser_id }}" id="event_{{ o.advertiser_id }}" data-selected="{{ a.optimization_event }}" data-template="{{ a.optimization_event }}" style="min-width:130px"></select>
         <div class="text-xs text-amber-700 mt-1" id="event_note_{{ o.advertiser_id }}" hidden></div>{% endif %}</td>
@@ -110,12 +130,12 @@ function recheck(adv) {
   const form = document.getElementById('bulk-start-form');
   const sel = document.querySelector('.pixel-sel[data-adv="' + adv + '"]');
   const ev = document.getElementById('event_' + adv);
-  if (!form || !sel || !ev || !form.dataset.rowCheck) return;
+  if (!form || !sel || !form.dataset.rowCheck) return;
   const body = new URLSearchParams();
   body.set('csrf', (form.querySelector('input[name=csrf]') || {}).value || '');
   body.set('advertiser_id', adv);
   body.set('pixel_id', sel.value);
-  body.set('event', ev.value);
+  body.set('event', ev ? ev.value : '');
   fetch(form.dataset.rowCheck, {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body})
     .then(response => response.json())
     .then(data => { if (data && data.ok) paintRow(adv, data); });
@@ -123,6 +143,7 @@ function recheck(adv) {
 document.querySelectorAll('.pixel-sel').forEach(sel => {
   const ev = document.getElementById('event_' + sel.dataset.adv);
   const note = document.getElementById('event_note_' + sel.dataset.adv);
+  if (!ev) { sel.addEventListener('change', () => recheck(sel.dataset.adv)); return; }
   const pixelEvents = () => (sel.selectedOptions[0].dataset.events || '').split(',').filter(Boolean);
   const fill = () => {
     const opts = pixelEvents();
@@ -147,6 +168,24 @@ document.querySelectorAll('.pixel-sel').forEach(sel => {
   ev.addEventListener('change', () => { ev.dataset.selected = ev.value; fill(); recheck(sel.dataset.adv); });
   fill();
 });
+(function(){
+  const btn = document.getElementById('pixel-share-btn'); if (!btn) return;
+  const msg = document.getElementById('pixel-share-msg');
+  const form = document.getElementById('bulk-start-form');
+  btn.addEventListener('click', () => {
+    btn.disabled = true; msg.textContent = 'Đang chia sẻ pixel trên TikTok…';
+    const body = new URLSearchParams();
+    body.set('csrf', (form.querySelector('input[name=csrf]') || {}).value || '');
+    body.set('pixel_id', btn.dataset.pixel); body.set('bc_id', btn.dataset.bc); body.set('ids', btn.dataset.ids);
+    fetch(btn.dataset.url, {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json'}, body})
+      .then(r => r.json().catch(() => ({ok: false, error: 'Máy chủ trả lời không đúng.'})))
+      .then(d => {
+        if (d && d.ok) { msg.textContent = 'Đã chia sẻ. Đang tải lại…'; location.assign(location.pathname); }
+        else { btn.disabled = false; msg.textContent = 'Chưa chia sẻ được: ' + ((d && d.error) || 'lỗi không rõ'); }
+      })
+      .catch(() => { btn.disabled = false; msg.textContent = 'Không gửi được yêu cầu. Thử lại.'; });
+  });
+})();
 (function(){
   const chks = Array.from(document.querySelectorAll('.inc-chk'));
   const cnt = document.getElementById('inc-count'), all = document.getElementById('inc-all');

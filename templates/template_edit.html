@@ -721,10 +721,19 @@
             <div class="flex-1 min-w-[10rem]"><label class="af-label" for="music-id" title="Gửi lên TikTok: music_id">Nhạc</label>
               <select class="af-select" name="music_id" id="music-id" data-endpoint="{{ url_for('music_api') if ui.has_ep('music_api') else '' }}">
                 <option value="AUTO" {% if not (t.music_id is defined and t.music_id) or t.music_id == 'AUTO' %}selected{% endif %}>Tự động — TikTok gợi ý nhạc theo ảnh</option>
-                {% if t.music_id is defined and t.music_id and t.music_id != 'AUTO' %}<option value="{{ t.music_id }}" selected>{{ t.music_id }}</option>{% endif %}
+                <option value="UPLOAD" {% if t.music_id is defined and t.music_id == 'UPLOAD' %}selected{% endif %}>Nhạc của tôi — tải file MP3 từ máy</option>
+                {% if t.music_id is defined and t.music_id and t.music_id not in ['AUTO', 'UPLOAD'] %}<option value="{{ t.music_id }}" selected>{{ t.music_id }}</option>{% endif %}
               </select></div>
             <input type="search" class="af-input !py-1.5 w-44" id="music-q" placeholder="Tìm nhạc theo tên…" aria-label="Tìm nhạc theo tên">
             <button type="button" class="af-btn af-btn-ghost af-btn-sm" id="music-load">Tải danh sách nhạc</button>
+          </div>
+          {% set mm = (t.music_media if t.music_media is defined else '') or '' %}{% set mrow = (media.get(mm|int) or media.get(mm|string)) if mm and media is defined else none %}
+          <div id="music-upload" class="mt-2 p-2 rounded-lg border border-gray-200 bg-gray-50" {% if not (t.music_id is defined and t.music_id == 'UPLOAD') %}hidden{% endif %}>
+            <input type="hidden" name="music_media" value="{{ mm }}">
+            {% if mrow %}<p class="text-sm mb-1">Đang dùng: <b>{{ mrow.filename }}</b> <span class="text-gray-500">({{ ((mrow.size or 0) / 1048576)|round(1) }} MB)</span></p>{% endif %}
+            <label class="af-label" for="new-music">{{ 'Đổi file nhạc' if mrow else 'Chọn file nhạc' }} (MP3, tối đa 10MB, dài từ 2 giây)</label>
+            <input type="file" class="af-input !py-1.5" name="new_music" id="new-music" accept=".mp3,audio/mpeg">
+            <p class="af-hint">Lúc tạo, AdFlow tự tải file này lên từng tài khoản quảng cáo (nhạc tự tải chỉ dùng được trong tài khoản đã tải) — chạy lại không tải lần nữa. Nhạc tự tải phát được cả trên TikTok và Pangle.</p>
           </div>
           <p class="af-hint" id="music-note">TikTok bắt buộc carousel có nhạc. Để «Tự động» thì lúc tạo, app lấy bản nhạc TikTok gợi ý theo chính bộ ảnh của từng tài khoản.</p>
         </div>
@@ -1412,6 +1421,13 @@
   }
   box.addEventListener('change', sync); sync();
   const btn = document.getElementById('music-load'), sel = document.getElementById('music-id'), note = document.getElementById('music-note');
+  const upBox = document.getElementById('music-upload');
+  if (sel && upBox) {
+    const syncUp = () => { upBox.hidden = sel.value !== 'UPLOAD'; };
+    sel.addEventListener('change', syncUp); syncUp();
+    const f = document.getElementById('new-music');
+    if (f) f.addEventListener('change', () => { if (f.files && f.files.length) { sel.value = 'UPLOAD'; syncUp(); } });
+  }
   if (!btn || !sel || !sel.getAttribute('data-endpoint')) return;
   const q = document.getElementById('music-q');
   if (q) q.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); btn.click(); } });

@@ -643,6 +643,24 @@ def create_mock_app() -> Flask:
             return _err("image_ids is required", 40002)
         return _ok({"list": [{"image_id": str(i), "image_url": f"https://mock.tiktokcdn.test/img/{i}.jpg"} for i in ids]})
 
+    @app.post("/open_api/v1.3/file/music/upload/")
+    def upload_music():
+        body = request.form.to_dict() if request.form else (request.get_json(silent=True) or {})
+        if body.get("music_scene") not in ("CREATIVE_ASSET", "CAROUSEL_ADS", "CATALOG_CAROUSEL"):
+            return _err("music_scene is invalid", 40002)
+        if body.get("upload_type") != "UPLOAD_BY_FILE" or not body.get("music_signature"):
+            return _err("music_signature is required", 40002)
+        upload = request.files.get("music_file")
+        if upload is None:
+            return _err("music_file is required", 40002)
+        data = upload.read()
+        import hashlib as _hashlib
+
+        if _hashlib.md5(data).hexdigest() != body.get("music_signature"):
+            return _err("music_signature mismatch", 40002)
+        STATE.setdefault("music_uploads", []).append({"advertiser_id": body.get("advertiser_id"), "file_name": body.get("file_name")})
+        return _ok({"music_id": _new_id("UMUSIC"), "file_name": body.get("file_name"), "sources": ["USER"]})
+
     @app.post("/open_api/v1.3/file/image/ad/upload/")
     def upload_image():
         body = request.get_json(silent=True) or (request.form.to_dict() if request.form else {})

@@ -21,7 +21,7 @@
   {% for row in rows %}
   <tr>
     <td class="font-medium">{{ row.filename }}</td>
-    <td>{{ row.kind or 'video' }}</td>
+    <td>{{ {'video': 'Video', 'image': 'Ảnh', 'music': 'Nhạc'}.get(row.kind or 'video', row.kind) }}</td>
     <td><code>{{ row.video_id or '—' }}</code></td>
     <td class="tabular-nums text-sm text-gray-500">{{ '%.1f'|format((row.size or 0) / 1048576) }} MB</td>
     <td class="text-right">

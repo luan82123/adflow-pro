@@ -58,3 +58,15 @@ def test_banner_shows_on_release_version(client, app, monkeypatch):
     store.set_setting("update_url", "https://drive.example.com/x.zip")
     html = client.get("/help").get_data(as_text=True)
     assert "update-banner" in html and "1.0.0-rc+bbbbbbb" in html and "Tải bản mới" in html
+
+
+def test_v2_never_offers_v1_as_update(client, app, monkeypatch):
+    import version
+
+    monkeypatch.setattr(version, "APP_VERSION", "2.0.0+aaaaaaa")
+    store = app.extensions["adflow"]["store"]
+    store.set_setting("update_version", "1.0.0-rc+625063f")
+    store.set_setting("update_url", "https://drive.example.com/v1.zip")
+    assert "update-banner" not in client.get("/help").get_data(as_text=True)
+    store.set_setting("update_version", "2.0.0+bbbbbbb")
+    assert "update-banner" in client.get("/help").get_data(as_text=True)

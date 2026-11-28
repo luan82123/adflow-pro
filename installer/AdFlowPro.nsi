@@ -1,6 +1,8 @@
 ; Bộ cài AdFlow Pro (bản desktop). Cài cho người dùng hiện tại, không cần quyền Administrator.
-; Biên dịch: makensis -DVERSION=1.0.0-rc+abc1234 -DSRC=<dist/AdFlowPro> -DICON=<assets/adflow.ico> -DOUTFILE=<Setup.exe> AdFlowPro.nsi
-; Dữ liệu khách (%LOCALAPPDATA%\AdFlowPro\data) không nằm trong thư mục cài, cài lại/gỡ đều không đụng tới.
+; Biên dịch: makensis -DVERSION=2.0.0+abc1234 -DSRC=<dist/AdFlowPro> -DICON=<assets/adflow.ico> -DOUTFILE=<Setup.exe> AdFlowPro.nsi
+; Version 2: lần đầu cài V2 trên máy đã có bản cũ thì xoá sạch bản cũ — gỡ chương trình cũ ở mọi chỗ đã biết và
+; chuyển dữ liệu cũ (%LOCALAPPDATA%\AdFlowPro\data) sang thư mục sao lưu AdFlowPro-SAOLUU-v1-<thời gian> (không xoá hẳn).
+; Dữ liệu V2 có dấu adflow-v2.marker: cài lại/cập nhật V2 sau đó KHÔNG đụng dữ liệu.
 
 Unicode true
 SetCompressor /SOLID lzma
@@ -32,15 +34,19 @@ OutFile "${OUTFILE}"
 InstallDir "$LOCALAPPDATA\Programs\AdFlowPro"
 ; Không nhớ chỗ cài cũ: máy thật cài ở ổ D (HDD) mở lần đầu sau khi để lâu mất 35 giây, ổ C (SSD) 0,2 giây.
 BrandingText "${APPNAME} ${VERSION}"
-VIProductVersion "1.0.0.0"
+VIProductVersion "2.0.0.0"
 VIAddVersionKey /LANG=0 "ProductName" "${APPNAME}"
 VIAddVersionKey /LANG=0 "ProductVersion" "${VERSION}"
 VIAddVersionKey /LANG=0 "FileDescription" "Bo cai ${APPNAME}"
-VIAddVersionKey /LANG=0 "FileVersion" "1.0.0.0"
+VIAddVersionKey /LANG=0 "FileVersion" "2.0.0.0"
 VIAddVersionKey /LANG=0 "LegalCopyright" "AdFlow"
 
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
+!include "FileFunc.nsh"
+
+!define DATA_DIR "$LOCALAPPDATA\AdFlowPro\data"
+!define V2_MARKER "adflow-v2.marker"
 
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
@@ -95,19 +101,48 @@ Function CheckWebView2
   ${EndIf}
 FunctionEnd
 
+; Gỡ chương trình AdFlow cũ trong một thư mục (chỉ khi thư mục đó đúng là chỗ cài AdFlow: có AdFlowPro.exe).
+!macro RemoveOldProgram DIR
+  ${If} "${DIR}" != ""
+  ${AndIf} "${DIR}" != "$INSTDIR"
+  ${AndIf} ${FileExists} "${DIR}\${EXENAME}"
+    DetailPrint "Gỡ bản cũ ở ${DIR}"
+    RMDir /r "${DIR}\_internal"
+    Delete "${DIR}\${EXENAME}"
+    Delete "${DIR}\GoCaiDat.exe"
+    RMDir "${DIR}"
+  ${EndIf}
+!macroend
+
 Section "AdFlow Pro" SecMain
   SetShellVarContext current
-  ; Đã cài ở chỗ khác (vd ổ D): gỡ file chương trình cũ ở đó. Dữ liệu khách nằm ở %LOCALAPPDATA%\AdFlowPro, không đụng.
+  ; 1) Gỡ mọi bản cũ đã biết: chỗ cài ghi trong registry, ổ D/E (bản V1 hay cài ở đó), chỗ mặc định nếu khác chỗ cài mới.
   ReadRegStr $R0 HKCU "${UNINST_KEY}" "InstallLocation"
-  ${If} $R0 != ""
-  ${AndIf} $R0 != "$INSTDIR"
-  ${AndIf} ${FileExists} "$R0\${EXENAME}"
-    DetailPrint "Gỡ bản cũ ở $R0"
-    RMDir /r "$R0\_internal"
-    Delete "$R0\${EXENAME}"
-    Delete "$R0\GoCaiDat.exe"
-    RMDir "$R0"
+  !insertmacro RemoveOldProgram "$R0"
+  !insertmacro RemoveOldProgram "D:\AdFlowPro"
+  !insertmacro RemoveOldProgram "E:\AdFlowPro"
+  !insertmacro RemoveOldProgram "$LOCALAPPDATA\Programs\AdFlowPro"
+  Delete "$DESKTOP\${APPNAME}.lnk"
+  RMDir /r "$SMPROGRAMS\${APPNAME}"
+  DeleteRegKey HKCU "${UNINST_KEY}"
+
+  ; 2) Dữ liệu bản cũ (chưa có dấu V2) → chuyển sang thư mục sao lưu, máy như mới. Không xoá hẳn để còn lấy lại được.
+  ${If} ${FileExists} "${DATA_DIR}\*.*"
+  ${AndIfNot} ${FileExists} "${DATA_DIR}\${V2_MARKER}"
+    ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
+    StrCpy $R1 "$LOCALAPPDATA\AdFlowPro-SAOLUU-v1-$3$2$1-$5$6$7"
+    DetailPrint "Chuyển dữ liệu bản cũ sang $R1"
+    Rename "${DATA_DIR}" "$R1"
+    ${If} ${FileExists} "${DATA_DIR}\*.*"
+      ; Không đổi tên được (file đang bị khoá) thì xoá hẳn để V2 bắt đầu sạch.
+      RMDir /r "${DATA_DIR}"
+    ${EndIf}
   ${EndIf}
+  CreateDirectory "${DATA_DIR}"
+  FileOpen $9 "${DATA_DIR}\${V2_MARKER}" w
+  FileWrite $9 "AdFlow Pro Version 2 — dữ liệu từ bản này giữ nguyên khi cài lại."
+  FileClose $9
+
   SetOutPath "$INSTDIR"
   ; Bỏ thư viện của bản trước để không lẫn file cũ.
   RMDir /r "$INSTDIR\_internal"

@@ -64,6 +64,24 @@ def test_html_rejected_or_stripped():
     import app
 
     blob = _img("PNG") + b"<script>alert(1)</script>"
-    assert app._normalize_image("x.png", blob)[2]  # đúng đuôi: giữ nguyên file nên bị chặn
-    name, data, problem = app._normalize_image("x.jpg", blob)  # sai đuôi: mã hoá lại, phần lạ bị bỏ
-    assert problem == "" and b"<script" not in data
+    for name in ("x.png", "x.jpg"):
+        # V2: ảnh thật kèm phần lạ được vẽ lại từ điểm ảnh, phần lạ bị bỏ (không còn từ chối nhầm ảnh thật).
+        new_name, data, problem = app._normalize_image(name, blob)
+        assert problem == "" and b"<script" not in data
+        assert app._magic_ok(new_name, data)
+    # Không phải ảnh (HTML đội lốt .png) vẫn bị chặn.
+    assert app._normalize_image("x.png", b"<html><script>alert(1)</script></html>")[2]
+
+
+def test_png_with_editor_metadata_is_accepted():
+    """Lỗi thật V1 28/11: «Ảnh 20261125-180343.png có nội dung lạ trong file nên AdFlow không nhận»."""
+    import app
+    from PIL import PngImagePlugin
+
+    info = PngImagePlugin.PngInfo()
+    info.add_itxt("XML:com.adobe.xmp", '<?xpacket begin=""?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF><rdf:Description><a href="https://canva.com" onclick="x()">Canva</a></rdf:Description></rdf:RDF></x:xmpmeta>')
+    buf = io.BytesIO()
+    Image.frombytes("RGB", (300, 200), os.urandom(300 * 200 * 3)).save(buf, "PNG", pnginfo=info)
+    name, data, problem = app._normalize_image("20261125-180343.png", buf.getvalue())
+    assert problem == "", problem
+    assert app._magic_ok(name, data)

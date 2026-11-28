@@ -11,6 +11,7 @@ from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 # QL-28 B: TikTok bắt buộc nhạc cho carousel. «AUTO» = lúc tạo, lấy nhạc TikTok gợi ý theo chính các ảnh đã tải lên tài khoản.
 MUSIC_AUTO = "AUTO"
+MUSIC_UPLOAD = "UPLOAD"  # nhạc MP3 người dùng tải từ máy: bulk tải lên từng TK ngay trước khi tạo
 
 # Mỗi nhóm quảng cáo tối đa 50 nội dung. Vượt mức thì validate() từ chối, không tạo job.
 MAX_CREATIVES_PER_ADGROUP = 50
@@ -748,6 +749,7 @@ def empty_spec() -> dict:
             "image_ids": [],
             "carousel_media": [],
             "music_id": "",
+            "music_media": "",
             "video_id": "",
             "image_id": "",
             "ad_texts": [""],
@@ -1274,6 +1276,8 @@ def validate(spec: dict) -> list[str]:
         elif count > 35:
             errors.append("Quảng cáo carousel tối đa 35 ảnh.")
         # Không chọn nhạc = MUSIC_AUTO: bulk.ensure_carousel_music lấy nhạc gợi ý ngay trước khi tạo, không có thì dừng TK đó.
+        if str(ad.get("music_id") or "") == MUSIC_UPLOAD and not str(ad.get("music_media") or "").strip():
+            errors.append("Đã chọn «Nhạc của tôi» nhưng chưa tải file nhạc MP3.")
         if ad.get("video_id"):
             errors.append("Quảng cáo carousel không gửi kèm video.")
     if ad.get("identity_type") == "AUTH_CODE" and not ad.get("auth_code") and not ad.get("identity_id"):
@@ -1615,7 +1619,7 @@ def payloads(advertiser_id: str, spec: dict, bc_id: str = "", run_key: str = "")
         creative["video_id"] = ad["video_id"]
     if carousel:
         creative["image_ids"] = [str(x) for x in _as_list(ad.get("image_ids")) if str(x).strip()]
-        if ad.get("music_id") and str(ad["music_id"]) != MUSIC_AUTO:
+        if ad.get("music_id") and str(ad["music_id"]) not in (MUSIC_AUTO, MUSIC_UPLOAD):
             creative["music_id"] = str(ad["music_id"])
     elif ad.get("image_id"):
         creative["image_ids"] = [ad["image_id"]]
@@ -1651,7 +1655,7 @@ def payloads(advertiser_id: str, spec: dict, bc_id: str = "", run_key: str = "")
                         if carousel
                         else ([{"web_uri": ad.get("image_id")}] if ad.get("image_id") else [])
                     ),
-                    **({"music_info": {"music_id": str(ad["music_id"])}} if carousel and ad.get("music_id") and str(ad["music_id"]) != MUSIC_AUTO else {}),
+                    **({"music_info": {"music_id": str(ad["music_id"])}} if carousel and ad.get("music_id") and str(ad["music_id"]) not in (MUSIC_AUTO, MUSIC_UPLOAD) else {}),
                 }
             }
         ],
@@ -2017,6 +2021,7 @@ class TemplateData:
             "ad_format": "SINGLE_VIDEO",
             "carousel_media": [],
             "music_id": "",
+            "music_media": "",
             "deep_bid_type": "VO_MIN_ROAS",
             "product_specific_type": "ALL",
             "catalog_id": "",
@@ -2284,6 +2289,7 @@ def template_to_spec(template) -> dict:
         ad["carousel_media"] = [str(item) for item in (data.get("carousel_media") or []) if str(item).strip()]
         ad["image_ids"] = [str(item) for item in (data.get("image_ids") or []) if str(item).strip()]
         ad["music_id"] = str(data.get("music_id") or "").strip()
+        ad["music_media"] = str(data.get("music_media") or "").strip() if ad["music_id"] == MUSIC_UPLOAD else ""
         ad["media_id"] = ""
         ad["video_id"] = ""
         ad.pop("cover_media", None)
@@ -2408,6 +2414,7 @@ def form_to_template(form) -> TemplateData:
     raw_media = form.getlist("carousel_media") if hasattr(form, "getlist") else _as_list(form.get("carousel_media"))
     data["carousel_media"] = [str(item) for item in raw_media if str(item).strip()][:35]
     data["music_id"] = str(form.get("music_id") or "").strip()
+    data["music_media"] = str(form.get("music_media") or "").strip()
     drop_unused_optimization_event(data)
     data["explicit_fields"] = _explicit_template_fields(form, data)
     return TemplateData(data)

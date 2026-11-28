@@ -101,7 +101,7 @@ def _is_heic(blob: bytes) -> bool:
     return blob[4:8] == b"ftyp" and blob[8:12] in (b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1", b"avif")
 
 
-def normalize_upload(name: str, blob: bytes) -> tuple[str, bytes]:
+def normalize_upload(name: str, blob: bytes, force: bool = False) -> tuple[str, bytes]:
     """Trả (tên, dữ liệu) ảnh JPG/PNG chuẩn. Ảnh đã đúng chuẩn thì trả nguyên. Lỗi → ImageFitError (tiếng Việt)."""
     stem, dot, ext = name.rpartition(".")
     if not dot:
@@ -128,9 +128,9 @@ def normalize_upload(name: str, blob: bytes) -> tuple[str, bytes]:
         raise ImageFitError(f"Ảnh {name} bị hỏng hoặc không phải ảnh (mở không được).") from exc
     if width * height > _MAX_PIXELS:
         raise ImageFitError(f"Ảnh {name} quá lớn ({width}x{height}). Thu nhỏ dưới 7000 điểm ảnh mỗi cạnh rồi tải lại.")
-    if real == "JPEG" and ext in (".jpg", ".jpeg") and mode in ("RGB", "L"):
+    if not force and real == "JPEG" and ext in (".jpg", ".jpeg") and mode in ("RGB", "L"):
         return name, blob
-    if real == "PNG" and ext == ".png":
+    if not force and real == "PNG" and ext == ".png":
         return name, blob
     try:
         with Image.open(io.BytesIO(blob)) as image:

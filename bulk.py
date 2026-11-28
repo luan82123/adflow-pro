@@ -12,6 +12,7 @@ import os
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Callable
 
 _LAUNCH = contextvars.ContextVar("adflow_launch_scope", default=None)
@@ -516,6 +517,40 @@ def ensure_carousel_images(store, api: TikTokAPI, spec: dict, advertiser_id: str
 
 
 AUTO_MUSIC_KEYWORDS = ("background music", "upbeat")
+
+
+MUSIC_MAX_BYTES = 10 * 1024 * 1024
+
+
+def upload_carousel_music(store, api: TikTokAPI, spec: dict, advertiser_id: str) -> str | None:
+    """«Nhạc của tôi»: tải file MP3 của mẫu lên ĐÚNG TK này (music_id nhạc tự tải chỉ thuộc một TK).
+
+    Nhớ music_id theo (TK, md5 file) để chạy lại không tải lần nữa. Trả câu lỗi hoặc None.
+    """
+    ad = spec.setdefault("ad", {})
+    media_id = str(ad.get("music_media") or "").strip()
+    if not media_id:
+        return "Mẫu chọn «Nhạc của tôi» nhưng chưa có file nhạc MP3."
+    media = store.get_media(int(media_id)) if media_id.isdigit() else None
+    path = Path(str((media or {}).get("path") or ""))
+    if not media or not path.is_file():
+        return "Không tìm thấy file nhạc của mẫu trên máy. Mở mẫu, tải lại file MP3 rồi lưu."
+    digest = hashlib.md5(path.read_bytes()).hexdigest()
+    key = f"music_upload:{advertiser_id}:{digest}"
+    cached = str(store.get_setting(key) or "").strip()
+    if cached:
+        ad["music_id"] = cached
+        return None
+    try:
+        data = api.upload_music(advertiser_id, str(path), file_name=str(media.get("filename") or path.name))
+    except TikTokError as exc:
+        return f"TikTok không nhận file nhạc: {_redact_token(str(exc), '')}"
+    music_id = str((data or {}).get("music_id") or "").strip()
+    if not music_id:
+        return "TikTok không trả music_id sau khi tải nhạc."
+    store.set_setting(key, music_id)
+    ad["music_id"] = music_id
+    return None
 
 
 def ensure_carousel_music(api: TikTokAPI, spec: dict, advertiser_id: str) -> str | None:
@@ -1119,6 +1154,8 @@ class ItemRunner:
                 return {"ok": False, "errors": [bind_error], "payloads": {}, "created": {"campaign_id": "", "adgroup_id": "", "ad_ids": []}}
             if not dry_run:
                 carousel_error = ensure_carousel_images(self.store, self.api_factory(), merged, advertiser_id)
+                if not carousel_error and str((merged.get("ad") or {}).get("music_id") or "") == builder.MUSIC_UPLOAD:
+                    carousel_error = upload_carousel_music(self.store, self.api_factory(), merged, advertiser_id)
                 if not carousel_error:
                     carousel_error = ensure_carousel_music(self.api_factory(), merged, advertiser_id)
                 if carousel_error:

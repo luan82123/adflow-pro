@@ -955,6 +955,26 @@ class TikTokAPI:
             files={"image_file": file_path},
         )
 
+    def upload_music(self, advertiser_id: str, path: str, file_name: str | None = None, scene: str = "CAROUSEL_ADS") -> dict:
+        """POST /file/music/upload/ (multipart). Carousel: chỉ MP3, tối đa 10MB. Trả data có music_id.
+
+        music_id nhạc tự tải lên chỉ thuộc tài khoản đã tải, nên chạy hàng loạt phải tải cho từng TK.
+        """
+        file_path = Path(path)
+        digest = hashlib.md5(file_path.read_bytes()).hexdigest()
+        return self._request(
+            "POST",
+            "/file/music/upload/",
+            body={
+                "advertiser_id": advertiser_id,
+                "music_scene": scene,
+                "upload_type": "UPLOAD_BY_FILE",
+                "music_signature": digest,
+                "file_name": (file_name or file_path.name)[:100],
+            },
+            files={"music_file": file_path},
+        )
+
     def upload_image_by_file_id(self, advertiser_id: str, file_id: str, file_name: str) -> dict:
         return self._request(
             "POST",

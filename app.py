@@ -77,7 +77,7 @@ from broker_client import (
     signature_ok,
     split_sealed,
 )
-from bulk import JobManager, _seconds_until, _stamp_bodies, is_smart_plus_campaign
+from bulk import MUSIC_MAX_BYTES, JobManager, _seconds_until, _stamp_bodies, is_smart_plus_campaign
 from license import b64u_encode, check_license, dev_public_key, embedded_public_key, locked_features
 from redact import bind_secret_provider, redact
 from security import (
@@ -411,7 +411,12 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         current_version = __import__("version").APP_VERSION
         latest = store.get_setting("update_version") or ""
         app_update = None
-        if latest and latest != current_version and not current_version.endswith("+dev"):
+        def _major(text):
+            head = str(text or "").split(".", 1)[0]
+            return int(head) if head.isdigit() else 0
+
+        # Máy chủ còn ghi bản V1 (1.x) thì V2 không được nhắc «cập nhật» về bản cũ.
+        if latest and latest != current_version and not current_version.endswith("+dev") and _major(latest) >= _major(current_version):
             app_update = {"version": latest, "url": store.get_setting("update_url") or "", "notes": store.get_setting("update_notes") or ""}
         sync_state = app.extensions["adflow"].get("catalog_sync_state")
         return {
@@ -920,6 +925,37 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         current.carousel_media = chosen
         return errors
 
+    def _apply_music_upload(current) -> list[str]:
+        """V2: «Nhạc của tôi» cho quảng cáo ảnh (carousel). File MP3 ≤10MB lưu trong thư viện (kind=music);
+        lúc tạo, app tải file lên từng TK (bulk.upload_carousel_music)."""
+        upload = request.files.get("new_music")
+        if not upload or not upload.filename:
+            if str(getattr(current, "music_id", "") or "") == builder.MUSIC_UPLOAD and not str(getattr(current, "music_media", "") or ""):
+                return ["Đã chọn «Nhạc của tôi»: hãy chọn file nhạc MP3 trên máy."]
+            return []
+        safe_name = _safe_filename(upload.filename)
+        blob = upload.read(MUSIC_MAX_BYTES + 1)
+        if not safe_name.lower().endswith(".mp3"):
+            return [f"Nhạc {safe_name}: TikTok chỉ nhận file MP3 cho quảng cáo ảnh."]
+        if len(blob) > MUSIC_MAX_BYTES:
+            return [f"Nhạc {safe_name} lớn hơn 10MB (giới hạn của TikTok cho quảng cáo ảnh)."]
+        if not (blob[:3] == b"ID3" or (len(blob) > 1 and blob[0] == 0xFF and (blob[1] & 0xE0) == 0xE0)):
+            return [f"Nhạc {safe_name} không phải file MP3 hợp lệ. Hãy xuất lại sang MP3."]
+        digest = hashlib.sha256(blob).hexdigest()
+        owner = (getattr(g, "user", None) or {}).get("email") or ""
+        existing = store.find_media_by_hash(digest, owner)
+        if existing and existing.get("kind") == "music":
+            media_id = int(existing["id"])
+        else:
+            folder = config.data_dir / "uploads"
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / f"{secrets.token_hex(6)}-{safe_name}"
+            path.write_bytes(blob)
+            media_id = store.add_media(safe_name, len(blob), str(path), "", "music", owner, digest)
+        current.music_media = str(media_id)
+        current.music_id = builder.MUSIC_UPLOAD
+        return []
+
     def _apply_budget_input_mode(current, stored_spec: dict, form) -> list[str]:
         """QL-30. Server tự quy đổi; số trên form (client) không được tin.
 
@@ -1047,6 +1083,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             current = builder.form_to_template(request.form)
             fx_errors = _apply_budget_input_mode(current, (stored or {}).get("spec") or {}, request.form)
             fx_errors += _apply_carousel_uploads(current)
+            fx_errors += _apply_music_upload(current)
             blobs, magic_errors = _read_new_videos()
             magic_errors = fx_errors + magic_errors
             cover_error = _apply_posted_cover(current)
@@ -1553,11 +1590,39 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
                 }
             )
         view = _labels().merged_template(spec)
+        campaign = spec.get("campaign") or {}
+        pixel_req = builder.pixel_requirement(
+            campaign.get("objective_type") or "",
+            (spec.get("adgroup") or {}).get("promotion_target_type") or "",
+            campaign.get("campaign_product_source") or "",
+        )
+        # Lỗi thật V1 (28/11): mẫu Thu thập khách hàng tiềm năng dùng pixel «KUME lOVE tiktok» không thuộc 10 TKQC
+        # của khách → 10/10 bị chặn, trang không có cột Pixel để chọn và không có cách sửa tại chỗ.
+        share = None
+        template_pixel_id = str((spec.get("adgroup") or {}).get("pixel_id") or "")
+        template_pixel = next((row for row in pixels if str(row.get("pixel_id") or "") == template_pixel_id), None)
+        if pixel_req == "required" and template_pixel:
+            owner_bc = str(template_pixel.get("bc_id") or "")
+            blocked_ids = [o["advertiser_id"] for o in opts if any("không thuộc TK này" in e for e in o["precheck"])]
+            by_id = {row["advertiser_id"]: row for row in accounts}
+            can_share = [adv for adv in blocked_ids if owner_bc and owner_bc in _memberships(by_id.get(adv) or {})]
+            if blocked_ids:
+                share = {
+                    "pixel_id": template_pixel_id,
+                    "name": template_pixel.get("name") or template_pixel.get("pixel_name") or template_pixel_id,
+                    "bc_id": owner_bc,
+                    "ids": can_share,
+                    "blocked": len(blocked_ids),
+                    "allowed": g.license.allows("asset_share"),
+                }
         return render(
             "bulk_mapping.html",
             tpl={"id": session.get("wizard_template_id") or 0, "name": session.get("wizard_template_name") or "Chiến dịch"},
             t=view,
             opts=opts,
+            show_pixel=pixel_req != "hidden",
+            show_event=(view.get("objective") if isinstance(view, dict) else getattr(view, "objective", "")) == "WEB_CONVERSIONS",
+            share=share,
         )
 
     @app.post("/bulk")
@@ -5011,7 +5076,15 @@ def _normalize_image(safe_name: str, blob: bytes) -> tuple[str, bytes, str]:
     except imagefit.ImageFitError as exc:
         return safe_name, blob, str(exc)
     if not _magic_ok(name, data):
-        return name, data, f"Ảnh {safe_name} có nội dung lạ trong file nên AdFlow không nhận. Mở ảnh rồi lưu lại dạng JPG."
+        # Lỗi thật V1 (28/11): ảnh PNG thật (vd xuất từ Canva/Photoshop/điện thoại) có metadata hoặc phần đuôi
+        # bị bộ quét coi là «nội dung lạ» và bị từ chối. Giờ vẽ lại ảnh từ điểm ảnh thành file sạch
+        # (bỏ metadata, phần đuôi, mọi thứ ngoài điểm ảnh) rồi kiểm lại; chỉ từ chối khi không đọc được ảnh.
+        try:
+            name, data = imagefit.normalize_upload(safe_name, blob, force=True)
+        except imagefit.ImageFitError as exc:
+            return safe_name, blob, str(exc)
+        if not _magic_ok(name, data):
+            return name, data, f"Ảnh {safe_name} có nội dung lạ trong file nên AdFlow không nhận. Mở ảnh rồi lưu lại dạng JPG."
     return name, data, ""
 
 
