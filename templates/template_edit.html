@@ -752,14 +752,14 @@
         {% else %}<div class="text-sm text-gray-500">Chưa có video.</div>{% endfor %}
         </div>
         <input type="file" class="af-input !py-1.5" name="new_videos" multiple accept=".mp4,.mov,video/mp4,video/quicktime" aria-label="Tải video lên">
-        <div class="af-hint">Bỏ tick để gỡ video khỏi mẫu. Khi chạy, video được tải lên từng tài khoản trước khi tạo chiến dịch. Mỗi quảng cáo dùng video đầu tiên; video sau chỉ vào thư viện.</div>
+        <div class="af-hint">Video mới tải lên sẽ được dùng thay video đầu tiên của mẫu. Nếu tải nhiều file, quảng cáo dùng file đầu tiên. Bỏ tick để gỡ video cũ khỏi mẫu; video vẫn còn trong thư viện.</div>
         {% if library %}
         <div class="mt-3"><label class="af-label" for="f-library">Chọn từ thư viện</label>
           <select class="af-select" id="f-library" name="library_video">
-            <option value="">— Không chọn thêm —</option>
+            <option value="">— Giữ video hiện tại —</option>
             {% for row in library %}<option value="{{ row.id }}" title="video_id {{ row.video_id }}">{{ row.filename }}</option>{% endfor %}
           </select>
-          <div class="af-hint">Video đã tải lên trước đó. Có thể dùng lại thay vì đính kèm file mới.</div>
+          <div class="af-hint">Video được chọn sẽ thay video đang dùng. Nếu đồng thời đính kèm file mới, file mới được ưu tiên.</div>
           <div class="mt-2 flex flex-wrap gap-2">
             {% for row in library %}
             {% if ui.has_ep('delete_media') and current_user and (current_user.role == 'admin' or ((row.owner_email or '')|lower and (row.owner_email or '')|lower == (current_user.email or '')|lower)) %}
@@ -771,7 +771,8 @@
         {% endif %}
         <div class="mt-4"><label class="af-label" for="f-cover" title="Gửi lên TikTok: image_ids">Ảnh bìa video <span class="font-normal text-gray-400">(tùy chọn, dùng chung cho mọi video)</span></label>
           <input type="file" class="af-input !py-1.5" id="f-cover" name="new_cover" accept="{{ image_accept }}">
-          {% if t.cover_media and media.get(t.cover_media) %}<div class="af-hint flex items-center gap-2">Đang dùng: {{ media[t.cover_media].filename }}
+          {% set cover = media.get(t.cover_media|string) %}
+          {% if t.cover_media and cover %}<div class="af-hint flex items-center gap-2">Đang dùng: {{ cover.filename }}
             <label class="ml-2 inline-flex items-center gap-1"><input type="checkbox" class="af-check" name="remove_cover" value="1"> gỡ ảnh bìa</label></div>
           {% else %}<div class="af-hint">Để trống: AdFlow lấy ảnh bìa tự động của TikTok cho từng video.</div>{% endif %}</div>
       </div>{# /#video-block #}
