@@ -13,8 +13,9 @@ Nếu macOS báo "AdFlow Pro is damaged" (bị hỏng): mở Terminal, dán dòn
   xattr -cr "/Applications/AdFlow Pro.app"
 rồi mở lại.
 
-3. Nhập key ADFLOW-XXXX-XXXX-XXXX và email để kích hoạt.
-   Mỗi key dùng cho 1 máy. Đăng nhập TikTok sẽ mở trên trình duyệt (Safari/Chrome).
+3. Mở app, bấm Đăng ký, nhập email và mật khẩu. Liên hệ người bán qua Zalo 0775434989
+   để kích hoạt gói cho email đó, rồi đăng nhập. Không cần nhập key.
+   Đăng nhập TikTok sẽ mở trên trình duyệt (Safari/Chrome).
 
 Dữ liệu lưu ở: ~/Library/Application Support/AdFlowPro
 Gỡ cài đặt: kéo AdFlow Pro từ Applications vào Thùng rác (dữ liệu vẫn giữ).

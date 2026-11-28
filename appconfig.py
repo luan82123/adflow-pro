@@ -501,6 +501,12 @@ BROKER_URL_ALLOWLIST = frozenset({DEFAULT_BROKER_URL})
 # Máy chủ tài khoản (đăng ký/đăng nhập email, cấp gói, báo lỗi, bản mới). TikTok vẫn qua DEFAULT_BROKER_URL.
 # V2 (đã chốt) dùng adflow-account-v2; V3 làm mới hoàn toàn với máy chủ riêng adflow-account-v3.
 DEFAULT_ACCOUNT_URL = "https://adflow-account-v3.adflowpro.workers.dev"
+# Bản Mac có máy chủ tài khoản riêng (khách Mac đăng ký riêng, không lẫn với V2/V3 Windows).
+MAC_ACCOUNT_URL = "https://adflow-account-mac.adflowpro.workers.dev"
+
+
+def default_account_url() -> str:
+    return MAC_ACCOUNT_URL if sys.platform == "darwin" else DEFAULT_ACCOUNT_URL
 
 _HOST_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
@@ -554,8 +560,8 @@ def account_url() -> str:
     """Máy chủ tài khoản V2. Release luôn trỏ DEFAULT_ACCOUNT_URL; dev/test nhận ADFLOW_ACCOUNT_URL."""
     raw = (env("ADFLOW_ACCOUNT_URL", "") or "").strip().rstrip("/")
     if release_build() or not raw:
-        return DEFAULT_ACCOUNT_URL
-    return normalize_broker_url(raw, allow_loopback=broker_override_allowed()) or DEFAULT_ACCOUNT_URL
+        return default_account_url()
+    return normalize_broker_url(raw, allow_loopback=broker_override_allowed()) or default_account_url()
 
 
 def broker_url() -> str:

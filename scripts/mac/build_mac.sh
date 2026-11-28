@@ -11,7 +11,7 @@ ARCH="$(uname -m)"
 [ -x .venv-mac/bin/python ] || "$PY" -m venv .venv-mac
 .venv-mac/bin/python -m pip install -q -U pip
 .venv-mac/bin/python -m pip install -q -r requirements.txt pyinstaller "pywebview==6.2.1"
-echo "APP_VERSION = \"1.0.0-rc+${SHORTSHA}\"" > version.py
+echo "APP_VERSION = \"3.0.0+${SHORTSHA}\"" > version.py
 
 # Dọn bản build cũ của chính thư mục này (build/mac, dist/...).
 for old in build/mac dist/AdFlowPro "dist/AdFlow Pro.app"; do
@@ -34,6 +34,6 @@ cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 cp scripts/mac/DOC-TRUOC-MAC.txt "$STAGE/Đọc trước khi cài.txt"
 DMG="dist/AdFlowPro-${SHORTSHA}-mac-${ARCH}.dmg"
-hdiutil create -volname "AdFlow Pro" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+hdiutil create -volname "AdFlow Pro" -srcfolder "$STAGE" -ov -format ULMO "$DMG" >/dev/null
 shasum -a 256 "$DMG" | tee "$DMG.sha256.txt"
 echo "XONG: $DMG"
