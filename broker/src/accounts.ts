@@ -687,12 +687,13 @@ async function getSetting(env: Env, key: string): Promise<string> {
 }
 
 async function appLatest(env: Env): Promise<Response> {
-  const [version, url, notes] = await Promise.all([
+  const [version, url, notes, sha256] = await Promise.all([
     getSetting(env, "latest_version"),
     getSetting(env, "latest_url"),
     getSetting(env, "latest_notes"),
+    getSetting(env, "latest_sha256"),
   ]);
-  return apiJson({ ok: true, version, url, notes });
+  return apiJson({ ok: true, version, url, notes, sha256 });
 }
 
 async function adminReports(request: Request, env: Env): Promise<Response> {
@@ -738,27 +739,36 @@ async function adminRelease(request: Request, env: Env): Promise<Response> {
     const version = clean(data.get("version"), 40);
     const url = clean(data.get("url"), 500);
     const notes = clean(data.get("notes"), 500);
-    if (version && !VERSION_RE.test(version)) error = "Phiên bản chỉ gồm chữ, số và . + - _ (vd 1.0.0-rc+9e22b6b).";
+    const sha256 = clean(data.get("sha256"), 80).toLowerCase();
+    if (version && !VERSION_RE.test(version)) error = "Phiên bản chỉ gồm chữ, số và . + - _ (vd 3.0.1+9e22b6b).";
     else if (url && !/^https:\/\/[^\s"'<>]+$/.test(url)) error = "Link tải phải bắt đầu bằng https://";
+    else if (sha256 && !/^[0-9a-f]{64}$/.test(sha256)) error = "SHA-256 phải là 64 ký tự 0-9, a-f (Claude gửi kèm mỗi bản cài).";
     else {
       for (const [k, v] of [
         ["latest_version", version],
         ["latest_url", url],
         ["latest_notes", notes],
+        ["latest_sha256", sha256],
       ]) {
         await db(env).prepare("INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(k, v).run();
       }
       notice = version ? `Đã báo bản ${version} cho mọi app.` : "Đã tắt thông báo bản mới.";
     }
   }
-  const [version, url, notes] = await Promise.all([getSetting(env, "latest_version"), getSetting(env, "latest_url"), getSetting(env, "latest_notes")]);
+  const [version, url, notes, sha256] = await Promise.all([
+    getSetting(env, "latest_version"),
+    getSetting(env, "latest_url"),
+    getSetting(env, "latest_notes"),
+    getSetting(env, "latest_sha256"),
+  ]);
   return page(
     "Bản mới",
     `${msg("ok", notice)}${msg("err", error)}<div class="card"><h1>Thông báo bản mới cho app</h1>
-<p class="muted">App của khách kiểm tra mỗi ngày. Bản đang cài cũ hơn số bạn nhập thì app hiện dải «Có bản mới» kèm nút tải. Để trống phiên bản để tắt thông báo.</p>
+<p class="muted">App của khách kiểm tra vài giờ một lần. Có bản mới hơn thì app tự tải bộ cài về, kiểm tra mã SHA-256 rồi mời khách bấm «Cập nhật ngay» (app tự cài và mở lại). Thiếu SHA-256 thì app chỉ hiện nút tải tay. Để trống phiên bản để tắt.</p>
 <form method="post" action="/admin/ban-moi">
-<label>Phiên bản mới nhất<input name="version" value="${esc(version)}" placeholder="1.0.0-rc+9e22b6b"></label>
+<label>Phiên bản mới nhất<input name="version" value="${esc(version)}" placeholder="3.0.1+9e22b6b"></label>
 <label>Link tải bộ cài (https, vd Google Drive)<input name="url" value="${esc(url)}" placeholder="https://..."></label>
+<label>SHA-256 của file .exe (để app tự cập nhật an toàn)<input name="sha256" value="${esc(sha256)}" placeholder="64 ký tự, Claude gửi kèm mỗi bản cài" spellcheck="false"></label>
 <label>Ghi chú ngắn cho khách<input name="notes" value="${esc(notes)}" placeholder="Sửa lỗi up ảnh, mở app nhanh hơn"></label>
 <button>Lưu</button></form></div>`,
     ADMIN_NAV,

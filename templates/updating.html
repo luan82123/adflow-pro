@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Đang cập nhật{% endblock %}
+{% block main_class %}p-6{% endblock %}
+{% block content %}
+<div class="max-w-md mx-auto mt-10">
+  <div class="af-card" role="status">
+    <h1 class="text-xl font-semibold tracking-tight">Đang cập nhật AdFlow lên {{ version }}</h1>
+    <p class="text-gray-600 mt-2">AdFlow sẽ tự đóng, cài bản mới rồi tự mở lại trong khoảng 1 phút. Dữ liệu, tài khoản và kết nối TikTok giữ nguyên.</p>
+    <p class="af-hint mt-3">Nếu sau 2 phút AdFlow chưa mở lại, mở AdFlow Pro từ biểu tượng trên màn hình nền.</p>
+  </div>
+</div>
+{% endblock %}

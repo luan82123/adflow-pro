@@ -41,6 +41,7 @@ from flask import (
 )
 
 import builder
+import updater
 import monitor as monitor_mod
 from appconfig import (
     ConfigError,
@@ -265,6 +266,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         "store": store,
         "jobs": jobs,
         "public_key": public_key,
+        "updater": updater.Updater(Path(config.data_dir) / "updates"),
     }
 
     def license_state():
@@ -430,13 +432,11 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         current_version = __import__("version").APP_VERSION
         latest = store.get_setting("update_version") or ""
         app_update = None
-        def _major(text):
-            head = str(text or "").split(".", 1)[0]
-            return int(head) if head.isdigit() else 0
-
-        # Máy chủ còn ghi bản V1 (1.x) thì V2 không được nhắc «cập nhật» về bản cũ.
-        if latest and latest != current_version and not current_version.endswith("+dev") and _major(latest) >= _major(current_version):
-            app_update = {"version": latest, "url": store.get_setting("update_url") or "", "notes": store.get_setting("update_notes") or ""}
+        # Chỉ nhắc khi bản trên máy chủ MỚI HƠN (không bao giờ «cập nhật» về bản số nhỏ hơn).
+        if updater.is_newer(latest, current_version):
+            app_update = {"version": latest, "url": store.get_setting("update_url") or "", "notes": store.get_setting("update_notes") or "",
+                          "auto": updater.can_self_update() and bool(store.get_setting("update_sha256")),
+                          "state": app.extensions["adflow"]["updater"].snapshot()}
         sync_state = app.extensions["adflow"].get("catalog_sync_state")
         return {
             "catalog_sync": (sync_state() if sync_state and request.endpoint == "index" else {}),
@@ -4047,7 +4047,9 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         if config.mode == "mock" and not force:
             return
         last = float(store.get_setting("update_checked_at") or 0)
-        if not force and time.time() - last < 20 * 3600:
+        if not force and time.time() - last < 4 * 3600:
+            # Đã có thông tin gần đây: vẫn bảo đảm bộ cài bản mới được tải (vd sau khi mở lại app).
+            _maybe_download_update()
             return
         from broker_client import BrokerError, latest_release
 
@@ -4059,8 +4061,41 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         store.set_setting("update_version", info.get("version", ""))
         store.set_setting("update_url", info.get("url", ""))
         store.set_setting("update_notes", info.get("notes", ""))
+        store.set_setting("update_sha256", info.get("sha256", ""))
+        _maybe_download_update()
+
+    def _maybe_download_update() -> None:
+        """V3: có bản mới hơn + SHA-256 → tải nền bộ cài (chỉ bản đóng gói Windows)."""
+        version = store.get_setting("update_version") or ""
+        if not updater.can_self_update() or not updater.is_newer(version, __import__("version").APP_VERSION):
+            return
+        app.extensions["adflow"]["updater"].start(
+            version, store.get_setting("update_url") or "", store.get_setting("update_sha256") or "", store.get_setting("update_notes") or ""
+        )
 
     app.extensions["adflow"]["check_update_once"] = check_update_once
+
+    @app.get("/api/update/status")
+    def update_status():
+        version = store.get_setting("update_version") or ""
+        newer = updater.is_newer(version, __import__("version").APP_VERSION)
+        return jsonify({"ok": True, "newer": newer, "version": version, **(app.extensions["adflow"]["updater"].snapshot() if newer else {"status": "idle"})})
+
+    @app.post("/update/install")
+    def update_install():
+        """Khách bấm «Cập nhật ngay»: chạy bộ cài im lặng rồi thoát app; bộ cài tự mở lại app sau khi cài."""
+        if not g.user:
+            abort(403)
+        worker = app.extensions["adflow"]["updater"]
+        if not updater.can_self_update() or not worker.ready_path():
+            flash("Bản mới chưa tải xong. Đợi thêm chút rồi bấm lại.")
+            return redirect(request.referrer or url_for("index"))
+        store.audit("app_update", store.get_setting("update_version") or "", _actor(), request.remote_addr or "")
+        logging.getLogger("adflow").info("cập nhật lên %s: chạy bộ cài và thoát app", store.get_setting("update_version"))
+        worker.launch_installer(app.extensions["adflow"].get("update_runner"))
+        exit_hook = app.extensions["adflow"].get("update_exit") or (lambda: os._exit(0))
+        threading.Timer(1.5, exit_hook).start()
+        return render("updating.html", version=store.get_setting("update_version") or "")
 
     @app.post("/license/account-logout")
     def license_account_logout():

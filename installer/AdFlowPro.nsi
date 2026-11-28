@@ -1,8 +1,8 @@
 ; Bộ cài AdFlow Pro (bản desktop). Cài cho người dùng hiện tại, không cần quyền Administrator.
 ; Biên dịch: makensis -DVERSION=2.0.0+abc1234 -DSRC=<dist/AdFlowPro> -DICON=<assets/adflow.ico> -DOUTFILE=<Setup.exe> AdFlowPro.nsi
-; Version 2: lần đầu cài V2 trên máy đã có bản cũ thì xoá sạch bản cũ — gỡ chương trình cũ ở mọi chỗ đã biết và
+; (V2 cũ) Version 2: lần đầu cài V2 trên máy đã có bản cũ thì xoá sạch bản cũ — gỡ chương trình cũ ở mọi chỗ đã biết và
 ; chuyển dữ liệu cũ (%LOCALAPPDATA%\AdFlowPro\data) sang thư mục sao lưu AdFlowPro-SAOLUU-v1-<thời gian> (không xoá hẳn).
-; Dữ liệu V2 có dấu adflow-v2.marker: cài lại/cập nhật V2 sau đó KHÔNG đụng dữ liệu.
+; V3: dữ liệu có dấu adflow-v3.marker được giữ khi cài lại/tự cập nhật; dữ liệu bản trước chuyển sang AdFlowPro-SAOLUU-truoc-v3-<thời gian>.
 
 Unicode true
 SetCompressor /SOLID lzma
@@ -34,11 +34,11 @@ OutFile "${OUTFILE}"
 InstallDir "$LOCALAPPDATA\Programs\AdFlowPro"
 ; Không nhớ chỗ cài cũ: máy thật cài ở ổ D (HDD) mở lần đầu sau khi để lâu mất 35 giây, ổ C (SSD) 0,2 giây.
 BrandingText "${APPNAME} ${VERSION}"
-VIProductVersion "2.0.0.0"
+VIProductVersion "3.0.0.0"
 VIAddVersionKey /LANG=0 "ProductName" "${APPNAME}"
 VIAddVersionKey /LANG=0 "ProductVersion" "${VERSION}"
 VIAddVersionKey /LANG=0 "FileDescription" "Bo cai ${APPNAME}"
-VIAddVersionKey /LANG=0 "FileVersion" "2.0.0.0"
+VIAddVersionKey /LANG=0 "FileVersion" "3.0.0.0"
 VIAddVersionKey /LANG=0 "LegalCopyright" "AdFlow"
 
 !include "MUI2.nsh"
@@ -46,7 +46,10 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "AdFlow"
 !include "FileFunc.nsh"
 
 !define DATA_DIR "$LOCALAPPDATA\AdFlowPro\data"
-!define V2_MARKER "adflow-v2.marker"
+!define V3_MARKER "adflow-v3.marker"
+
+; Version 3: «/UPDATE» = app tự cập nhật (chạy cùng /S): chờ app đóng không hỏi, cài đè giữ dữ liệu V3, rồi mở lại app.
+Var UpdateMode
 
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
@@ -65,6 +68,22 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "AdFlow"
 
 ; AdFlow đang mở thì giữ mutex này. Chép đè lúc app đang chạy sẽ hỏng file.
 !macro WaitAppClosed
+  ${If} $UpdateMode == "1"
+    ; App vừa tự thoát để cập nhật: chờ tối đa ~60 giây, không hiện hộp thoại.
+    StrCpy $8 0
+    ${Do}
+      System::Call 'kernel32::OpenMutexW(i 0x00100000, i 0, w "${MUTEX_NAME}") p .r0'
+      ${If} $0 == 0
+        ${Break}
+      ${EndIf}
+      System::Call 'kernel32::CloseHandle(p r0)'
+      IntOp $8 $8 + 1
+      ${If} $8 > 120
+        Abort
+      ${EndIf}
+      Sleep 500
+    ${Loop}
+  ${EndIf}
   ${Do}
     System::Call 'kernel32::OpenMutexW(i 0x00100000, i 0, w "${MUTEX_NAME}") p .r0'
     ${If} $0 == 0
@@ -77,10 +96,19 @@ VIAddVersionKey /LANG=0 "LegalCopyright" "AdFlow"
 !macroend
 
 Function .onInit
+  StrCpy $UpdateMode "0"
+  ${GetParameters} $R9
+  ClearErrors
+  ${GetOptions} $R9 "/UPDATE" $R8
+  ${IfNot} ${Errors}
+    StrCpy $UpdateMode "1"
+    SetSilent silent
+  ${EndIf}
   !insertmacro WaitAppClosed
 FunctionEnd
 
 Function un.onInit
+  StrCpy $UpdateMode "0"
   !insertmacro WaitAppClosed
 FunctionEnd
 
@@ -127,10 +155,11 @@ Section "AdFlow Pro" SecMain
   DeleteRegKey HKCU "${UNINST_KEY}"
 
   ; 2) Dữ liệu bản cũ (chưa có dấu V2) → chuyển sang thư mục sao lưu, máy như mới. Không xoá hẳn để còn lấy lại được.
+  ; V3 làm mới hoàn toàn: dữ liệu bản trước (V1/V2, chưa có dấu V3) → thư mục sao lưu. Cập nhật V3→V3 giữ nguyên.
   ${If} ${FileExists} "${DATA_DIR}\*.*"
-  ${AndIfNot} ${FileExists} "${DATA_DIR}\${V2_MARKER}"
+  ${AndIfNot} ${FileExists} "${DATA_DIR}\${V3_MARKER}"
     ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
-    StrCpy $R1 "$LOCALAPPDATA\AdFlowPro-SAOLUU-v1-$3$2$1-$5$6$7"
+    StrCpy $R1 "$LOCALAPPDATA\AdFlowPro-SAOLUU-truoc-v3-$3$2$1-$5$6$7"
     DetailPrint "Chuyển dữ liệu bản cũ sang $R1"
     Rename "${DATA_DIR}" "$R1"
     ${If} ${FileExists} "${DATA_DIR}\*.*"
@@ -139,8 +168,8 @@ Section "AdFlow Pro" SecMain
     ${EndIf}
   ${EndIf}
   CreateDirectory "${DATA_DIR}"
-  FileOpen $9 "${DATA_DIR}\${V2_MARKER}" w
-  FileWrite $9 "AdFlow Pro Version 2 — dữ liệu từ bản này giữ nguyên khi cài lại."
+  FileOpen $9 "${DATA_DIR}\${V3_MARKER}" w
+  FileWrite $9 "AdFlow Pro Version 3 — dữ liệu từ bản này giữ nguyên khi cài lại và khi tự cập nhật."
   FileClose $9
 
   SetOutPath "$INSTDIR"
@@ -172,7 +201,12 @@ Section "AdFlow Pro" SecMain
   System::Call 'kernel32::SetEnvironmentVariableW(w "ADFLOW_SMOKE_TEST", p 0)'
   DetailPrint "Chuẩn bị xong (mã $0)."
 
-  Call CheckWebView2
+  ${If} $UpdateMode == "1"
+    ; Tự cập nhật xong: mở lại app cho khách.
+    Exec '"$INSTDIR\${EXENAME}"'
+  ${Else}
+    Call CheckWebView2
+  ${EndIf}
 SectionEnd
 
 Section "Uninstall"

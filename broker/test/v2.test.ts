@@ -107,7 +107,7 @@ describe("v2 app account api", () => {
     expect((await call("/account/app-login", {})).status).toBe(404);
     expect((await call("/oauth/start", {})).status).toBe(404);
     expect((await call("/activate", {})).status).toBe(404);
-    expect((await call("/healthz", null, "GET")).body.service).toBe("adflow-account-v2");
+    expect((await call("/healthz", null, "GET")).body.service).toBe("adflow-account-v3");
     const admin = await handleV2(new Request(BASE + "/admin"), bindings);
     expect(await admin.text()).toContain("Đăng nhập");
   });

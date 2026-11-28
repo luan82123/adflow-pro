@@ -209,5 +209,11 @@ describe("app đăng nhập bằng tài khoản", () => {
     const anon = await webPost("/admin/ban-moi", { version: "9.9.9", url: "https://evil.test/x" });
     expect(await anon.text()).toContain("Quản trị AdFlow");
     expect(((await (await SELF.fetch(BASE + "/app/latest")).json()) as { version: string }).version).toBe("1.0.0-rc+9e22b6b");
+    const badSha = await (await webPost("/admin/ban-moi", { version: "3.0.1", url: "https://d.test/a.exe", sha256: "abc" }, admin)).text();
+    expect(badSha).toContain("SHA-256");
+    const sha = "a".repeat(64);
+    await webPost("/admin/ban-moi", { version: "3.0.1+abc1234", url: "https://d.test/a.exe", sha256: sha.toUpperCase(), notes: "" }, admin);
+    const withSha = (await (await SELF.fetch(BASE + "/app/latest")).json()) as { sha256: string };
+    expect(withSha.sha256).toBe(sha);
   });
 });

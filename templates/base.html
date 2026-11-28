@@ -138,10 +138,32 @@
     {% if app_update %}
     <div class="px-6 pt-4" id="update-banner">
       <div class="af-callout af-callout-info flex flex-wrap items-center gap-2" role="status">
-        <span>Có bản AdFlow mới <b>{{ app_update.version }}</b>{% if app_update.notes %}: {{ app_update.notes }}{% endif %}. Cài đè lên bản đang dùng, dữ liệu giữ nguyên.</span>
+        {% set st = app_update.state or {} %}
+        {% if app_update.auto and st.status == 'ready' %}
+        <span>Bản AdFlow mới <b>{{ app_update.version }}</b> đã tải xong{% if app_update.notes %}: {{ app_update.notes }}{% endif %}. Cập nhật mất khoảng 1 phút, dữ liệu giữ nguyên.</span>
+        <form method="post" action="{{ url_for('update_install') }}" class="ml-auto" onsubmit="return confirm('AdFlow sẽ tự đóng, cài bản mới rồi tự mở lại. Cập nhật ngay?')">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn af-btn-primary af-btn-sm">Cập nhật ngay</button></form>
+        {% elif app_update.auto and st.status in ['downloading', 'idle'] %}
+        <span id="update-progress" data-url="{{ url_for('update_status') }}">Đang tải bản AdFlow mới <b>{{ app_update.version }}</b>{% if st.percent is defined %} · {{ st.percent }}%{% endif %}… Tải xong sẽ hiện nút «Cập nhật ngay».</span>
+        {% else %}
+        <span>Có bản AdFlow mới <b>{{ app_update.version }}</b>{% if app_update.notes %}: {{ app_update.notes }}{% endif %}. Cài đè lên bản đang dùng, dữ liệu giữ nguyên.{% if st.status == 'error' %} <span class="text-red-600">{{ st.error }}</span>{% endif %}</span>
         {% if app_update.url %}<a class="af-btn af-btn-primary af-btn-sm ml-auto" href="{{ app_update.url }}" target="_blank" rel="noopener noreferrer">Tải bản mới</a>{% endif %}
+        {% endif %}
       </div>
     </div>
+    {% endif %}
+    {% if app_update and app_update.auto and (app_update.state or {}).status in ['downloading', 'idle'] %}
+    <script>
+    (function () {
+      var el = document.getElementById('update-progress'); if (!el) return;
+      var t = setInterval(function () {
+        fetch(el.dataset.url, {headers: {Accept: 'application/json'}}).then(function (r) { return r.json(); }).then(function (d) {
+          if (d.status === 'ready' || d.status === 'error') { clearInterval(t); location.reload(); return; }
+          if (d.percent !== undefined) { var b = el.querySelector('b'); el.textContent = 'Đang tải bản AdFlow mới ' + d.version + ' · ' + d.percent + '%… Tải xong sẽ hiện nút «Cập nhật ngay».'; }
+        }).catch(function () {});
+      }, 3000);
+    })();
+    </script>
     {% endif %}
     {% with msgs = get_flashed_messages(with_categories=true) %}
       {% if msgs %}

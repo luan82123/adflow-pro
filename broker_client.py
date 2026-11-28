@@ -432,6 +432,7 @@ def latest_release(base: str, timeout: float = 10.0) -> dict:
         "version": re.sub(r"[^0-9A-Za-z.+_-]", "", str(payload.get("version") or ""))[:40],
         "url": url[:500] if url.startswith("https://") else "",
         "notes": str(payload.get("notes") or "")[:500],
+        "sha256": sha if re.fullmatch(r"[0-9a-f]{64}", sha := str(payload.get("sha256") or "").strip().lower()) else "",
     }
 
 

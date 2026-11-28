@@ -31,7 +31,7 @@ import {
 } from "./accounts";
 
 /**
- * Máy chủ tài khoản AdFlow Pro Version 2 (Worker + D1 riêng, không đụng máy chủ V1).
+ * Máy chủ tài khoản AdFlow Pro (V2 đã chốt chạy bản cũ ở adflow-account-v2; V3 chạy ở adflow-account-v3, D1 riêng).
  * Khách đăng ký và đăng nhập ngay trong app bằng email. Người bán cấp gói cho email trong /admin.
  * Chưa có gói vẫn đăng nhập được (app hiện màn hình chờ kích hoạt); có gói thì nhận license adflow1.
  * Kết nối TikTok vẫn qua máy chủ V1 (license ký cùng khoá nên máy chủ V1 nhận).
@@ -191,7 +191,7 @@ export async function handleV2(request: Request, env: Env): Promise<Response> {
     if (!env.LICENSE_DB) return apiJson({ ok: false, error: "not_configured" }, 503);
     return adminSetup(request, env);
   }
-  if (path === "/healthz") return apiJson({ ok: true, service: "adflow-account-v2" });
+  if (path === "/healthz") return apiJson({ ok: true, service: "adflow-account-v3" });
   // App V2 không dùng đường V1 này; tắt để không lấy license kiểu cũ ở máy chủ V2.
   if (path === "/account/app-login" || path === "/account/app-refresh") return apiJson({ ok: false, error: "not_found" }, 404);
   const handled = await handleAccounts(request, env, path);

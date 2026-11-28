@@ -498,8 +498,9 @@ def assert_safe_redirect(uri: str) -> None:
 DEFAULT_BROKER_URL = "https://adflow-broker.adflowpro.workers.dev"
 DEFAULT_BROKER_REDIRECT_URI = "https://adflow-broker.adflowpro.workers.dev/oauth/callback"
 BROKER_URL_ALLOWLIST = frozenset({DEFAULT_BROKER_URL})
-# Version 2: máy chủ tài khoản riêng (đăng ký/đăng nhập email, cấp gói, báo lỗi, bản mới). TikTok vẫn qua DEFAULT_BROKER_URL.
-DEFAULT_ACCOUNT_URL = "https://adflow-account-v2.adflowpro.workers.dev"
+# Máy chủ tài khoản (đăng ký/đăng nhập email, cấp gói, báo lỗi, bản mới). TikTok vẫn qua DEFAULT_BROKER_URL.
+# V2 (đã chốt) dùng adflow-account-v2; V3 làm mới hoàn toàn với máy chủ riêng adflow-account-v3.
+DEFAULT_ACCOUNT_URL = "https://adflow-account-v3.adflowpro.workers.dev"
 
 _HOST_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
