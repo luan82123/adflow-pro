@@ -1336,10 +1336,18 @@
     const s = (data.standard || []).find(x => x.code === sel.value);
     return s ? s.label : (sel.value ? (sel.selectedOptions[0] || {}).textContent || sel.value : '');
   }
+  function currentStatus() {
+    if (!data) return '';
+    if (ccInput.value) { const c = (data.custom || []).find(x => x.custom_conversion_id === ccInput.value); return c ? c.status : ''; }
+    const s = (data.standard || []).find(x => x.code === sel.value);
+    return s ? s.status : '';
+  }
   function paintTrigger() {
     const label = currentLabel();
-    $('px-trigger-text').textContent = label || 'Chọn sự kiện tối ưu hóa';
-    $('px-trigger-text').classList.toggle('text-gray-400', !label);
+    const t = $('px-trigger-text');
+    t.textContent = label || 'Chọn sự kiện tối ưu hóa';
+    t.classList.toggle('text-gray-400', !label || currentStatus() !== 'ACTIVE');
+    if (label && currentStatus() === 'ACTIVE') { const d = document.createElement('span'); d.className = 'af-evt-dot ml-2'; d.setAttribute('aria-hidden', 'true'); t.appendChild(d); }
   }
   function render() {
     if (!data) return;
@@ -1350,14 +1358,14 @@
       const id = tab === 'standard' ? r.code : r.custom_conversion_id;
       const picked = tab === 'standard' ? (!ccInput.value && sel.value === r.code) : ccInput.value === r.custom_conversion_id;
       const active = r.status === 'ACTIVE';
-      const cls = ['af-evt'];
-      if (!active) cls.push('is-inactive');
+      const cls = ['af-evt', active ? 'is-active' : 'is-inactive'];
       if (!r.allowed) cls.push('is-disabled');
       if (picked) cls.push('is-picked');
-      const chip = '<span class="af-evt-chip ' + (active ? 'is-active' : '') + '">' + esc(r.status_label) + '</span>';
+      // Như Ads Manager: sự kiện đang hoạt động chữ đen + chấm xanh lá ở cuối; chưa hoạt động chữ xám (trạng thái ở tooltip).
+      const chip = active ? '<span class="af-evt-dot" role="img" aria-label="' + esc(r.status_label) + '"></span>' : '<span class="af-sr-only">' + esc(r.status_label) + '</span>';
       const sub = tab === 'custom' ? '<span class="af-evt-sub">' + esc(r.optimization_event) + '</span>' : '';
       return '<li class="' + cls.join(' ') + '" role="option" aria-selected="' + picked + '" aria-disabled="' + (!r.allowed) + '" tabindex="-1"'
-        + ' data-kind="' + tab + '" data-id="' + esc(id) + '" data-event="' + esc(r.code || r.optimization_event) + '" title="' + esc(r.reason || r.event_type || '') + '">'
+        + ' data-kind="' + tab + '" data-id="' + esc(id) + '" data-event="' + esc(r.code || r.optimization_event) + '" title="' + esc(r.reason || r.status_label || r.event_type || '') + '">'
         + '<span class="af-evt-name">' + esc(r.label || r.name) + sub + '</span>' + chip + '</li>';
     }).join('') || '<li class="af-evt-empty">' + (tab === 'custom' && data.cc_warning ? 'Chưa có dữ liệu chuyển đổi tùy chỉnh.' : 'Không có sự kiện nào.') + '</li>';
     const msgs = (data.warnings || []).slice();

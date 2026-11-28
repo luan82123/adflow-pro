@@ -301,6 +301,14 @@ def _auth_ok() -> bool:
         return token in STATE["tokens"]
 
 
+def _seed_tt_accounts() -> list[dict]:
+    """Tài khoản TikTok trong BC (asset TT_ACCOUNT) để thử «Liên kết tài khoản TikTok» với TKQC."""
+    return [
+        {"asset_id": "TTBC1001", "asset_name": "Kênh BC Hà Nội", "asset_type": "TT_ACCOUNT", "bc_id": "7100000000000001001"},
+        {"asset_id": "TTBC1002", "asset_name": "Kênh BC HCM", "asset_type": "TT_ACCOUNT", "bc_id": "7100000000000001002"},
+    ]
+
+
 def create_mock_app() -> Flask:
     app = Flask("adflow_mock_tiktok")
 
@@ -410,10 +418,29 @@ def create_mock_app() -> Flask:
                     for row in STATE["advertisers"]
                     if bc_id in (row.get("bc_ids") or [row.get("bc_id") or ""])
                 ]
+            elif asset_type == "TT_ACCOUNT":
+                rows = [dict(row) for row in STATE.setdefault("bc_tt_accounts", _seed_tt_accounts()) if row["bc_id"] == bc_id]
             else:
                 return _err("asset_type is invalid", 40002)
         chunk, info = _slice_page(rows, page, page_size)
         return _ok({"list": chunk, "page_info": info})
+
+    @app.post("/open_api/v1.3/bc/asset/advertiser/assign/")
+    def bc_tt_account_assign():
+        body = request.get_json(force=True, silent=True) or {}
+        bc_id, asset_id, adv = str(body.get("bc_id") or ""), str(body.get("asset_id") or ""), str(body.get("advertiser_id") or "")
+        if not bc_id or not asset_id or not adv:
+            return _err("bc_id, asset_id and advertiser_id are required", 40002)
+        with _lock:
+            tt = next((row for row in STATE.setdefault("bc_tt_accounts", _seed_tt_accounts()) if row["bc_id"] == bc_id and row["asset_id"] == asset_id), None)
+            account = next((row for row in STATE["advertisers"] if row["advertiser_id"] == adv), None)
+            if not tt or not account or bc_id not in (account.get("bc_ids") or [account.get("bc_id") or ""]):
+                return _err("asset or advertiser not in this Business Center", 40001)
+            STATE.setdefault("tt_assigns", []).append({"bc_id": bc_id, "asset_id": asset_id, "advertiser_id": adv})
+            if not any(r["advertiser_id"] == adv and r["identity_id"] == asset_id for r in STATE["identities"]):
+                STATE["identities"].append({"identity_id": asset_id, "advertiser_id": adv, "identity_type": "BC_AUTH_TT",
+                                            "display_name": tt["asset_name"], "identity_authorized_bc_id": bc_id})
+        return _ok({})
 
     @app.get("/open_api/v1.3/advertiser/info/")
     def advertiser_info():
@@ -530,11 +557,17 @@ def create_mock_app() -> Flask:
     @app.get("/open_api/v1.3/identity/get/")
     def identity_get():
         advertiser_id = request.args.get("advertiser_id", "")
+        kind = request.args.get("identity_type", "")
+        bc = request.args.get("identity_authorized_bc_id", "")
+        if kind == "BC_AUTH_TT" and not bc:
+            return _err("identity_authorized_bc_id is required", 40002)
         with _lock:
             rows = [
                 {key: value for key, value in row.items() if key != "advertiser_id"}
                 for row in STATE["identities"]
                 if row["advertiser_id"] == advertiser_id
+                and (not kind or row.get("identity_type") == kind)
+                and (not bc or str(row.get("identity_authorized_bc_id") or "") == bc)
             ]
         return _ok({"identity_list": rows})
 

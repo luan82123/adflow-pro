@@ -39,11 +39,28 @@
   </div>
 </div>
 {% endif %}
+{% if autofix and autofix.ids %}
+<div class="af-alert af-alert-warning mb-4" id="autofix" role="status">
+  <div>
+    <b>{{ autofix.ids|length }} tài khoản bị chặn vì thiếu{% if autofix.pixel %} pixel ({{ autofix.pixel }}){% endif %}{% if autofix.pixel and autofix.identity %} và{% endif %}{% if autofix.identity %} tài khoản TikTok ({{ autofix.identity }}){% endif %}.</b>
+    {% if autofix.allowed %}
+    AdFlow có thể tự liên kết pixel và tài khoản TikTok của Business Center với các tài khoản này (giống Tài sản BC trên Ads Manager, cần quyền Admin BC).
+    <div class="mt-2 flex flex-wrap items-center gap-2">
+      <button type="button" class="af-btn af-btn-primary af-btn-sm af-autofix-btn" data-url="{{ url_for('bulk_autofix') }}" data-ids="{{ autofix.ids|join(',') }}">Tự liên kết cho {{ autofix.ids|length }} tài khoản</button>
+      <span class="text-sm af-autofix-msg" role="status"></span>
+    </div>
+    {% else %}
+    Gói hiện tại chưa có chức năng liên kết tài sản BC. Vào Ads Manager → Business Center → Tài sản để liên kết, rồi bấm «Làm mới» ở trang Tài khoản QC.
+    {% endif %}
+  </div>
+</div>
+{% endif %}
 <div class="af-alert af-alert-info mb-4">
   <span>Tool đã tự chọn pixel/sự kiện/tài khoản TikTok cho từng tài khoản quảng cáo. Kiểm tra lại rồi bấm <b>Kiểm tra trước</b> (không tạo gì) hoặc <b>Tạo thật</b>.
   Tài khoản không có pixel sẽ bị bỏ qua.</span>
 </div>
-<form method="post" action="{{ url_for('bulk_start') }}" id="bulk-start-form" data-row-check="{{ url_for('bulk_row_check') }}">
+<form method="post" action="{{ url_for('bulk_start') }}" id="bulk-start-form" data-row-check="{{ url_for('bulk_row_check') }}"
+  data-events-url="{{ url_for('pixel_events_api', adv='__ADV__', pixel_id='__PX__') }}" data-objective="{{ t.objective }}" data-goal="{{ ev_goal or '' }}">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="template_id" value="{{ tpl.id }}">
 <div class="af-table-wrap mb-4">
@@ -81,7 +98,8 @@
       {% endif %}
       <td class="text-xs" style="min-width:180px" data-row-status>
         {% if blocked %}<span class="af-badge af-badge-err mb-1">Bị chặn</span>{% elif warn_only %}<span class="af-badge af-badge-warn mb-1">Cảnh báo</span>{% endif %}
-        {% for e in o.errors + o.precheck %}<div class="{{ 'text-red-600' if e in o.precheck else 'text-amber-700' }}">• {{ e }}</div>{% else %}<span class="af-badge af-badge-ok">OK</span>{% endfor %}</td>
+        {% for e in o.errors + o.precheck %}<div class="{{ 'text-red-600' if e in o.precheck else 'text-amber-700' }}">• {{ e }}</div>{% else %}<span class="af-badge af-badge-ok">OK</span>{% endfor %}
+        {% if o.fix and autofix and autofix.allowed %}<div class="mt-1"><button type="button" class="af-btn af-btn-secondary af-btn-sm af-autofix-btn" data-url="{{ url_for('bulk_autofix') }}" data-ids="{{ o.advertiser_id }}" title="Liên kết {{ 'pixel' if 'pixel' in o.fix }}{{ ' và ' if o.fix|length > 1 }}{{ 'tài khoản TikTok' if 'identity' in o.fix }} của Business Center với tài khoản này">Tự liên kết {{ 'pixel' if 'pixel' in o.fix }}{{ ' + ' if o.fix|length > 1 }}{{ 'TikTok' if 'identity' in o.fix }}</button> <span class="af-autofix-msg"></span></div>{% endif %}</td>
     </tr>
   {% endfor %}
   </tbody>
@@ -140,6 +158,28 @@ function recheck(adv) {
     .then(response => response.json())
     .then(data => { if (data && data.ok) paintRow(adv, data); });
 }
+const EVENT_STATUS = {};
+// Cùng một sự kiện, TikTok có 2 mã (mã tối ưu và mã pixel).
+const EVENT_ALIAS = {SHOPPING: 'COMPLETE_PAYMENT', COMPLETE_PAYMENT: 'SHOPPING', ON_WEB_CART: 'ADD_TO_CART', ADD_TO_CART: 'ON_WEB_CART',
+  FORM: 'SUBMIT_FORM', SUBMIT_FORM: 'FORM', ON_WEB_DETAIL: 'VIEW_CONTENT', VIEW_CONTENT: 'ON_WEB_DETAIL', INITIATE_ORDER: 'INITIATE_CHECKOUT', INITIATE_CHECKOUT: 'INITIATE_ORDER'};
+const FILLERS = [];
+const _statusLoading = {};
+function loadEventStatus(adv, pixelId) {
+  const form = document.getElementById('bulk-start-form');
+  if (!form || !form.dataset.eventsUrl || !pixelId || EVENT_STATUS[pixelId] || _statusLoading[pixelId]) return Promise.resolve();
+  _statusLoading[pixelId] = true;
+  const url = form.dataset.eventsUrl.replace('__ADV__', encodeURIComponent(adv)).replace('__PX__', encodeURIComponent(pixelId))
+    + '?objective=' + encodeURIComponent(form.dataset.objective || '') + '&goal=' + encodeURIComponent(form.dataset.goal || '');
+  return fetch(url, {headers: {Accept: 'application/json'}, credentials: 'same-origin'})
+    .then(r => r.json()).then(d => {
+      if (!d || !d.ok) return;
+      const map = {};
+      (d.standard || []).forEach(r => { map[r.code] = r.status; });
+      (d.custom || []).forEach(r => { if (r.optimization_event && map[r.optimization_event] !== 'ACTIVE') map[r.optimization_event] = map[r.optimization_event] || r.status; });
+      EVENT_STATUS[pixelId] = map;
+      FILLERS.forEach(f => f());
+    }).catch(() => {}).finally(() => { _statusLoading[pixelId] = false; });
+}
 document.querySelectorAll('.pixel-sel').forEach(sel => {
   const ev = document.getElementById('event_' + sel.dataset.adv);
   const note = document.getElementById('event_note_' + sel.dataset.adv);
@@ -152,11 +192,20 @@ document.querySelectorAll('.pixel-sel').forEach(sel => {
     const list = opts.slice();
     if (templateEvent && !list.includes(templateEvent)) list.unshift(templateEvent);
     if (chosen && !list.includes(chosen)) list.unshift(chosen);
+    // Trạng thái sự kiện của pixel (đọc nền): đang hoạt động = chữ đen + chấm xanh lá; chưa hoạt động = chữ xám.
+    const status = EVENT_STATUS[sel.value] || null;
+    const st = o => status ? (status[o] || status[EVENT_ALIAS[o]] || '') : '';
+    const isActive = o => st(o) === 'ACTIVE';
+    if (status) list.sort((a, b) => (isActive(b) ? 1 : 0) - (isActive(a) ? 1 : 0));
     ev.innerHTML = '';
     (list.length ? list : [chosen].filter(Boolean)).forEach(o => {
-      const op = document.createElement('option'); op.value = o; op.textContent = eventLabel(o); if (o === chosen) op.selected = true; ev.appendChild(op);
+      const op = document.createElement('option'); op.value = o;
+      op.textContent = eventLabel(o) + (isActive(o) ? '  \u{1F7E2}' : '');
+      if (status) { op.style.color = isActive(o) ? '#161823' : '#9CA3AF'; op.title = isActive(o) ? 'Đang hoạt động' : (st(o) ? 'Chưa hoạt động gần đây' : 'Pixel chưa bắn sự kiện này'); }
+      if (o === chosen) op.selected = true; ev.appendChild(op);
     });
     if (chosen) ev.value = chosen;
+    if (status) ev.style.color = isActive(ev.value) ? '#161823' : '#9CA3AF';
     if (note) {
       if (chosen && opts.length && !opts.includes(chosen)) {
         note.hidden = false;
@@ -164,10 +213,18 @@ document.querySelectorAll('.pixel-sel').forEach(sel => {
       } else { note.hidden = true; note.textContent = ''; }
     }
   };
-  sel.addEventListener('change', () => { fill(); recheck(sel.dataset.adv); });
+  FILLERS.push(fill);
+  sel.addEventListener('change', () => { fill(); loadEventStatus(sel.dataset.adv, sel.value); recheck(sel.dataset.adv); });
   ev.addEventListener('change', () => { ev.dataset.selected = ev.value; fill(); recheck(sel.dataset.adv); });
   fill();
 });
+(function(){
+  // Đọc trạng thái sự kiện cho từng pixel một lần (nhiều TKQC dùng chung pixel BC), tối đa 3 yêu cầu song song.
+  const seen = new Set(); const queue = [];
+  document.querySelectorAll('.pixel-sel').forEach(sel => { if (document.getElementById('event_' + sel.dataset.adv) && sel.value && !seen.has(sel.value)) { seen.add(sel.value); queue.push([sel.dataset.adv, sel.value]); } });
+  const next = () => { const job = queue.shift(); if (job) loadEventStatus(job[0], job[1]).then(next); };
+  for (let i = 0; i < 3; i++) next();
+})();
 (function(){
   const btn = document.getElementById('pixel-share-btn'); if (!btn) return;
   const msg = document.getElementById('pixel-share-msg');
@@ -186,6 +243,27 @@ document.querySelectorAll('.pixel-sel').forEach(sel => {
       .catch(() => { btn.disabled = false; msg.textContent = 'Không gửi được yêu cầu. Thử lại.'; });
   });
 })();
+document.querySelectorAll('.af-autofix-btn').forEach(btn => {
+  const msg = btn.parentElement.querySelector('.af-autofix-msg');
+  const form = document.getElementById('bulk-start-form');
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.af-autofix-btn').forEach(b => { b.disabled = true; });
+    if (msg) msg.textContent = 'Đang liên kết trên TikTok…';
+    const body = new URLSearchParams();
+    body.set('csrf', (form.querySelector('input[name=csrf]') || {}).value || '');
+    body.set('ids', btn.dataset.ids);
+    fetch(btn.dataset.url, {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json'}, body})
+      .then(r => r.json().catch(() => ({ok: false, error: 'Máy chủ trả lời không đúng.'})))
+      .then(d => {
+        if (!d || !d.ok) { document.querySelectorAll('.af-autofix-btn').forEach(b => { b.disabled = false; }); if (msg) msg.textContent = 'Chưa liên kết được: ' + ((d && d.error) || 'lỗi không rõ'); return; }
+        const errs = (d.results || []).filter(r => r.errors.length).map(r => r.advertiser_id + ': ' + r.errors.join(' '));
+        if (msg) msg.textContent = 'Đã xử lý: ' + d.fixed + ' tài khoản xong' + (d.failed ? ', ' + d.failed + ' chưa được. ' + errs.slice(0, 3).join(' | ') : '. Đang tải lại…');
+        if (!d.failed) location.assign(location.pathname);
+        else { document.querySelectorAll('.af-autofix-btn').forEach(b => { b.disabled = false; }); setTimeout(() => location.assign(location.pathname), 6000); }
+      })
+      .catch(() => { document.querySelectorAll('.af-autofix-btn').forEach(b => { b.disabled = false; }); if (msg) msg.textContent = 'Không gửi được yêu cầu. Thử lại.'; });
+  });
+});
 (function(){
   const chks = Array.from(document.querySelectorAll('.inc-chk'));
   const cnt = document.getElementById('inc-count'), all = document.getElementById('inc-all');

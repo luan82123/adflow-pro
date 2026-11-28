@@ -540,6 +540,8 @@ a.af-chip-unknown { box-shadow: inset 3px 0 0 #9CA3AF; }
 .af-evt:not(.is-disabled):hover, .af-evt:not(.is-disabled):focus { background: #F3F4F6; outline: none; }
 .af-evt.is-picked { background: var(--af-primary-soft); }
 .af-evt.is-inactive .af-evt-name { color: #9CA3AF; }
+.af-evt.is-active .af-evt-name { color: var(--af-ink, #161823); }
+.af-evt-dot { flex: none; display: inline-block; width: .5rem; height: .5rem; border-radius: 9999px; background: #22C55E; vertical-align: middle; }
 .af-evt.is-disabled { cursor: not-allowed; }
 .af-evt.is-disabled .af-evt-name { color: #C4C8CE; }
 .af-evt-name { display: flex; flex-direction: column; }

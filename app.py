@@ -1464,6 +1464,130 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             ids = [row["advertiser_id"] for row in store.list_accounts()]
         return jsonify({"pixels": pixels, "accounts": [row for row in store.list_accounts() if row["advertiser_id"] in ids]})
 
+    def _autofix_needs(spec, resolved, account, pixels, ident) -> list[str]:
+        """Thiếu gì có thể tự liên kết: «pixel» (pixel BC chưa liên kết TKQC), «identity» (TKQC chưa có tài khoản TikTok)."""
+        needs = []
+        campaign = spec.get("campaign") or {}
+        requirement = builder.pixel_requirement(
+            campaign.get("objective_type") or "",
+            (spec.get("adgroup") or {}).get("promotion_target_type") or "",
+            campaign.get("campaign_product_source") or "",
+        )
+        # Như precheck_row: chỉ chặn khi TKQC không có pixel nào (có pixel khác thì tool tự dùng pixel đó).
+        if requirement == "required" and not builder.resolve_pixel(resolved, account, pixels) and not builder.pixels_for_account(pixels, str(account["advertiser_id"])):
+            needs.append("pixel")
+        ad = resolved.get("ad") or {}
+        if isinstance(ident, str) and str(ad.get("identity_type") or "") != "CUSTOMIZED_USER":
+            needs.append("identity")
+        return needs
+
+    def _bc_tt_accounts(api, bc_id: str, cache: dict) -> list[dict]:
+        if bc_id not in cache:
+            rows: list[dict] = []
+            for page in range(1, 11):
+                data = api.bc_asset_get(bc_id, "TT_ACCOUNT", page) or {}
+                chunk = data.get("list") or []
+                rows.extend(row for row in chunk if isinstance(row, dict))
+                info = data.get("page_info") or {}
+                if not chunk or page >= int(info.get("total_page") or 1):
+                    break
+            cache[bc_id] = rows
+        return cache[bc_id]
+
+    @app.post("/bulk/autofix")
+    @feature_required("asset_share")
+    def bulk_autofix():
+        """Tự liên kết pixel BC và tài khoản TikTok BC cho các TKQC bị chặn ở trang lên chiến dịch."""
+        if _sandbox_notice():
+            return jsonify({"ok": False, "error": "Không hỗ trợ trên Sandbox."}), 400
+        ids = [part for part in (request.form.get("ids") or "").split(",") if part][:500]
+        spec = _load_draft()
+        if not spec or not ids:
+            return jsonify({"ok": False, "error": "Thiếu mẫu hoặc tài khoản."}), 400
+        try:
+            api = client()
+        except TikTokError as exc:
+            return jsonify({"ok": False, "error": redact(str(exc))}), 400
+        accounts = {str(row["advertiser_id"]): row for row in store.list_accounts()}
+        pixels = store.list_pixels()
+        identities = store.list_identities()
+        template_pixel = str((spec.get("adgroup") or {}).get("pixel_id") or "")
+        template_identity = str((spec.get("ad") or {}).get("identity_id") or "")
+        tt_cache: dict = {}
+        pixel_plan: dict[tuple[str, str], list[str]] = {}
+        results = {adv: {"advertiser_id": adv, "done": [], "errors": []} for adv in ids}
+        new_identities: list[dict] = []
+        for adv in ids:
+            account = accounts.get(adv)
+            if not account:
+                results[adv]["errors"].append("Không thấy tài khoản.")
+                continue
+            resolved, _ = builder.spec_for_account(spec, account)
+            needs = _autofix_needs(spec, resolved, account, pixels, builder.resolve_identity(resolved, account, identities))
+            bcs = _memberships(account)
+            if "pixel" in needs:
+                bc_pixels = [row for row in pixels if str(row.get("bc_id") or "") in bcs and not row.get("advertiser_id")]
+                pick = next((row for row in bc_pixels if str(row.get("pixel_id")) == template_pixel), None) or (bc_pixels[0] if bc_pixels else None)
+                if pick:
+                    pixel_plan.setdefault((str(pick["pixel_id"]), str(pick.get("bc_id") or "")), []).append(adv)
+                else:
+                    results[adv]["errors"].append("Business Center của TK này chưa có pixel nào để liên kết. Tạo pixel trong Events Manager của BC.")
+            if "identity" in needs:
+                linked = False
+                last_error = ""
+                for bc_id in bcs:
+                    try:
+                        found = _response_rows(api.identity_get(adv, "BC_AUTH_TT", bc_id), "identity_list", "list", dicts=True)
+                        if not found:
+                            tts = _bc_tt_accounts(api, bc_id, tt_cache)
+                            if not tts:
+                                continue
+                            chosen = next((row for row in tts if str(row.get("asset_id")) == template_identity), tts[0])
+                            api.bc_tt_account_assign(bc_id, str(chosen.get("asset_id")), adv)
+                            found = _response_rows(api.identity_get(adv, "BC_AUTH_TT", bc_id), "identity_list", "list", dicts=True)
+                        for row in found:
+                            stamped = _stamp_identity(row, adv)
+                            stamped.setdefault("identity_type", "BC_AUTH_TT")
+                            stamped.setdefault("identity_authorized_bc_id", bc_id)
+                            new_identities.append(stamped)
+                        if found:
+                            linked = True
+                            results[adv]["done"].append("Đã liên kết tài khoản TikTok " + str(found[0].get("display_name") or found[0].get("identity_id")))
+                            break
+                    except TikTokError as exc:
+                        last_error = redact(str(exc))
+                if not linked:
+                    results[adv]["errors"].append(
+                        ("Chưa liên kết được tài khoản TikTok: " + last_error) if last_error
+                        else "Business Center của TK này chưa có tài khoản TikTok nào. Thêm tài khoản TikTok vào BC trước."
+                    )
+        changed_pixels = False
+        for (pixel_id, bc_id), advs in pixel_plan.items():
+            try:
+                api.bc_pixel_link_update({"bc_id": bc_id, "pixel_id": pixel_id, "advertiser_ids": advs, "relation_status": "LINK"})
+            except TikTokError as exc:
+                for adv in advs:
+                    results[adv]["errors"].append("Chưa liên kết được pixel: " + redact(str(exc)))
+                continue
+            for row in pixels:
+                if str(row.get("pixel_id")) == pixel_id:
+                    row["linked_advertiser_ids"] = sorted(set(row.get("linked_advertiser_ids") or []) | set(advs))
+                    name = row.get("name") or row.get("pixel_name") or pixel_id
+            for adv in advs:
+                results[adv]["done"].append(f"Đã liên kết pixel {name}")
+            changed_pixels = True
+        if changed_pixels:
+            store.replace_pixels(pixels)
+        if new_identities:
+            keys = {(str(r.get("advertiser_id")), str(r.get("identity_id"))) for r in new_identities}
+            kept = [r for r in identities if (str(r.get("advertiser_id")), str(r.get("identity_id"))) not in keys]
+            store.replace_identities(kept + new_identities)
+        store.audit("bulk_autofix", f"{len(ids)} TK", _actor(), request.remote_addr or "")
+        rows = list(results.values())
+        return jsonify({"ok": True, "results": rows,
+                        "fixed": sum(1 for r in rows if r["done"] and not r["errors"]),
+                        "failed": sum(1 for r in rows if r["errors"])})
+
     @app.post("/wizard/share-pixel")
     @feature_required("asset_share")
     def share_pixel_to_accounts():
@@ -1755,6 +1879,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
                     check["warnings"].extend(verdict.reasons)
             ident = builder.resolve_identity(resolved, account, identities)
             owned = [item for item in pixels if str(account["advertiser_id"]) in builder.pixel_links(item)]
+            fix = _autofix_needs(spec, resolved, account, pixels, ident)
             opts.append(
                 {
                     "advertiser_id": account["advertiser_id"],
@@ -1772,6 +1897,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
                     "identities": [item for item in identities if str(item.get("advertiser_id")) == str(account["advertiser_id"])],
                     "errors": check["warnings"],
                     "precheck": check["errors"],
+                    "fix": fix,
                     "auto": {
                         "pixel_id": str((builder.resolve_pixel_event(spec, account, pixels)[0] or {}).get("pixel_id") or ""),
                         "optimization_event": (spec.get("adgroup") or {}).get("optimization_event") or "",
@@ -1805,14 +1931,18 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
                     "blocked": len(blocked_ids),
                     "allowed": g.license.allows("asset_share"),
                 }
+        fixable = [o["advertiser_id"] for o in opts if o["fix"]]
         return render(
             "bulk_mapping.html",
+            autofix={"ids": fixable, "allowed": g.license.allows("asset_share"),
+                     "pixel": sum(1 for o in opts if "pixel" in o["fix"]), "identity": sum(1 for o in opts if "identity" in o["fix"])},
             tpl={"id": session.get("wizard_template_id") or 0, "name": session.get("wizard_template_name") or "Chiến dịch"},
             t=view,
             opts=opts,
             show_pixel=pixel_req != "hidden",
             show_event=(view.get("objective") if isinstance(view, dict) else getattr(view, "objective", "")) == "WEB_CONVERSIONS",
             share=share,
+            ev_goal=(spec.get("adgroup") or {}).get("optimization_goal") or "",
         )
 
     @app.post("/bulk")

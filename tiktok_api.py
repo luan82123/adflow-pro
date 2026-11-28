@@ -867,8 +867,14 @@ class TikTokAPI:
                     "page": 1, "page_size": 1000},
         )
 
-    def identity_get(self, advertiser_id: str) -> dict:
-        return self._request("GET", "/identity/get/", params={"advertiser_id": advertiser_id, "page": 1, "page_size": 20})
+    def identity_get(self, advertiser_id: str, identity_type: str = "", authorized_bc_id: str = "") -> dict:
+        params = {"advertiser_id": advertiser_id, "page": 1, "page_size": 20}
+        if identity_type:
+            params["identity_type"] = identity_type
+        if authorized_bc_id:
+            # BC_AUTH_TT: TikTok chỉ trả tài khoản TikTok của BC đã liên kết với TKQC khi có identity_authorized_bc_id.
+            params["identity_authorized_bc_id"] = authorized_bc_id
+        return self._request("GET", "/identity/get/", params=params)
 
     def identity_create(self, body: dict) -> dict:
         return self._request("POST", "/identity/create/", body=body)
@@ -1249,6 +1255,14 @@ class TikTokAPI:
 
     def bc_asset_assign(self, body: dict) -> dict:
         return self._request("POST", "/bc/asset/assign/", body=body)
+
+    def bc_tt_account_assign(self, bc_id: str, asset_id: str, advertiser_id: str) -> dict:
+        """Liên kết tài khoản TikTok của BC với một TKQC trong cùng BC (cần quyền Admin BC)."""
+        return self._request(
+            "POST",
+            "/bc/asset/advertiser/assign/",
+            body={"bc_id": str(bc_id), "asset_type": "TT_ACCOUNT", "asset_id": str(asset_id), "advertiser_id": str(advertiser_id)},
+        )
 
     def bc_pixel_link_update(self, body: dict) -> dict:
         return self._request("POST", "/bc/pixel/link/update/", body=body)
