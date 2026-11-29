@@ -11,7 +11,9 @@ ARCH="$(uname -m)"
 [ -x .venv-mac/bin/python ] || "$PY" -m venv .venv-mac
 .venv-mac/bin/python -m pip install -q -U pip
 .venv-mac/bin/python -m pip install -q -r requirements.txt pyinstaller "pywebview==6.2.1"
-echo "APP_VERSION = \"3.0.0+${SHORTSHA}\"" > version.py
+BASEVER="$(sed -n 's/^APP_VERSION = "\([0-9.]*\).*/\1/p' version.py)"
+echo "APP_VERSION = \"${BASEVER}+${SHORTSHA}\"" > version.py
+echo "Phiên bản: ${BASEVER}+${SHORTSHA}"
 
 # Dọn bản build cũ của chính thư mục này (build/mac, dist/...).
 for old in build/mac dist/AdFlowPro "dist/AdFlow Pro.app"; do
@@ -20,6 +22,7 @@ done
 .venv-mac/bin/python -m PyInstaller --noconfirm --workpath build/mac AdFlow.mac.spec
 APP="dist/AdFlow Pro.app"
 codesign --force --deep --sign - "$APP"   # ký ad-hoc: chip Apple bắt buộc có chữ ký mới chạy
+codesign --verify --deep --strict --verbose=2 "$APP"
 
 # Kiểm tra gói: nạp app + WebKit rồi thoát, đọc nhật ký.
 SMOKE="$(mktemp -d)"

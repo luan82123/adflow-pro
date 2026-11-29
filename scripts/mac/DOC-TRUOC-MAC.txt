@@ -1,17 +1,25 @@
 ADFLOW PRO CHO MAC - CÀI ĐẶT
 
-1. Kéo biểu tượng "AdFlow Pro" vào thư mục "Applications" trong cửa sổ này.
-2. Mở Launchpad hoặc thư mục Applications, mở AdFlow Pro.
+1. Kéo biểu tượng "AdFlow Pro" vào thư mục "Applications" (Ứng dụng) trong cửa sổ này.
+2. Mở thư mục Applications, bấm đúp AdFlow Pro.
 
-LẦN ĐẦU MỞ, macOS báo "không thể xác minh nhà phát triển" (app chưa ký với Apple):
-- macOS 14 trở về trước: chuột phải (hoặc Control + bấm) vào AdFlow Pro > Open > Open.
-- macOS 15 trở lên: bấm Done, mở System Settings > Privacy & Security,
-  kéo xuống mục Security, bấm "Open Anyway" cạnh dòng AdFlow Pro, nhập mật khẩu máy Mac.
+LẦN ĐẦU MỞ, macOS báo "AdFlow Pro chưa được mở / Apple không thể xác minh..."
+Đây là cảnh báo bình thường với app chưa đăng ký với Apple. Bấm "Xong" (Done),
+KHÔNG bấm "Chuyển vào Thùng rác". Rồi làm 1 trong 2 cách:
+
+CÁCH 1 (dễ nhất):
+- Mở "Cài đặt hệ thống" (System Settings) > "Quyền riêng tư & Bảo mật" (Privacy & Security).
+- Kéo xuống mục "Bảo mật" (Security), thấy dòng "AdFlow Pro đã bị chặn...".
+- Bấm "Vẫn mở" (Open Anyway), nhập mật khẩu máy Mac (hoặc Touch ID).
+- Mở lại AdFlow Pro, bấm "Vẫn mở" (Open Anyway) lần nữa.
+
+CÁCH 2 (dùng Terminal):
+- Mở Terminal (Launchpad > Khác > Terminal), dán dòng sau rồi Enter:
+    xattr -cr "/Applications/AdFlow Pro.app"
+- Mở lại AdFlow Pro.
+
 Chỉ cần làm 1 lần. Lần sau mở bình thường.
-
-Nếu macOS báo "AdFlow Pro is damaged" (bị hỏng): mở Terminal, dán dòng sau rồi Enter:
-  xattr -cr "/Applications/AdFlow Pro.app"
-rồi mở lại.
+Cách 2 cũng dùng được khi macOS báo "AdFlow Pro is damaged" (bị hỏng).
 
 3. Mở app, bấm Đăng ký, nhập email và mật khẩu. Liên hệ người bán qua Zalo 0775434989
    để kích hoạt gói cho email đó, rồi đăng nhập. Không cần nhập key.
