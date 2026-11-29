@@ -1,0 +1,25 @@
+name: publish-release
+
+# Đẩy file cài đặt (đã commit ở nhánh win-release) lên Worker adflow-dl.
+# Không dùng secret: Worker chỉ nhận đúng tên + đúng kích thước có trong biến ALLOW,
+# và không cho ghi đè file đã có.
+on:
+  workflow_dispatch:
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: win-release
+      - name: Upload
+        run: |
+          set -e
+          for f in *.exe; do
+            echo "== $f ($(stat -c %s "$f") bytes)"
+            sha256sum "$f"
+            code=$(curl -sS -o resp.txt -w '%{http_code}' -T "$f" "https://adflow-dl.adflowpro.workers.dev/$f")
+            echo "HTTP $code: $(cat resp.txt)"
+            if [ "$code" != "200" ] && [ "$code" != "409" ]; then exit 1; fi
+          done
