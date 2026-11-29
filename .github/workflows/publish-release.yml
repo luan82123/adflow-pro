@@ -16,7 +16,8 @@ jobs:
       - name: Upload
         run: |
           set -e
-          for f in *.exe; do
+          for f in *.exe *.dmg; do
+            [ -e "$f" ] || continue
             echo "== $f ($(stat -c %s "$f") bytes)"
             sha256sum "$f"
             code=$(curl -sS -o resp.txt -w '%{http_code}' -T "$f" "https://adflow-dl.adflowpro.workers.dev/$f")
