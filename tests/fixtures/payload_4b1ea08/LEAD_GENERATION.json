@@ -88,7 +88,7 @@
   "campaign": {
     "advertiser_id": "7200000000000002001",
     "budget": 500000.0,
-    "budget_mode": "BUDGET_MODE_DAY",
+    "budget_mode": "BUDGET_MODE_DYNAMIC_DAILY_BUDGET",
     "budget_optimize_on": true,
     "campaign_name": "Camp",
     "objective_type": "LEAD_GENERATION",

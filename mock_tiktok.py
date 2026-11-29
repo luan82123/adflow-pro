@@ -876,6 +876,14 @@ def create_mock_app() -> Flask:
                 return _err("virtual_objective_type is not supported", 40002)
             if virtual == "SALES" and objective not in ("WEB_CONVERSIONS", "PRODUCT_SALES"):
                 return _err("virtual_objective_type is not supported", 40002)
+            # Tài liệu create-a-campaign v1.3: bật CBO thì chỉ nhận TOTAL / DYNAMIC_DAILY_BUDGET cho các mục tiêu này
+            # (lỗi thật 29/11 trên máy khách: «Budget mode is invalid.»). Mock không đọc builder.
+            if (
+                body.get("budget_optimize_on")
+                and str(body.get("budget_mode") or "") == "BUDGET_MODE_DAY"
+                and objective in ("TRAFFIC", "APP_PROMOTION", "WEB_CONVERSIONS", "LEAD_GENERATION", "PRODUCT_SALES")
+            ):
+                return _err("Budget mode is invalid.", 40002)
         if kind == "adgroup" and "catalog_id" in body and not str(body.get("catalog_id") or "").strip():
             return _err("catalog_id is required", 40002)
         if kind == "adgroup":

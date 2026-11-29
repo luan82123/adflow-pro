@@ -691,6 +691,19 @@ SPARK_IDENTITY_TYPES = ("TT_USER", "BC_AUTH_TT", "AUTH_CODE")
 PUSH_IDENTITY_TYPES = ("TT_USER", "BC_AUTH_TT")
 
 
+# TikTok (29/11, «Budget mode is invalid»): khi bật CBO, ngân sách chiến dịch chỉ nhận BUDGET_MODE_TOTAL hoặc
+# BUDGET_MODE_DYNAMIC_DAILY_BUDGET với các mục tiêu dưới. Ngân sách ngày (BUDGET_MODE_DAY) bị từ chối.
+# REACH / VIDEO_VIEWS / ENGAGEMENT vẫn dùng BUDGET_MODE_DAY (ngân sách ngày linh hoạt ở đó cần TikTok mở riêng).
+CBO_DYNAMIC_DAILY_OBJECTIVES = frozenset({"TRAFFIC", "APP_PROMOTION", "WEB_CONVERSIONS", "LEAD_GENERATION", "PRODUCT_SALES"})
+
+
+def cbo_campaign_budget_mode(mode: str, cbo: bool, objective: str) -> str:
+    """Chế độ ngân sách gửi lên TikTok khi tạo chiến dịch. Chỉ đổi ngày → ngày linh hoạt khi CBO bật."""
+    if cbo and mode == "BUDGET_MODE_DAY" and objective in CBO_DYNAMIC_DAILY_OBJECTIVES:
+        return "BUDGET_MODE_DYNAMIC_DAILY_BUDGET"
+    return mode
+
+
 def empty_spec() -> dict:
     return {
         "mode": "manual",
@@ -1490,6 +1503,9 @@ def payloads(advertiser_id: str, spec: dict, bc_id: str = "", run_key: str = "")
     }
     if campaign_body["budget_mode"] != "BUDGET_MODE_INFINITE":
         campaign_body["budget"] = float(campaign.get("budget") or 0)
+    campaign_body["budget_mode"] = cbo_campaign_budget_mode(
+        str(campaign_body.get("budget_mode") or ""), bool(campaign_body["budget_optimize_on"]), str(campaign.get("objective_type") or "")
+    )
     campaign_body.update(
         campaign_fields_for_objective(
             str(campaign.get("objective_type") or ""),
