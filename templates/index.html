@@ -296,6 +296,11 @@
     sel.forEach(c => {
       const i = document.createElement('input'); i.type='hidden'; i.name='ids'; i.value=c.value; f.appendChild(i);
     });
+    if (f.id === 'bulk-form') {
+      // Báo đang xử lý: trang kế đọc lại kênh/pixel từ TikTok, có thể mất vài giây.
+      const b = f.querySelector('button[type=submit]');
+      if (b) { setTimeout(() => { b.disabled = true; }, 0); b.textContent = `Đang chuẩn bị ${sel.length} TK… (vài giây)`; b.setAttribute('aria-busy', 'true'); }
+    }
   }));
   document.querySelectorAll('form[data-confirm-name]').forEach(form => {
     form.addEventListener('submit', event => {

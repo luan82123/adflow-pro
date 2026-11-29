@@ -20,6 +20,7 @@ import re
 import secrets
 import sys
 import threading
+import sqlite3
 import time
 from functools import wraps
 from pathlib import Path
@@ -1628,11 +1629,39 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         store.audit("pixel_share", pixel_id, _actor(), request.remote_addr or "")
         return jsonify({"ok": True, "linked_advertiser_ids": pixel["linked_advertiser_ids"]})
 
-    def _refresh_account_pixels(advs, budget: float = 25.0) -> int:
+    _fresh_reads: dict[tuple[str, str], float] = {}
+
+    def _due_for_refresh(kind: str, advs, ttl: float, limit: int) -> list[str]:
+        """Lọc TKQC cần đọc lại: bỏ TK vừa đọc trong `ttl` giây, tối đa `limit` TK.
+        Mở trang lên camp với 245 TKQC từng phải chờ 80–170 giây vì đọc lại kênh của mọi TK mỗi lần bấm."""
+        now = time.time()
+        wanted = [str(a) for a in dict.fromkeys(advs or []) if str(a)]
+        if ttl > 0:
+            wanted = [a for a in wanted if now - _fresh_reads.get((kind, a), 0.0) >= ttl]
+        return wanted[:limit]
+
+    def _mark_refreshed(kind: str, advs) -> None:
+        now = time.time()
+        for adv in advs:
+            _fresh_reads[(kind, str(adv))] = now
+
+    def _safe_store_write(what: str, fn) -> bool:
+        """Ghi kết quả đọc lại vào máy. Lỗi ghi (vd ổ đĩa đầy) không được làm hỏng trang: giữ dữ liệu cũ."""
+        try:
+            fn()
+            return True
+        except sqlite3.OperationalError as exc:
+            _log.warning("không ghi được %s vào máy: %s", what, exc)
+            if "full" in str(exc).lower() and has_request_context():
+                flash("Ổ đĩa máy tính gần đầy nên AdFlow không lưu được dữ liệu mới từ TikTok. "
+                      "Hãy xoá bớt file trên ổ C rồi mở lại AdFlow. Dữ liệu đã lưu vẫn dùng được.")
+            return False
+
+    def _refresh_account_pixels(advs, budget: float = 25.0, ttl: float = 0.0, limit: int = 300) -> int:
         """Đọc /pixel/list/ ngay cho các TKQC (pixel thêm tay trên TikTok sau lần Làm mới cuối vẫn được nhận)."""
         from concurrent.futures import ThreadPoolExecutor, wait
 
-        wanted = [str(a) for a in dict.fromkeys(advs or []) if str(a)][:300]
+        wanted = _due_for_refresh("pixel", advs, ttl, limit)
         if not wanted or _sandbox_notice():
             return 0
         try:
@@ -1655,6 +1684,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             except Exception as exc:  # TKQC lỗi quyền / mạng: bỏ qua, giữ pixel đã lưu
                 _log.info("pixel refresh skipped: %s", redact(str(exc))[:200])
                 continue
+            _mark_refreshed("pixel", [adv])
             for row in rows:
                 pid = str(row.get("pixel_id") or "").strip()
                 if not pid:
@@ -1668,16 +1698,16 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
                     found[pid] = item
                 else:
                     prev["linked_advertiser_ids"] = sorted(set(prev.get("linked_advertiser_ids") or []) | {adv})
-        if found:
-            store.replace_pixels(merge_pixel_rows(store.list_pixels(), found))
+        if found and not _safe_store_write("pixel", lambda: store.replace_pixels(merge_pixel_rows(store.list_pixels(), found))):
+            return 0
         return len(found)
 
-    def _refresh_account_identities(advs, budget: float = 20.0) -> int:
+    def _refresh_account_identities(advs, budget: float = 20.0, ttl: float = 0.0, limit: int = 300) -> int:
         """Đọc lại kênh TikTok (identity) ngay từ TikTok cho các TKQC sắp chạy: cập nhật quyền đăng bài
         (can_push_video, available_status) và thêm kênh mới. Chỉ gộp, không xoá kênh đã lưu khi TikTok trả thiếu."""
         from concurrent.futures import ThreadPoolExecutor, wait
 
-        wanted = [str(a) for a in dict.fromkeys(advs or []) if str(a)][:300]
+        wanted = _due_for_refresh("identity", advs, ttl, limit)
         if not wanted or _sandbox_notice():
             return 0
         try:
@@ -1699,6 +1729,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             except Exception as exc:
                 _log.info("identity refresh skipped: %s", redact(str(exc))[:200])
                 continue
+            _mark_refreshed("identity", [adv])
             for row in rows:
                 stamped = _stamp_identity(row, adv)
                 key = (str(stamped.get("advertiser_id")), str(stamped.get("identity_id") or ""))
@@ -1713,7 +1744,8 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
                 merged.append({**row, **fresh.pop(key)})
             else:
                 merged.append(row)
-        store.replace_identities(merged + list(fresh.values()))
+        if not _safe_store_write("kênh", lambda: store.replace_identities(merged + list(fresh.values()))):
+            return 0
         return len(merged)
 
     def _advs_missing_pixel(spec, advs) -> list[str]:
@@ -1979,8 +2011,9 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             spec = builder.empty_spec()
         selected = session.get("selected") or []
         accounts = [row for row in store.list_accounts() if not selected or row["advertiser_id"] in selected]
-        _refresh_account_pixels(_advs_missing_pixel(spec, [row["advertiser_id"] for row in accounts]))
-        _refresh_account_identities([row["advertiser_id"] for row in accounts])
+        # Trang ghép TKQC: chỉ đọc lại TK chưa đọc gần đây (pixel 2 phút, kênh 10 phút), tối đa 40 TK, chờ tối đa ~10 giây/loại.
+        _refresh_account_pixels(_advs_missing_pixel(spec, [row["advertiser_id"] for row in accounts]), budget=10.0, ttl=120.0, limit=40)
+        _refresh_account_identities([row["advertiser_id"] for row in accounts], budget=10.0, ttl=600.0, limit=40)
         pixels = store.list_pixels()
         identities = store.list_identities()
         opts = []
@@ -2095,8 +2128,8 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         if posted_adv or posted_ids or posted_enabled:
             enabled = [adv for adv in enabled if adv in accounts]
         if not dry_run:
-            _refresh_account_pixels(_advs_missing_pixel(spec, enabled))
-            _refresh_account_identities(enabled)
+            _refresh_account_pixels(_advs_missing_pixel(spec, enabled), ttl=120.0)
+            _refresh_account_identities(enabled, ttl=600.0)
         pixel_rows = store.list_pixels()
         identities = store.list_identities()
         from guard import check_spec, load_guard

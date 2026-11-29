@@ -16,7 +16,7 @@ if not exist ".venv\Scripts\python.exe" (
 )
 call ".venv\Scripts\python.exe" -m pip install -r requirements.txt pyinstaller "pywebview==6.2.1"
 if errorlevel 1 ( echo Cai requirements/pyinstaller/pywebview that bai. & exit /b 1 )
-> version.py echo APP_VERSION = "3.0.5+%SHORTSHA%"
+> version.py echo APP_VERSION = "3.0.6+%SHORTSHA%"
 if exist "dist\AdFlowPro" rmdir /s /q "dist\AdFlowPro"
 call ".venv\Scripts\python.exe" -m PyInstaller --noconfirm --workpath build\desktop AdFlow.desktop.spec
 if errorlevel 1 ( echo PyInstaller that bai. & exit /b 1 )
@@ -24,6 +24,6 @@ if not exist "dist\AdFlowPro\AdFlowPro.exe" ( echo Khong thay dist\AdFlowPro\AdF
 if exist "dist\AdFlowPro-%SHORTSHA%-desktop.zip" del /q "dist\AdFlowPro-%SHORTSHA%-desktop.zip"
 powershell -NoProfile -Command "Compress-Archive -Path 'dist\AdFlowPro' -DestinationPath 'dist\AdFlowPro-%SHORTSHA%-desktop.zip' -CompressionLevel Optimal"
 if errorlevel 1 ( echo Nen zip that bai. & exit /b 1 )
-echo XONG: dist\AdFlowPro-%SHORTSHA%-desktop.zip  (phien ban 3.0.5+%SHORTSHA%)
+echo XONG: dist\AdFlowPro-%SHORTSHA%-desktop.zip  (phien ban 3.0.6+%SHORTSHA%)
 echo DESKTOP_OK > "dist\DESKTOP_OK.txt"
 exit /b 0
