@@ -399,8 +399,14 @@ def main(argv: list[str] | None = None) -> int:
                 from appconfig import account_url
 
                 log.info("CA bundle: %s", ca_file or "(hệ thống)")
-                with urllib.request.urlopen(account_url() + "/app/latest", timeout=20) as resp:
-                    log.info("SMOKE TLS OK %s", resp.status)
+                import urllib.error
+
+                try:
+                    with urllib.request.urlopen(account_url() + "/app/latest", timeout=20) as resp:
+                        status = resp.status
+                except urllib.error.HTTPError as exc:  # có trả lời HTTP = TLS đã thông
+                    status = exc.code
+                log.info("SMOKE TLS OK %s", status)
             elif _windows():
                 importlib.import_module("webview.platforms.winforms")
         except BaseException:
