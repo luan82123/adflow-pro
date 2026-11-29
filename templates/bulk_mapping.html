@@ -105,6 +105,16 @@
   </tbody>
 </table>
 </div>
+{%- set guard_warns = [] -%}
+{%- for o in opts -%}{%- for e in o.errors -%}{%- if 'xác nhận lần 2' in e -%}{%- set _ = guard_warns.append(o.advertiser_id) -%}{%- endif -%}{%- endfor -%}{%- endfor -%}
+{% if guard_warns %}
+<div class="af-callout af-callout-warn mt-4" role="alert">
+  <label class="flex items-start gap-2 text-sm" title="Budget Guard: ngân sách thấp hơn mức tối thiểu đã cấu hình ở Cài đặt">
+    <input type="checkbox" class="af-check mt-0.5" name="guard_confirm" value="1" id="guard-confirm">
+    <span><b>Xác nhận lần 2:</b> {{ guard_warns|unique|list|length }} TK có ngân sách thấp hơn mức tối thiểu đã cấu hình (Budget Guard). Tick để vẫn «Tạo thật», hoặc sửa ngân sách của mẫu. «Kiểm tra trước» không cần tick.</span>
+  </label>
+</div>
+{% endif %}
 <div class="af-footer-bar -mx-6 !px-6">
   <span class="text-sm text-gray-600">Sẽ chạy: <b id="inc-count" class="text-tiktok">{{ opts|length - n_blocked }}</b> / {{ opts|length }} tài khoản</span>
   <label class="text-sm text-gray-600 ml-4 flex items-center gap-2">Số tài khoản chạy song song
@@ -112,7 +122,7 @@
   <div class="ml-auto flex gap-2">
     <a class="af-btn af-btn-ghost" href="{{ url_for('index') }}">Huỷ</a>
     <button class="af-btn af-btn-outline" name="action" value="dry_run">Kiểm tra trước (không tạo gì)</button>
-    <button class="af-btn af-btn-primary" name="action" value="run" onclick="return confirm('Tạo chiến dịch thật trên các tài khoản đã tick?')">Tạo thật</button>
+    <button class="af-btn af-btn-primary" name="action" value="run" onclick="const g=document.getElementById('guard-confirm'); if (g && !g.checked) { alert('Có tài khoản có cảnh báo Budget Guard (ngân sách thấp hơn mức tối thiểu). Tick «Xác nhận lần 2» để vẫn tạo, hoặc sửa ngân sách của mẫu.'); g.focus(); return false; } return confirm('Tạo chiến dịch thật trên các tài khoản đã tick?')">Tạo thật</button>
   </div>
 </div>
 </form>
@@ -180,6 +190,45 @@ function loadEventStatus(adv, pixelId) {
       FILLERS.forEach(f => f());
     }).catch(() => {}).finally(() => { _statusLoading[pixelId] = false; });
 }
+// Giữ lựa chọn pixel / sự kiện / tài khoản TikTok / tick chạy của từng TK khi trang tự tải lại
+// (sau «Chia sẻ pixel» hoặc «Tự liên kết»): trước đây tải lại là mất hết chỗ người dùng vừa chọn.
+const CHOICE_KEY = 'adflow.mapping.choices';
+function reloadKeepingChoices() {
+  const rows = {};
+  document.querySelectorAll('tr[data-adv]').forEach(row => {
+    const adv = row.dataset.adv;
+    const pick = name => { const el = row.querySelector('[name="' + name + '_' + adv + '"]'); return el ? el.value : null; };
+    const inc = row.querySelector('.inc-chk');
+    rows[adv] = {pixel: pick('pixel'), event: pick('event'), identity: pick('identity'), include: inc ? inc.checked : null, blocked: row.dataset.blocked === '1'};
+  });
+  try { sessionStorage.setItem(CHOICE_KEY, JSON.stringify({path: location.pathname, at: Date.now(), rows})); } catch (e) {}
+  location.assign(location.pathname);
+}
+function restoreChoices() {
+  let saved = null;
+  try { saved = JSON.parse(sessionStorage.getItem(CHOICE_KEY) || 'null'); sessionStorage.removeItem(CHOICE_KEY); } catch (e) { saved = null; }
+  if (!saved || saved.path !== location.pathname || Date.now() - (saved.at || 0) > 10 * 60 * 1000) return;
+  Object.entries(saved.rows || {}).forEach(([adv, want]) => {
+    const row = document.querySelector('tr[data-adv="' + adv + '"]');
+    if (!row) return;
+    const has = (el, v) => el && v != null && Array.from(el.options || []).some(o => o.value === v);
+    const px = row.querySelector('[name="pixel_' + adv + '"]');
+    const ev = row.querySelector('[name="event_' + adv + '"]');
+    const id = row.querySelector('[name="identity_' + adv + '"]');
+    let changed = false;
+    if (has(px, want.pixel) && px.value !== want.pixel) { px.value = want.pixel; px.dispatchEvent(new Event('change')); changed = true; }
+    if (ev && want.event && ev.value !== want.event) {
+      ev.dataset.selected = want.event;
+      if (!has(ev, want.event)) { const op = document.createElement('option'); op.value = want.event; op.textContent = eventLabel(want.event); ev.appendChild(op); }
+      ev.value = want.event; ev.dispatchEvent(new Event('change')); changed = true;
+    }
+    if (has(id, want.identity) && id.value !== want.identity) { id.value = want.identity; changed = true; }
+    const inc = row.querySelector('.inc-chk');
+    // TK bị chặn lúc lưu (nên bỏ tick) mà giờ đã sửa được thì giữ tick mặc định của trang, không khôi phục ô trống.
+    if (inc && want.include != null && !want.blocked && row.dataset.blocked !== '1' && inc.checked !== want.include) { inc.checked = want.include; inc.dispatchEvent(new Event('change')); }
+    if (changed && !ev && px) recheck(adv);
+  });
+}
 document.querySelectorAll('.pixel-sel').forEach(sel => {
   const ev = document.getElementById('event_' + sel.dataset.adv);
   const note = document.getElementById('event_note_' + sel.dataset.adv);
@@ -237,7 +286,7 @@ document.querySelectorAll('.pixel-sel').forEach(sel => {
     fetch(btn.dataset.url, {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json'}, body})
       .then(r => r.json().catch(() => ({ok: false, error: 'Máy chủ trả lời không đúng.'})))
       .then(d => {
-        if (d && d.ok) { msg.textContent = 'Đã chia sẻ. Đang tải lại…'; location.assign(location.pathname); }
+        if (d && d.ok) { msg.textContent = 'Đã chia sẻ. Đang tải lại…'; reloadKeepingChoices(); }
         else { btn.disabled = false; msg.textContent = 'Chưa chia sẻ được: ' + ((d && d.error) || 'lỗi không rõ'); }
       })
       .catch(() => { btn.disabled = false; msg.textContent = 'Không gửi được yêu cầu. Thử lại.'; });
@@ -258,8 +307,8 @@ document.querySelectorAll('.af-autofix-btn').forEach(btn => {
         if (!d || !d.ok) { document.querySelectorAll('.af-autofix-btn').forEach(b => { b.disabled = false; }); if (msg) msg.textContent = 'Chưa liên kết được: ' + ((d && d.error) || 'lỗi không rõ'); return; }
         const errs = (d.results || []).filter(r => r.errors.length).map(r => r.advertiser_id + ': ' + r.errors.join(' '));
         if (msg) msg.textContent = 'Đã xử lý: ' + d.fixed + ' tài khoản xong' + (d.failed ? ', ' + d.failed + ' chưa được. ' + errs.slice(0, 3).join(' | ') : '. Đang tải lại…');
-        if (!d.failed) location.assign(location.pathname);
-        else { document.querySelectorAll('.af-autofix-btn').forEach(b => { b.disabled = false; }); setTimeout(() => location.assign(location.pathname), 6000); }
+        if (!d.failed) reloadKeepingChoices();
+        else { document.querySelectorAll('.af-autofix-btn').forEach(b => { b.disabled = false; }); setTimeout(() => reloadKeepingChoices(), 6000); }
       })
       .catch(() => { document.querySelectorAll('.af-autofix-btn').forEach(b => { b.disabled = false; }); if (msg) msg.textContent = 'Không gửi được yêu cầu. Thử lại.'; });
   });
@@ -272,5 +321,6 @@ document.querySelectorAll('.af-autofix-btn').forEach(btn => {
   all.addEventListener('change', () => { chks.forEach(c => c.checked = all.checked); upd(); });
   upd();
 })();
+restoreChoices();
 </script>
 {% endblock %}

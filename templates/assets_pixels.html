@@ -38,7 +38,7 @@
     <div class="af-card-title">1 · Pixel nguồn (BC)</div>
     <label class="af-label">Business Center</label>
     <select class="af-select mb-3" name="bc_id" id="px-bc">
-      {% for b in bcs %}<option value="{{ b.bc_id }}">{{ b.name or b.bc_id }}</option>{% else %}<option value="">— Chưa có BC —</option>{% endfor %}
+      {% for b in bcs %}<option value="{{ b.bc_id }}" {% if bc_id and b.bc_id|string == bc_id|string %}selected{% endif %}>{{ b.name or b.bc_id }}</option>{% else %}<option value="">— Chưa có BC —</option>{% endfor %}
     </select>
     <label class="af-label">Chọn pixel</label>
     <select class="af-select" name="pixel_id" id="px-sel" required>
@@ -49,6 +49,9 @@
   </div>
   <div class="af-card">
     <div class="flex items-center justify-between mb-3"><div class="af-card-title !mb-0">2 · Gán vào TKQC</div><span class="text-xs text-gray-500">Đã chọn <b id="p-sel">0</b></span></div>
+    <p class="af-hint mb-2">Không thấy TKQC vừa thêm vào BC?
+      <button type="submit" form="refresh-accounts-form" class="af-btn af-btn-ghost af-btn-sm">↻ Tải lại TKQC của BC này</button>
+      (chỉ đọc danh sách TK của BC, vài giây, không cần Đồng bộ toàn bộ)</p>
     <div class="af-table-wrap mb-3" style="max-height:220px">
       <table class="af-table af-table-compact">
         <thead><tr><th class="w-8"><label class="af-hit"><input type="checkbox" class="af-check" id="p-all" aria-label="Chọn tất cả tài khoản"></label></th><th>TKQC</th><th>BC</th></tr></thead>
@@ -68,8 +71,19 @@
     </div>
   </div>
 </form>
+<form method="post" action="{{ url_for('assets_pixels_refresh_accounts') }}" id="refresh-accounts-form" hidden>
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="bc_id" id="refresh-bc" value="{{ bc_id or '' }}">
+</form>
 
-<h2 class="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">Mapping hiện tại</h2>
+<div class="flex flex-wrap items-center gap-3 mb-2">
+  <h2 class="text-xs font-semibold text-gray-500 uppercase tracking-wide">Mapping hiện tại</h2>
+  {% if link_total is defined %}<span class="text-xs text-gray-500">{{ link_total }} liên kết{% if link_pages > 1 %} · trang {{ link_page }}/{{ link_pages }}{% endif %}</span>{% endif %}
+  <form method="get" action="{{ url_for('assets_pixels') }}" class="ml-auto flex gap-2">
+    <input type="hidden" name="bc_id" value="{{ bc_id or '' }}">
+    <input type="search" name="q" value="{{ link_q if link_q is defined else '' }}" class="af-input af-input-sm" placeholder="Lọc theo TKQC hoặc pixel" aria-label="Lọc mapping theo TKQC hoặc pixel">
+    <button class="af-btn af-btn-secondary af-btn-sm">Lọc</button>
+  </form>
+</div>
 <div class="af-table-wrap">
 <table class="af-table">
   <thead><tr><th>TKQC</th><th>Pixel</th><th>Sự kiện</th><th>Trạng thái</th><th></th></tr></thead>
@@ -92,6 +106,12 @@
   </tbody>
 </table>
 </div>
+{% if link_pages is defined and link_pages > 1 %}
+<nav class="flex gap-2 justify-end mt-3" aria-label="Trang mapping">
+  {% if link_page > 1 %}<a class="af-btn af-btn-secondary af-btn-sm" href="{{ url_for('assets_pixels', bc_id=bc_id, q=link_q or None, page=link_page - 1) }}">← Trước</a>{% endif %}
+  {% if link_page < link_pages %}<a class="af-btn af-btn-secondary af-btn-sm" href="{{ url_for('assets_pixels', bc_id=bc_id, q=link_q or None, page=link_page + 1) }}">Sau →</a>{% endif %}
+</nav>
+{% endif %}
 {% endblock %}
 {% block scripts %}
 <script>
@@ -107,6 +127,9 @@
     showEv(); upd();
   }
   function showEv(){ const o = px.selectedOptions[0]; evs.textContent = o && o.dataset.events ? 'Sự kiện: ' + o.dataset.events : ''; }
+  const refreshBc = document.getElementById('refresh-bc');
+  bc.addEventListener('change', () => { if (refreshBc) refreshBc.value = bc.value; });
+  if (refreshBc && bc.value) refreshBc.value = bc.value;
   bc.addEventListener('change', filt); px.addEventListener('change', showEv);
   chks.forEach(c => c.addEventListener('change', upd));
   all && all.addEventListener('change', () => { chks.forEach(c => { if (c.closest('tr').style.display !== 'none') c.checked = all.checked; }); upd(); });

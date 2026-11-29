@@ -183,8 +183,8 @@
     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="live_write">
     <input type="hidden" name="allow_live_write" value="{{ '0' if lw_on else '1' }}"><input type="hidden" name="confirm" value="">
     <div class="af-switch-row !mb-0">
-      <div><div class="text-sm font-medium" id="live-write-label">Cho phép ghi trên tài khoản thật (bật/tắt, ngân sách hàng loạt)</div>
-        <p class="af-hint !mt-0.5" id="live-write-desc">{{ 'Đang bật: AdFlow được bật/tắt và đổi ngân sách hàng loạt trên TikTok, luôn qua xem trước và Budget Guard.' if lw_on else 'Đang tắt: trang Chiến dịch chỉ xem, mọi nút ghi bị khoá.' }}</p></div>
+      <div><div class="text-sm font-medium" id="live-write-label">Cho phép ghi trên tài khoản thật (tạo quảng cáo, bật/tắt, ngân sách hàng loạt)</div>
+        <p class="af-hint !mt-0.5" id="live-write-desc">{{ 'Đang bật: AdFlow được tạo quảng cáo, bật/tắt và đổi ngân sách hàng loạt trên TikTok, luôn qua xem trước và Budget Guard.' if lw_on else 'Đang tắt: không tạo được quảng cáo thật (nút Tạo thật bị từ chối), trang Chiến dịch chỉ xem, mọi nút ghi bị khoá.' }}</p></div>
       <button type="submit" class="af-switch" role="switch" id="live-write-switch" aria-checked="{{ 'true' if lw_on else 'false' }}" aria-labelledby="live-write-label" aria-describedby="live-write-desc"><span class="af-switch-knob" aria-hidden="true"></span></button>
     </div>
   </form>

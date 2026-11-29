@@ -365,8 +365,17 @@ class Storage:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.token_key = token_key
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self._conn = sqlite3.connect(self.db_path, check_same_thread=False, timeout=15)
         self._conn.row_factory = sqlite3.Row
+        # Hiệu năng: chế độ WAL + synchronous=NORMAL. Mặc định (journal xoá + FULL) mỗi lần commit
+        # phải fsync ổ đĩa nhiều lần; job tạo QC / đọc lại ghi liên tục nên trang bị chờ khoá.
+        # WAL vẫn an toàn khi tắt app đột ngột (chỉ có thể mất giao dịch cuối, không hỏng file).
+        # Ổ mạng không hỗ trợ WAL thì SQLite giữ chế độ cũ, app vẫn chạy.
+        try:
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA synchronous=NORMAL")
+        except sqlite3.DatabaseError:
+            pass
         self._conn.executescript(SCHEMA)
         self._migrate_tokens()
         self._migrate_identities()
@@ -568,6 +577,27 @@ class Storage:
             params.append(str(advertiser_id))
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         return self._all("SELECT * FROM campaign_cache" + where + " ORDER BY name, object_id", tuple(params))
+
+    def campaign_cache_by_advertiser(self, level: str, advertiser_ids: list[str] | None = None) -> dict[str, list[dict]]:
+        """Một truy vấn cho cả trang thay vì một truy vấn cho mỗi TKQC. Thứ tự trong từng TK như list_campaign_cache."""
+        rows = self._all("SELECT * FROM campaign_cache WHERE level = ? ORDER BY name, object_id", (level,))
+        wanted = {str(item) for item in advertiser_ids} if advertiser_ids is not None else None
+        grouped: dict[str, list[dict]] = {}
+        for row in rows:
+            adv = str(row.get("advertiser_id") or "")
+            if wanted is not None and adv not in wanted:
+                continue
+            grouped.setdefault(adv, []).append(row)
+        return grouped
+
+    def campaign_cache_last_synced(self, level: str) -> str:
+        row = self._one("SELECT MAX(COALESCE(synced_at, '')) AS last FROM campaign_cache WHERE level = ?", (level,))
+        return str((row or {}).get("last") or "")
+
+    def campaign_cache_presence(self) -> set[tuple[str, str]]:
+        """Các cặp (advertiser_id, level) đã có ít nhất một dòng cache."""
+        rows = self._all("SELECT DISTINCT advertiser_id, level FROM campaign_cache")
+        return {(str(row["advertiser_id"]), str(row["level"])) for row in rows}
 
     def count_campaign_cache(self) -> dict:
         rows = self._all("SELECT level, COUNT(*) AS n FROM campaign_cache GROUP BY level")
@@ -1626,6 +1656,51 @@ class Storage:
                 )
 
         self._replace(write)
+
+    def merge_bc_accounts(self, bc_id: str, assets: list[dict]) -> list[str]:
+        """Thêm TKQC mới vào BC mà không đụng dữ liệu khác (không xoá TK, pixel, identity).
+
+        Dùng khi TKQC vừa được thêm vào Business Center sau lần Đồng bộ cuối: đọc nhanh danh sách
+        TKQC của một BC rồi gộp vào. Trả về advertiser_id mới gặp lần đầu.
+        """
+        bc = str(bc_id or "").strip()
+        if not bc:
+            return []
+        added: list[str] = []
+
+        def write() -> None:
+            known = {str(row[0]) for row in self._conn.execute("SELECT advertiser_id FROM ad_accounts")}
+            for asset in assets:
+                adv = str(asset.get("advertiser_id") or "").strip()
+                if not adv:
+                    continue
+                if adv not in known:
+                    row = {
+                        "advertiser_id": adv,
+                        "bc_id": bc,
+                        "name": str(asset.get("name") or adv),
+                        "status": str(asset.get("status") or ""),
+                        "currency": str(asset.get("currency") or ""),
+                        "balance": asset.get("balance") or 0,
+                    }
+                    self._conn.execute(
+                        "INSERT INTO ad_accounts (advertiser_id, bc_id, name, status, currency, balance, raw_json) VALUES (?,?,?,?,?,?,?)",
+                        (adv, bc, row["name"], row["status"], row["currency"], float(row["balance"] or 0), json.dumps(row, ensure_ascii=False)),
+                    )
+                    known.add(adv)
+                    added.append(adv)
+                else:
+                    self._conn.execute(
+                        "UPDATE ad_accounts SET bc_id = ? WHERE advertiser_id = ? AND COALESCE(bc_id, '') = ''",
+                        (bc, adv),
+                    )
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO bc_account_links (bc_id, advertiser_id, advertiser_role) VALUES (?,?,?)",
+                    (bc, adv, str(asset.get("advertiser_role") or "")),
+                )
+
+        self._replace(write)
+        return added
 
     def apply_bc_links(self, plan: dict[str, list[dict] | None], keep_bc_ids: set[str]) -> None:
         """Thay link của từng BC. None giữ link cũ. Danh sách rỗng xoá link BC đó. BC không còn trong keep thì bỏ."""

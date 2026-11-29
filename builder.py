@@ -1700,8 +1700,62 @@ def pixel_links(pixel: dict) -> set[str]:
     return links
 
 
+class PixelList(list):
+    """Danh sách pixel kèm chỉ mục TKQC -> pixel, dựng một lần khi cần.
+
+    Trang mapping / wizard gọi pixels_for_account cho từng TKQC; không có chỉ mục thì mỗi lần
+    phải duyệt lại mọi pixel (400 TKQC x 200 pixel = hàng trăm nghìn lần dựng tập liên kết, vài giây).
+    Chỉ dùng cho danh sách đọc trong một request: sửa pixel bên trong thì tạo PixelList mới.
+    """
+
+    _index: dict | None = None
+
+    def by_advertiser(self) -> dict[str, list[dict]]:
+        if self._index is None:
+            index: dict[str, list[dict]] = {}
+            for pixel in self:
+                for adv in pixel_links(pixel):
+                    index.setdefault(adv, []).append(pixel)
+            self._index = index
+        return self._index
+
+    def append(self, item):
+        self._index = None
+        super().append(item)
+
+    def extend(self, items):
+        self._index = None
+        super().extend(items)
+
+    def insert(self, i, item):
+        self._index = None
+        super().insert(i, item)
+
+    def remove(self, item):
+        self._index = None
+        super().remove(item)
+
+    def pop(self, *args):
+        self._index = None
+        return super().pop(*args)
+
+    def clear(self):
+        self._index = None
+        super().clear()
+
+    def __setitem__(self, key, value):
+        self._index = None
+        super().__setitem__(key, value)
+
+    def __delitem__(self, key):
+        self._index = None
+        super().__delitem__(key)
+
+
 def pixels_for_account(pixels: list, advertiser_id: str) -> list[dict]:
     adv = str(advertiser_id)
+    if isinstance(pixels, PixelList):
+        return list(pixels.by_advertiser().get(adv) or [])
     return [pixel for pixel in pixels if adv in pixel_links(pixel)]
 
 

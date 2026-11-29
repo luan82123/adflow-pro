@@ -271,13 +271,24 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
     }
 
     def license_state():
-        return _verify_license(
-            store.read_license_token(),
+        token = store.read_license_token()
+        installation = store.installation_id()
+        # Kiểm chữ ký một lần mỗi request (trước đây 2-3 lần mỗi trang). Khoá theo token + máy
+        # nên kích hoạt giấy phép mới giữa request vẫn được kiểm lại.
+        key = (token, installation, config.mode)
+        cached = g.get("_license_cache") if has_request_context() else None
+        if cached and cached[0] == key:
+            return cached[1]
+        result = _verify_license(
+            token,
             public_key,
             mode=config.mode,
-            installation_id=store.installation_id(),
+            installation_id=installation,
             require_installation_id=config.mode != "mock",
         )
+        if has_request_context():
+            g._license_cache = (key, result)
+        return result
 
     def current_user():
         user_id = session.get("user_id")
@@ -1191,7 +1202,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
     def _template_context(template, errors=None, name="", tid=None):
         selected = session.get("selected") or []
         chosen = [row for row in store.list_accounts() if not selected or row["advertiser_id"] in selected]
-        pixels = store.list_pixels()
+        pixels = builder.PixelList(store.list_pixels())
         by_account = {}
         for account in chosen:
             owned = builder.pixels_for_account(pixels, account["advertiser_id"])
@@ -1515,7 +1526,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         accounts = {str(row["advertiser_id"]): row for row in store.list_accounts()}
         # Pixel có thể đã được thêm tay trên TikTok sau lần Làm mới cuối: đọc lại trước khi liên kết.
         _refresh_account_pixels(_advs_missing_pixel(spec, ids))
-        pixels = store.list_pixels()
+        pixels = builder.PixelList(store.list_pixels())
         identities = store.list_identities()
         template_pixel = str((spec.get("adgroup") or {}).get("pixel_id") or "")
         template_identity = str((spec.get("ad") or {}).get("identity_id") or "")
@@ -1609,11 +1620,12 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         if not pixel or not ids:
             return jsonify({"ok": False, "error": "Thiếu pixel hoặc tài khoản."}), 400
         owner_bc = pixel.get("bc_id") or request.form.get("bc_id") or ""
-        accounts = {row["advertiser_id"]: row for row in store.list_accounts()}
-        allowed = [adv for adv in ids if owner_bc and owner_bc in _memberships(accounts.get(adv) or {})]
-        rejected = [adv for adv in ids if adv not in allowed]
+        allowed, rejected, read_error = _share_allowed(str(owner_bc), list(ids))
         if not allowed:
-            return jsonify({"ok": False, "error": "Chỉ chia sẻ pixel cho tài khoản cùng Business Center.", "rejected": rejected}), 400
+            error = "Chỉ chia sẻ pixel cho tài khoản cùng Business Center."
+            if read_error:
+                error += f" Không đọc lại được TKQC của Business Center: {read_error}"
+            return jsonify({"ok": False, "error": error, "rejected": rejected}), 400
         try:
             _link_pixel(client(), owner_bc, pixel_id, allowed)
         except TikTokError as exc:
@@ -1757,7 +1769,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         )
         if requirement == "hidden":
             return []
-        pixels = store.list_pixels()
+        pixels = builder.PixelList(store.list_pixels())
         return [str(adv) for adv in advs if not builder.pixels_for_account(pixels, str(adv))]
 
     def _pixel_code(api, pixel_id) -> str:
@@ -1920,7 +1932,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         _pixel, event_error = builder.resolve_pixel_event(
             checked,
             account,
-            store.list_pixels(),
+            builder.PixelList(store.list_pixels()),
             (request.form.get("pixel_id") or "").strip(),
             (request.form.get("optimization_event") or "").strip(),
         )
@@ -1945,7 +1957,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         if account is None:
             return jsonify({"ok": False, "blocked": True, "errors": ["Không có tài khoản này."]}), 400
         _refresh_account_pixels(_advs_missing_pixel(spec, [adv]), budget=10.0)
-        pixels = store.list_pixels()
+        pixels = builder.PixelList(store.list_pixels())
         identities = store.list_identities()
         posted_pixel = (request.form.get("pixel_id") or "").strip()
         posted_event = (request.form.get("event") or "").strip()
@@ -2014,7 +2026,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         # Trang ghép TKQC: chỉ đọc lại TK chưa đọc gần đây (pixel 2 phút, kênh 10 phút), tối đa 40 TK, chờ tối đa ~10 giây/loại.
         _refresh_account_pixels(_advs_missing_pixel(spec, [row["advertiser_id"] for row in accounts]), budget=10.0, ttl=120.0, limit=40)
         _refresh_account_identities([row["advertiser_id"] for row in accounts], budget=10.0, ttl=600.0, limit=40)
-        pixels = store.list_pixels()
+        pixels = builder.PixelList(store.list_pixels())
         identities = store.list_identities()
         opts = []
         for account in accounts:
@@ -2029,7 +2041,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
                 elif verdict.status == "warn":
                     check["warnings"].extend(verdict.reasons)
             ident = builder.resolve_identity(resolved, account, identities)
-            owned = [item for item in pixels if str(account["advertiser_id"]) in builder.pixel_links(item)]
+            owned = builder.pixels_for_account(pixels, str(account["advertiser_id"]))
             fix = _autofix_needs(spec, resolved, account, pixels, ident)
             opts.append(
                 {
@@ -2073,6 +2085,15 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             blocked_ids = [o["advertiser_id"] for o in opts if any("không thuộc TK này" in e for e in o["precheck"])]
             by_id = {row["advertiser_id"]: row for row in accounts}
             can_share = [adv for adv in blocked_ids if owner_bc and owner_bc in _memberships(by_id.get(adv) or {})]
+            if owner_bc and len(can_share) < len(blocked_ids) and not _sandbox_notice():
+                # TK mới vào BC của pixel sau lần Đồng bộ cuối: đọc lại danh sách TK của BC đó (nhanh) rồi kiểm lại.
+                try:
+                    _refresh_bc_accounts(client(), owner_bc)
+                except TikTokError as exc:
+                    _log.info("bc account refresh skipped: %s", redact(str(exc))[:200])
+                else:
+                    fresh = {row["advertiser_id"]: row for row in store.list_accounts()}
+                    can_share = [adv for adv in blocked_ids if owner_bc in _memberships(fresh.get(adv) or {})]
             if blocked_ids:
                 share = {
                     "pixel_id": template_pixel_id,
@@ -2130,7 +2151,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         if not dry_run:
             _refresh_account_pixels(_advs_missing_pixel(spec, enabled), ttl=120.0)
             _refresh_account_identities(enabled, ttl=600.0)
-        pixel_rows = store.list_pixels()
+        pixel_rows = builder.PixelList(store.list_pixels())
         identities = store.list_identities()
         from guard import check_spec, load_guard
 
@@ -2312,9 +2333,28 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
                 claim = store.get_launch_claim(version, str(item["advertiser_id"]))
                 if claim and claim.get("status") == "conflict":
                     conflicts.append({"advertiser_id": item["advertiser_id"], "error": item.get("error") or ""})
+        # Cảnh báo Budget Guard cho nút «Tạo thật» / «Chạy lại»: trước đây server đòi «xác nhận lần 2»
+        # nhưng trang không có ô nào để xác nhận, nên mẫu có ngân sách dưới mức tối thiểu không tạo được.
+        guard_warnings: list[str] = []
+        try:
+            import guard as guard_mod
+
+            if job.get("dry_run"):
+                ready_items = [item for item in job["items"] if item["status"] == "success"]
+            else:  # lượt tạo thật: chỉ các TK nút «Chạy lại các tài khoản lỗi» sẽ gửi lại
+                ready_items = [item for item in job["items"] if item["status"] == "failed"]
+            names = {row["advertiser_id"]: row.get("name") or row["advertiser_id"] for row in store.list_accounts()}
+            if ready_items:
+                for item, verdict in zip(ready_items, guard_mod.verdicts_for_launch(store, job.get("spec") or {}, ready_items)):
+                    if verdict.status == "warn":
+                        label = names.get(str(item["advertiser_id"])) or str(item["advertiser_id"])
+                        guard_warnings.append(f"{label}: " + " ".join(verdict.reasons or []))
+        except Exception:  # chỉ để hiển thị; server vẫn kiểm lại khi gửi
+            _log.info("guard preview failed on job %s", jid, exc_info=True)
         return render(
             "job_view.html",
             job=job,
+            guard_warnings=guard_warnings,
             t=_job_view_template(job.get("spec") or {}),
             promoted_job_id=promoted if promoted.isdigit() else "",
             launch_pending=str(promoted).startswith("pending"),
@@ -2498,7 +2538,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             flash(refusal)
             return redirect(url_for("job_view", jid=jid))
         try:
-            pixels = store.list_pixels()
+            pixels = builder.PixelList(store.list_pixels())
         except Exception:
             flash("Không đọc được danh sách pixel. Đồng bộ lại rồi thử.")
             return redirect(url_for("job_view", jid=jid))
@@ -4638,16 +4678,21 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         data = _autolink_data(bc_id)
         return render("assets_autolink.html", bcs=store.list_bcs(), bc_id=bc_id, results=results, **data)
 
+    PIXEL_LINKS_PER_PAGE = 300
+
     @app.get("/assets/pixels")
     @feature_required("asset_share")
     def assets_pixels():
-        bc_id = request.args.get("bc_id") or (store.list_bcs()[0]["bc_id"] if store.list_bcs() else "")
+        bcs = store.list_bcs()
+        bc_id = request.args.get("bc_id") or (bcs[0]["bc_id"] if bcs else "")
         account_rows = store.list_accounts()
         names = {row["advertiser_id"]: row.get("name") or "" for row in account_rows}
         linked_here = {row["advertiser_id"] for row in account_rows if bc_id and bc_id in _memberships(row)}
+        accounts_by_id = {item["advertiser_id"]: item for item in account_rows}
+        all_pixels = store.list_pixels()
         bc_pixels = []
         pixel_links = []
-        for row in store.list_pixels():
+        for row in all_pixels:
             pixel_advs = {str(item) for item in builder.pixel_links(row)}
             if bc_id and row.get("bc_id") and row.get("bc_id") != bc_id and not (pixel_advs & linked_here):
                 continue
@@ -4655,7 +4700,6 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             pixel_bcs: list[str] = []
             if row.get("bc_id"):
                 pixel_bcs.append(str(row["bc_id"]))
-            accounts_by_id = {item["advertiser_id"]: item for item in account_rows}
             for adv in pixel_advs:
                 for bc in _memberships(accounts_by_id.get(adv) or {}):
                     if bc not in pixel_bcs:
@@ -4681,14 +4725,34 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
                         "status": "shared",
                     }
                 )
+        # Bảng «Mapping hiện tại» có một dòng cho mỗi cặp (pixel, TKQC): pixel dùng chung cho hàng trăm TK
+        # làm trang nặng hàng MB và trình duyệt đứng. Lọc + chia trang phía máy chủ.
+        link_q = (request.args.get("q") or "").strip().casefold()
+        if link_q:
+            pixel_links = [
+                item for item in pixel_links
+                if link_q in f"{item['account_name']} {item['advertiser_id']} {item['pixel_name'] or ''} {item['pixel_id']}".casefold()
+            ]
+        link_total = len(pixel_links)
+        link_pages = max(1, -(-link_total // PIXEL_LINKS_PER_PAGE))
+        try:
+            link_page = min(max(1, int(request.args.get("page") or 1)), link_pages)
+        except ValueError:
+            link_page = 1
+        start = (link_page - 1) * PIXEL_LINKS_PER_PAGE
+        pixel_links = pixel_links[start:start + PIXEL_LINKS_PER_PAGE]
         return render(
             "assets_pixels.html",
             sandbox_notice=_sandbox_notice(),
             bc_id=bc_id,
-            bcs=store.list_bcs(),
-            pixels=store.list_pixels(),
+            bcs=bcs,
+            pixels=all_pixels,
             bc_pixels=bc_pixels,
             pixel_links=pixel_links,
+            link_total=link_total,
+            link_page=link_page,
+            link_pages=link_pages,
+            link_q=request.args.get("q") or "",
             advertisers=[
                 {
                     "advertiser_id": row["advertiser_id"],
@@ -4698,8 +4762,62 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
                 }
                 for row in account_rows
             ],
-            accounts=store.list_accounts(),
+            accounts=account_rows,
         )
+
+    def _refresh_bc_accounts(api, bc_id: str) -> list[str]:
+        """Đọc nhanh danh sách TKQC của MỘT Business Center (chỉ /bc/asset/get/) và gộp vào dữ liệu lưu.
+
+        TKQC vừa thêm vào BC sau lần Đồng bộ cuối không có trong dữ liệu lưu nên trước đây bị coi là
+        «khác Business Center» và không chia sẻ pixel được; Đồng bộ đầy đủ BC hàng trăm TK mất hàng chục phút.
+        Trả về advertiser_id mới. Lỗi TikTok ném TikTokError cho nơi gọi xử lý.
+        """
+        bc = str(bc_id or "").strip()
+        if not bc or config.mode == "sandbox":
+            return []
+        assets = _collect_assets(api, bc)
+        added = store.merge_bc_accounts(bc, assets)
+        if added:
+            store.audit("bc_accounts_merge", f"{bc}: +{len(added)} TKQC", _actor(), request.remote_addr or "")
+        return added
+
+    def _share_allowed(owner_bc: str, ids: list[str]) -> tuple[list[str], list[str], str]:
+        """TK được phép nhận pixel của owner_bc. TK chưa thấy trong BC thì đọc lại BC đó một lần rồi kiểm lại.
+
+        Trả (allowed, rejected, lỗi đọc BC)."""
+        def split() -> tuple[list[str], list[str]]:
+            accounts = {row["advertiser_id"]: row for row in store.list_accounts()}
+            ok = [adv for adv in ids if owner_bc and owner_bc in _memberships(accounts.get(adv) or {})]
+            return ok, [adv for adv in ids if adv not in ok]
+
+        allowed, rejected = split()
+        error = ""
+        if rejected and owner_bc:
+            try:
+                _refresh_bc_accounts(client(), owner_bc)
+            except TikTokError as exc:
+                error = redact(str(exc))
+            else:
+                allowed, rejected = split()
+        return allowed, rejected, error
+
+    @app.post("/assets/pixels/refresh-accounts")
+    @feature_required("asset_share")
+    def assets_pixels_refresh_accounts():
+        bc_id = request.form.get("bc_id") or ""
+        if _sandbox_notice():
+            flash("Sandbox không có Business Center.")
+            return redirect(url_for("assets_pixels"))
+        try:
+            added = _refresh_bc_accounts(client(), bc_id)
+        except TikTokError as exc:
+            flash(f"Không đọc được TKQC của Business Center: {redact(str(exc))}")
+            return redirect(url_for("assets_pixels", bc_id=bc_id))
+        if added:
+            flash(f"Đã thêm {len(added)} TKQC mới của Business Center. Giờ có thể chia sẻ pixel cho các TK này.")
+        else:
+            flash("Danh sách TKQC của Business Center đã đầy đủ, không có TK mới.")
+        return redirect(url_for("assets_pixels", bc_id=bc_id))
 
     @app.post("/assets/pixels/link")
     @feature_required("asset_share")
@@ -4717,11 +4835,18 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             body["relation_status"] = "LINK"
         pixel = next((row for row in store.list_pixels() if str(row.get("pixel_id")) == str(body["pixel_id"])), None)
         owner_bc = (pixel or {}).get("bc_id") or body["bc_id"]
-        allowed = {row["advertiser_id"] for row in store.list_accounts() if not owner_bc or owner_bc in _memberships(row)}
-        rejected = [adv for adv in body["advertiser_ids"] if adv not in allowed]
-        body["advertiser_ids"] = [adv for adv in body["advertiser_ids"] if adv in allowed]
+        if owner_bc:
+            allowed_list, rejected, read_error = _share_allowed(str(owner_bc), list(body["advertiser_ids"]))
+        else:
+            known = {row["advertiser_id"] for row in store.list_accounts()}
+            allowed_list = [adv for adv in body["advertiser_ids"] if adv in known]
+            rejected = [adv for adv in body["advertiser_ids"] if adv not in known]
+            read_error = ""
+        body["advertiser_ids"] = allowed_list
+        if read_error:
+            flash(f"Không đọc lại được TKQC của Business Center: {read_error}")
         if rejected:
-            flash("Bỏ qua tài khoản khác Business Center: " + ", ".join(rejected))
+            flash("Bỏ qua tài khoản không thuộc Business Center của pixel (đã đọc lại từ TikTok): " + ", ".join(rejected))
         if rejected and not body["advertiser_ids"]:
             flash("Chỉ chia sẻ pixel cho tài khoản cùng Business Center.")
             return redirect(url_for("assets_pixels", bc_id=body["bc_id"]))
@@ -6579,7 +6704,16 @@ def seed_mock_connection(app: Flask) -> None:
     store: Storage = ext["store"]
     config = ext["config"]
     if store.read_token():
-        return
+        # Máy chủ giả lập giữ token trong bộ nhớ: mở lại app là token cũ hết hạn (40105) và mọi thao tác
+        # ở MOCK đều lỗi «Access-Token không hợp lệ». Thử một lệnh đọc; token cũ hỏng thì lấy token mới.
+        if config.mode != "mock":
+            return
+        try:
+            TikTokAPI(config.api_base, store.read_token(), file_base=config.file_base, mode=config.mode).bc_get(1, 1)
+            return
+        except TikTokError as exc:
+            if exc.code != 40105:
+                return
     app_id, secret = config.app_id or "mock-app", config.app_secret or store.get_secret_setting("app_secret") or "mock-secret"
     if not store.get_setting("app_id"):
         store.set_setting("app_id", app_id)

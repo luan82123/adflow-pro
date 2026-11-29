@@ -887,6 +887,7 @@
   /* ---------- pixel data ---------- */
   let PX = {accounts: [], by_account: {}, bc_pixels: [], labels: {}};
   try { PX = JSON.parse(document.getElementById('pixel-data').textContent); } catch (e) {}
+  window.__afPX = PX; /* dùng chung, không parse lại khối JSON lớn ở mỗi lần đổi lựa chọn */
   (function () {
     const btn = document.getElementById('pixel-reload');
     const msg = document.getElementById('pixel-reload-msg');
@@ -1325,7 +1326,8 @@
   function chosenPixel() {
     if (field('pixel_mode') !== 'single') return null;
     const pid = ($('pixel-id') || {}).value || '';
-    let px = {}; try { px = JSON.parse(($('pixel-data') || {}).textContent || '{}'); } catch (e) { px = {}; }
+    let px = window.__afPX;
+    if (!px) { try { px = window.__afPX = JSON.parse(($('pixel-data') || {}).textContent || '{}'); } catch (e) { px = {}; } }
     const p = (px.bc_pixels || []).find(x => String(x.pixel_id) === String(pid));
     return p && p.adv ? p : null;
   }

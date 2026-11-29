@@ -29,16 +29,22 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def vn_text(value: str, *, clock: bool = False) -> str:
+def vn_text(value: str, *, clock: bool = False, local: bool = False) -> str:
+    """Đổi mốc giờ đã lưu sang giờ Việt Nam để hiển thị.
+
+    local=False: chuỗi là giờ UTC (_utc_now). local=True: chuỗi là giờ của máy (storage._now, ví dụ
+    write_plans.expires_at, change_log.created_at). Trước đây coi mọi chuỗi là UTC nên trên máy Windows
+    đặt giờ Việt Nam, «Xong lúc» và «hết hạn lúc» bị cộng thêm 7 tiếng.
+    """
     text = str(value or "").strip()
     if not text:
         return ""
     try:
-        moment = datetime.strptime(text[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        naive = datetime.strptime(text[:19], "%Y-%m-%d %H:%M:%S")
     except ValueError:
         return text
-    local = moment.astimezone(VN)
-    return local.strftime("%H:%M" if clock else "%H:%M %d/%m/%Y")
+    moment = naive.astimezone() if local else naive.replace(tzinfo=timezone.utc)
+    return moment.astimezone(VN).strftime("%H:%M" if clock else "%H:%M %d/%m/%Y")
 
 
 def write_block(store, advertiser_ids: list[str] | None = None) -> str:
@@ -278,12 +284,14 @@ def campaigns_context(store, api, args: dict, start_background=None) -> dict:
             for name in ("campaign", "adgroup")
         }
         targets, _skip = readjob.plan_accounts(chosen, include_inactive=include_inactive)
+        present = store.campaign_cache_presence() if hasattr(store, "campaign_cache_presence") else None
         missing = []
         for account in targets:
             advertiser_id = str(account["advertiser_id"])
             for level_name in ("campaign", "adgroup"):
                 meta = known[level_name].get(advertiser_id) or {}
-                if meta.get("synced_at") or _recent_error(meta) or store.list_campaign_cache(level_name, advertiser_id):
+                has_cache = (advertiser_id, level_name) in present if present is not None else bool(store.list_campaign_cache(level_name, advertiser_id))
+                if meta.get("synced_at") or _recent_error(meta) or has_cache:
                     continue
                 missing.append(account)
                 break
@@ -309,9 +317,16 @@ def campaigns_context(store, api, args: dict, start_background=None) -> dict:
                     errors.append(message)
                     failed_accounts.append({"advertiser_id": advertiser_id, "name": account.get("name") or advertiser_id, "error": message})
     rows = []
+    # Một truy vấn cho mọi TK thay vì mỗi TK một truy vấn (400 TK = 400 lần chờ khoá CSDL).
+    by_adv = (
+        store.campaign_cache_by_advertiser(level, [str(row["advertiser_id"]) for row in chosen])
+        if hasattr(store, "campaign_cache_by_advertiser")
+        else None
+    )
     for account in chosen:
         advertiser_id = str(account["advertiser_id"])
-        for cached in store.list_campaign_cache(level, advertiser_id):
+        cached_rows = by_adv.get(advertiser_id, []) if by_adv is not None else store.list_campaign_cache(level, advertiser_id)
+        for cached in cached_rows:
             raw = _raw(cached)
             smart = is_smart_plus_campaign(raw)
             mode = cached.get("budget_mode") or ""
@@ -358,9 +373,14 @@ def campaigns_context(store, api, args: dict, start_background=None) -> dict:
                 }
             )
     synced = ""
-    cached_any = store.list_campaign_cache(level)
-    if cached_any:
-        synced = vn_text(max(str(row.get("synced_at") or "") for row in cached_any))
+    if hasattr(store, "campaign_cache_last_synced"):
+        last = store.campaign_cache_last_synced(level)
+        if last:
+            synced = vn_text(last)
+    else:
+        cached_any = store.list_campaign_cache(level)
+        if cached_any:
+            synced = vn_text(max(str(row.get("synced_at") or "") for row in cached_any))
     load_error = ""
     cache_error = ""
     errors = [item for item in errors if item]
@@ -513,7 +533,7 @@ def _plan_context(store, prepared: dict, action: str, level: str, op_label: str)
         "action": action,
         "level": level,
         "op_label": op_label,
-        "expires_at": vn_text(saved.get("expires_at") or "", clock=True),
+        "expires_at": vn_text(saved.get("expires_at") or "", clock=True, local=True),
         "needs_second_confirm": prepared["needs_second_confirm"],
         "warn_count": prepared["warn_count"],
         "blocked_count": prepared["blocked_count"],
@@ -1138,7 +1158,7 @@ def result_context(store, plan_id: str) -> tuple[dict, int]:
             "action": sample.get("action") or "",
             "level": sample.get("level") or "campaign",
             "op_label": sample.get("op_label") or "",
-            "finished_at": vn_text(max(str(row.get("created_at") or "") for row in logs)),
+            "finished_at": vn_text(max(str(row.get("created_at") or "") for row in logs), local=True),
             "running": False,
             "rows": view,
         }

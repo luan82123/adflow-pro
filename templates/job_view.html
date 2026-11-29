@@ -2,6 +2,22 @@
 {% block title %}Lượt chạy #{{ job.id }}{% endblock %}
 {% block content %}
 <div class="text-xs text-gray-500 mb-3"><a class="hover:text-tiktok" href="{{ url_for('jobs_list') }}">← Lịch sử chạy</a></div>
+{% if guard_warnings is defined and guard_warnings %}
+<div class="af-callout af-callout-warn mb-4" role="alert" id="guard-warn">
+  <div class="font-medium mb-1">Budget Guard có cảnh báo ({{ guard_warnings|length }} TK). Muốn tạo thật cần xác nhận lần 2.</div>
+  <ul class="list-disc pl-5 text-sm">{% for w in guard_warnings[:8] %}<li>{{ w }}</li>{% endfor %}{% if guard_warnings|length > 8 %}<li>… và {{ guard_warnings|length - 8 }} TK khác</li>{% endif %}</ul>
+  <label class="flex items-center gap-2 mt-2 text-sm"><input type="checkbox" class="af-check" id="guard-confirm"> Tôi đã xem cảnh báo, vẫn tạo thật (xác nhận lần 2)</label>
+</div>
+{% endif %}
+<script>
+function guardOk(form) {
+  var box = document.getElementById('guard-confirm');
+  if (!box) return true;
+  if (!box.checked) { alert('Tick «Tôi đã xem cảnh báo, vẫn tạo thật (xác nhận lần 2)» ở khung vàng phía trên, hoặc sửa ngân sách của mẫu.'); box.focus(); return false; }
+  if (!form.querySelector('input[name=guard_confirm]')) { var h = document.createElement('input'); h.type = 'hidden'; h.name = 'guard_confirm'; h.value = '1'; form.appendChild(h); }
+  return true;
+}
+</script>
 <div class="flex flex-wrap gap-2 items-center mb-4">
   <h1 class="text-xl font-semibold tracking-tight mr-2">Lượt chạy #{{ job.id }} — {{ job.template_name }}</h1>
   <span class="af-badge {{ 'af-badge-info' if job.dry_run else 'af-badge-err' }}">{{ 'Kiểm tra trước' if job.dry_run else 'Tạo thật' }}</span>
@@ -12,11 +28,11 @@
       {% if promoted_job_id is defined and promoted_job_id %}
       <a class="af-btn af-btn-secondary af-btn-sm" href="{{ url_for('job_view', jid=promoted_job_id|int) }}">Đã tạo thật · xem lượt #{{ promoted_job_id }}</a>
       {% if recheck_count is defined and recheck_count %}
-      <form method="post" action="{{ url_for('job_run_real', jid=job.id) }}" onsubmit="return confirm('Đối soát lại các tài khoản chưa chắc đã tạo xong?')">
+      <form method="post" action="{{ url_for('job_run_real', jid=job.id) }}" data-guard onsubmit="return guardOk(this) && confirm('Đối soát lại các tài khoản chưa chắc đã tạo xong?')">
 <input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn af-btn-secondary af-btn-sm">Đối soát lại {{ recheck_count }} TK</button></form>
       {% endif %}
       {% if followup_count is defined and followup_count %}
-      <form method="post" action="{{ url_for('job_run_real', jid=job.id) }}" onsubmit="return confirm('Tạo thật cho các tài khoản chưa có chiến dịch?')">
+      <form method="post" action="{{ url_for('job_run_real', jid=job.id) }}" data-guard onsubmit="return guardOk(this) && confirm('Tạo thật cho các tài khoản chưa có chiến dịch?')">
 <input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn af-btn-primary af-btn-sm">Tạo thật</button></form>
       {% endif %}
       {% elif launch_pending is defined and launch_pending %}
@@ -26,7 +42,7 @@
 <input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn af-btn-secondary af-btn-sm">Gỡ kẹt</button></form>
       {% endif %}
       {% else %}
-      <form method="post" action="{{ url_for('job_run_real', jid=job.id) }}" onsubmit="return confirm('Tạo thật cho các tài khoản đạt kiểm tra?')">
+      <form method="post" action="{{ url_for('job_run_real', jid=job.id) }}" data-guard onsubmit="return guardOk(this) && confirm('Tạo thật cho các tài khoản đạt kiểm tra?')">
 <input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn af-btn-primary af-btn-sm">Tạo thật</button></form>
       {% endif %}
     {% endif %}
@@ -41,7 +57,7 @@
     <form method="post" action="{{ url_for('job_cancel', jid=job.id) }}" onsubmit="return confirm('Huỷ lượt này? Phần chưa tạo sẽ không tự chạy lại.')">
 <input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn af-btn-secondary af-btn-sm">Huỷ</button></form>
     {% endif %}
-    <form method="post" action="{{ url_for('job_retry', jid=job.id) }}" onsubmit="return confirm('Chạy lại các tài khoản lỗi? Tài khoản đã có chiến dịch sẽ được bỏ qua.')">
+    <form method="post" action="{{ url_for('job_retry', jid=job.id) }}" data-guard onsubmit="return guardOk(this) && confirm('Chạy lại các tài khoản lỗi? Tài khoản đã có chiến dịch sẽ được bỏ qua.')">
 <input type="hidden" name="csrf" value="{{ csrf }}"><button class="af-btn af-btn-warning af-btn-sm" id="btn-retry">↻ Chạy lại các tài khoản lỗi</button></form>
     <a class="af-btn af-btn-secondary af-btn-sm" href="{{ url_for('job_export', jid=job.id) }}">Xuất CSV</a>
     {% if current_user %}

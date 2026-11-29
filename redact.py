@@ -33,7 +33,10 @@ def redact(text: str, *secrets: str) -> str:
     """Xoá URL, access_token (mọi kiểu chữ và %3D/%3d) và các secret được truyền vào."""
     cleaned = str(text or "")
     cleaned = re.sub(r"https?://\S+", "", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r"(?i)access[_-]?token(?:\s*(?:=|%3d|:)\s*\S+)?", "***", cleaned)
+    # Cặp khoá=giá trị che toàn bộ. Chữ «Access-Token» (tên header, có gạch nối) đứng một mình thì giữ:
+    # trước đây lỗi «Access-Token không hợp lệ» hiện thành «*** không hợp lệ», người dùng không biết là lỗi kết nối.
+    cleaned = re.sub(r"(?i)access[_-]?token[\"']?\s*(?:=|%3d|:)\s*\S+", "***", cleaned)
+    cleaned = re.sub(r"(?i)access_?token", "***", cleaned)
     cleaned = re.sub(r"(?i)(token|secret|password)\s*=\s*\S+", r"\1=***", cleaned)
     merged: list[str] = []
     for value in (*secrets, *current_secrets()):
