@@ -4464,6 +4464,50 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
         return {"members": [m for m in members if m.get("user_id")], "channels": channels,
                 "accounts": accounts, "pixels": pixels, "notes": notes}
 
+    @app.get("/assets/pixel-owners")
+    @feature_required("asset_share")
+    def assets_pixel_owners():
+        """Bảng chỉ đọc: mỗi pixel thuộc BC nào (hoặc thuộc riêng TKQC nào) và đang liên kết với những TKQC nào."""
+        if request.args.get("refresh") and not _sandbox_notice():
+            n = _refresh_account_pixels([row["advertiser_id"] for row in store.list_accounts()], budget=40.0)
+            flash(f"Đã đọc lại pixel từ TikTok ({n} pixel).")
+            return redirect(url_for("assets_pixel_owners", bc_id=request.args.get("bc_id") or "", q=request.args.get("q") or ""))
+        bcs = {str(b["bc_id"]): b for b in store.list_bcs()}
+        accounts = {str(a["advertiser_id"]): a for a in store.list_accounts()}
+        want_bc = str(request.args.get("bc_id") or "")
+        query = str(request.args.get("q") or "").strip().lower()
+        rows = []
+        for px in store.list_pixels():
+            owner_bc = str(px.get("bc_id") or "")
+            owner_adv = str(px.get("advertiser_id") or "")
+            if owner_bc:
+                owner_kind, owner_label = "bc", (bcs.get(owner_bc) or {}).get("name") or owner_bc
+            elif owner_adv:
+                acc = accounts.get(owner_adv) or {}
+                via = [(bcs.get(b) or {}).get("name") or b for b in _memberships(acc)]
+                owner_kind = "account"
+                owner_label = f"TKQC {acc.get('name') or owner_adv}" + (f" (trong BC {', '.join(via)})" if via else "")
+            else:
+                owner_kind, owner_label = "unknown", "Chưa rõ"
+            linked = sorted(builder.pixel_links(px))
+            linked_rows = [{"id": adv, "name": (accounts.get(adv) or {}).get("name") or adv} for adv in linked]
+            bcs_of_links = sorted({b for adv in linked for b in _memberships(accounts.get(adv) or {})})
+            row = {
+                "name": px.get("name") or px.get("pixel_name") or px.get("pixel_id"),
+                "pixel_id": px.get("pixel_id"), "pixel_code": px.get("pixel_code") or "",
+                "owner_kind": owner_kind, "owner_label": owner_label, "owner_bc": owner_bc,
+                "linked": linked_rows,
+                "link_bcs": [(bcs.get(b) or {}).get("name") or b for b in bcs_of_links],
+            }
+            if want_bc and owner_bc != want_bc and want_bc not in bcs_of_links:
+                continue
+            hay = " ".join([str(row["name"]), str(row["pixel_id"]), row["pixel_code"], row["owner_label"]] + [a["name"] + " " + a["id"] for a in linked_rows]).lower()
+            if query and query not in hay:
+                continue
+            rows.append(row)
+        rows.sort(key=lambda r: (r["owner_kind"] != "bc", str(r["owner_label"]).lower(), str(r["name"]).lower()))
+        return render("assets_pixel_owners.html", rows=rows, bcs=list(bcs.values()), bc_id=want_bc, q=query)
+
     @app.get("/assets/auto-link")
     @feature_required("asset_share")
     @admin_required

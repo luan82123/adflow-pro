@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Tài sản BC · Pixel thuộc BC{% endblock %}
+{% block content %}
+<div class="flex flex-wrap items-end gap-3 mb-5">
+  <div>
+    <h1 class="text-xl font-semibold tracking-tight">Tài sản BC — Pixel thuộc BC nào</h1>
+    <p class="text-sm text-gray-500 mt-0.5">Mỗi pixel thuộc Business Center nào (hoặc thuộc riêng một TKQC), và đang liên kết với những TKQC nào. Chỉ xem, không thay đổi gì trên TikTok.</p>
+  </div>
+  <div class="ml-auto">{% include "_assets_tabs.html" %}</div>
+</div>
+
+<form method="get" action="{{ url_for('assets_pixel_owners') }}" class="flex flex-wrap items-end gap-2 mb-4" id="owners-filter">
+  <label><span class="af-label">Business Center</span>
+    <select class="af-select" name="bc_id">
+      <option value="">Tất cả BC</option>
+      {% for b in bcs %}<option value="{{ b.bc_id }}" {% if b.bc_id|string == bc_id %}selected{% endif %}>{{ b.name or b.bc_id }}</option>{% endfor %}
+    </select></label>
+  <label><span class="af-label">Tìm pixel / TKQC</span>
+    <input class="af-input" name="q" value="{{ q }}" placeholder="Tên, ID pixel, mã C…, tên TKQC"></label>
+  <button class="af-btn af-btn-secondary af-btn-sm">Lọc</button>
+  <a class="af-btn af-btn-secondary af-btn-sm" href="{{ url_for('assets_pixel_owners', bc_id=bc_id, q=q, refresh=1) }}">Đọc lại từ TikTok</a>
+</form>
+
+<div class="af-card">
+  <div class="af-card-title">{{ rows|length }} pixel</div>
+  <div class="overflow-auto">
+  <table class="af-table text-sm" id="pixel-owners">
+    <thead><tr><th>Pixel</th><th>Thuộc</th><th>TKQC đang liên kết</th><th>BC của các TKQC đó</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+      <tr>
+        <td><b>{{ r.name }}</b><div class="text-xs text-gray-500">ID {{ r.pixel_id }}{% if r.pixel_code and r.pixel_code != r.pixel_id %} · mã {{ r.pixel_code }}{% endif %}</div></td>
+        <td>{% if r.owner_kind == 'bc' %}<span class="af-badge af-badge-ok">BC</span> {{ r.owner_label }}<div class="text-xs text-gray-500">{{ r.owner_bc }}</div>
+            {% elif r.owner_kind == 'account' %}<span class="af-badge">TKQC</span> {{ r.owner_label }}
+            {% else %}<span class="af-badge af-badge-err">Chưa rõ</span>{% endif %}</td>
+        <td>{% for a in r.linked %}<div>{{ a.name }} <span class="text-xs text-gray-500">{{ a.id }}</span></div>{% else %}<span class="text-gray-500">Chưa liên kết TKQC nào</span>{% endfor %}</td>
+        <td>{{ r.link_bcs|join(', ') or '—' }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="4" class="text-gray-500">Không có pixel nào{% if bc_id or q %} khớp bộ lọc{% endif %}. Bấm «Đọc lại từ TikTok» hoặc «Làm mới» ở trang Tài khoản.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+{% endblock %}
