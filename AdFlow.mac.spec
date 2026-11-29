@@ -16,7 +16,7 @@ a = Analysis(
         ("data/targeting_static.json", "data"),
     ],
     hiddenimports=["cryptography", "cryptography.hazmat.primitives.asymmetric.ed25519", "app",
-                   "webview", "webview.platforms.cocoa"],
+                   "webview", "webview.platforms.cocoa", "certifi"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

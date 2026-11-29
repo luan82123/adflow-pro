@@ -34,6 +34,23 @@ def _mac() -> bool:
     return sys.platform == "darwin"
 
 
+def ensure_ca_bundle() -> str:
+    """macOS: Python đóng gói không đọc kho chứng chỉ của máy → mọi HTTPS lỗi CERTIFICATE_VERIFY_FAILED.
+    Trỏ SSL_CERT_FILE vào bộ chứng chỉ certifi đi kèm. Windows/Linux giữ nguyên. Trả về đường dẫn đã đặt."""
+    if not _mac() or os.environ.get("SSL_CERT_FILE"):
+        return ""
+    try:
+        import certifi
+
+        path = certifi.where()
+    except Exception:
+        return ""
+    if path and os.path.isfile(path):
+        os.environ["SSL_CERT_FILE"] = path
+        return path
+    return ""
+
+
 def _osascript(script: str) -> str:
     import subprocess
 
@@ -353,6 +370,7 @@ def run_browser_fallback(url: str) -> None:
 def main(argv: list[str] | None = None) -> int:
     from appconfig import release_build, resolve_data_dir
 
+    ca_file = ensure_ca_bundle()
     data_dir = resolve_data_dir()
     log_path = data_dir / "logs" / "adflow.log"
     if release_build():
@@ -377,6 +395,12 @@ def main(argv: list[str] | None = None) -> int:
 
             if _mac():
                 importlib.import_module("webview.platforms.cocoa")
+                # Gọi thật máy chủ tài khoản qua HTTPS: bắt lỗi thiếu chứng chỉ ngay lúc build.
+                from appconfig import account_url
+
+                log.info("CA bundle: %s", ca_file or "(hệ thống)")
+                with urllib.request.urlopen(account_url() + "/app/latest", timeout=20) as resp:
+                    log.info("SMOKE TLS OK %s", resp.status)
             elif _windows():
                 importlib.import_module("webview.platforms.winforms")
         except BaseException:
