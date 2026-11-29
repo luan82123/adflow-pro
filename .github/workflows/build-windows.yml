@@ -1,0 +1,44 @@
+name: build-windows
+# Build bản desktop Windows (onedir) giống build_windows.bat, rồi đẩy file zip vào nhánh win-dist
+# để Claude lấy về bằng git và đóng gói bộ cài NSIS. Chạy tay (workflow_dispatch).
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build desktop zip
+        shell: cmd
+        run: |
+          for /f %%s in ('git rev-parse --short^=7 HEAD') do set SHORTSHA=%%s
+          call build_windows.bat %SHORTSHA%
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AdFlowPro-windows
+          path: dist/AdFlowPro-*-desktop.zip
+          if-no-files-found: error
+  dist-branch:
+    needs: windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Push win-dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd out
+          git init -q -b win-dist
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add -A
+          git commit -q -m "windows build ${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" win-dist
