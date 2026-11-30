@@ -322,11 +322,14 @@ def test_wrong_ratio_image_is_padded_before_upload(app, tmp_path, monkeypatch):
     odd = _real_image(store, tmp_path, "dien-thoai.jpg", (1080, 1350))  # 4:5 — TikTok carousel không nhận
     spec = _spec(carousel_media=[good, odd])
     assert bulk.ensure_carousel_images(store, api, spec, HN) is None
-    assert sent[0].endswith("vuong.jpg"), "ảnh đúng chuẩn gửi nguyên file"
+    # 3.0.9: ảnh gửi TikTok luôn đúng cỡ carousel chuẩn. Trước đây giữ cỡ lớn hơn «để nét» và ảnh máy ảnh
+    # bị TikTok từ chối «Exceeds maximum image resolution» (test_v309_carousel_resolution.py).
+    with Image.open(sent[0]) as square:
+        assert square.size == (640, 640), "ảnh vuông 800x800 thu về 640x640"
     with Image.open(sent[1]) as fixed:
         w, h = fixed.size
-    assert any(imagefit._ratio_ok(w, h, t) and w >= t[0] and h >= t[1] for t in imagefit.TARGETS)
-    assert (w, h) == (1350, 1350), "4:5 gần vuông nhất: giữ độ nét, thêm nền hai bên"
+    assert (w, h) in {(t[0], t[1]) for t in imagefit.TARGETS}
+    assert (w, h) == (640, 640), "4:5 gần vuông nhất: thêm nền hai bên, đúng cỡ 640x640"
     assert any("nền mờ" in note for note in spec.get("_warnings", []))
 
 

@@ -49,13 +49,14 @@ def fit_for_carousel(path: str) -> tuple[str, str]:
     if width < 1 or height < 1:
         raise ImageFitError(f"ảnh {source.name} không có kích thước.")
     target = _nearest(width, height)
-    big_enough = width >= target[0] and height >= target[1]
-    if _ratio_ok(width, height, target) and big_enough and fmt in ("JPEG", "PNG") and source.suffix.lower() in (".jpg", ".jpeg", ".png"):
+    tw, th = target[0], target[1]
+    # Chỉ gửi nguyên file khi đã ĐÚNG cỡ chuẩn. Lỗi thật 30/11 (Live 3.0.8): ảnh máy ảnh 6000x4000 gửi nguyên cỡ
+    # (hoặc đặt lên nền mờ vẫn giữ cỡ gốc) bị TikTok từ chối «Exceeds maximum image resolution».
+    exact = (width, height) == (tw, th)
+    if exact and fmt in ("JPEG", "PNG") and source.suffix.lower() in (".jpg", ".jpeg", ".png"):
         return path, ""
 
-    tw, th = target[0], target[1]
-    scale = max(1.0, width / tw, height / th)  # giữ độ nét nếu ảnh gốc lớn hơn khung chuẩn
-    canvas_w, canvas_h = int(round(tw * scale)), int(round(th * scale))
+    canvas_w, canvas_h = tw, th  # luôn đúng cỡ TikTok nhận cho carousel: 1200x628, 640x640 hoặc 720x1280
     out = source.with_name(f"{source.stem}.tiktok-{canvas_w}x{canvas_h}.jpg")
     if out.exists() and out.stat().st_mtime >= source.stat().st_mtime:
         return str(out), _note(source.name, width, height, target, canvas_w, canvas_h)
@@ -74,6 +75,11 @@ def fit_for_carousel(path: str) -> tuple[str, str]:
 
 
 def _note(name: str, width: int, height: int, target, canvas_w: int, canvas_h: int) -> str:
+    if _ratio_ok(width, height, target):
+        return (
+            f"Ảnh {name} ({width}x{height}) không đúng cỡ TikTok nhận cho carousel; "
+            f"AdFlow đã chuyển thành {canvas_w}x{canvas_h} ({target[2]})."
+        )
     return (
         f"Ảnh {name} ({width}x{height}) không đúng tỉ lệ TikTok nhận cho carousel; "
         f"AdFlow đã đặt ảnh lên nền mờ thành {canvas_w}x{canvas_h} ({target[2]})."
