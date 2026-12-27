@@ -31,7 +31,7 @@ export default defineWorkersConfig({
       workers: {
         wrangler: { configPath: "./wrangler.toml" },
         miniflare: {
-          d1Databases: ["LICENSE_DB"],
+          d1Databases: ["LICENSE_DB", "TRACK_DB"],
           bindings: {
             TIKTOK_APP_ID: "test-app-id",
             TIKTOK_AUTH_BASE: "https://tiktok.test/portal/auth",
@@ -45,6 +45,8 @@ export default defineWorkersConfig({
             STATE_HMAC_KEY: hmac,
             TIKTOK_APP_SECRET: secret,
             REVOKED_LICENSES: JSON.stringify([revokedHash]),
+            TRACK_KEY: b64(webcrypto.getRandomValues(new Uint8Array(32))),
+            TRACK_INSTALLATIONS: JSON.stringify({ ["a".repeat(32)]: "luan", ["b".repeat(32)]: "khac" }),
             PORT_MIN: "1024",
             PORT_MAX: "65535",
           },
