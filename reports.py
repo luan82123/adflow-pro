@@ -53,6 +53,16 @@ METRICS = {
     "video_watched_2s": ("Xem video 2s", "int", False, True),
     "video_watched_6s": ("Xem video 6s", "int", False, True),
 }
+# Cột từ máy chủ tracking (tracking.py). Để riêng vì TikTok không nhận các mã này làm metric.
+TRACK_METRICS = {
+    "t_clicks": ("Click tracking", "int", False, True),
+    "t_orders": ("Đơn", "int", False, True),
+    "t_approved": ("Đơn duyệt", "int", False, True),
+    "t_payout": ("Hoa hồng", "money", True, True),
+    "t_profit": ("Lãi/lỗ", "money", True, True),
+    "t_roi": ("ROI (%)", "pct", False, False),
+}
+ALL_METRICS = {**METRICS, **TRACK_METRICS}
 DEFAULT_COLUMNS = [
     "spend", "impressions", "clicks", "ctr", "cpc", "cpm", "conversion", "cost_per_conversion",
     "conversion_rate", "reach", "frequency", "complete_payment_roas", "video_watched_2s", "video_watched_6s",
@@ -151,7 +161,7 @@ def to_number(value):
 def fmt_value(code: str, value, currency: str = "") -> str:
     if value is None:
         return "—"
-    kind = METRICS.get(code, ("", "ratio", False, False))[1]
+    kind = ALL_METRICS.get(code, ("", "ratio", False, False))[1]
     if kind == "int":
         return f"{int(round(value)):,}".replace(",", ".")
     if kind == "money":
@@ -326,12 +336,12 @@ def totals_by_currency(rows: list[dict], columns: list[str]) -> list[dict]:
     for currency in sorted(groups):
         items = groups[currency]
         sums: dict[str, float | None] = {}
-        for code in ("spend", "impressions", "clicks", "conversion", "video_play_actions", "video_watched_2s", "video_watched_6s"):
+        for code in ("spend", "impressions", "clicks", "conversion", "video_play_actions", "video_watched_2s", "video_watched_6s", "t_clicks", "t_orders", "t_approved", "t_payout", "t_profit"):
             vals = [r["values"].get(code) for r in items if r["values"].get(code) is not None]
             sums[code] = sum(vals) if vals else None
         values = {}
         for code in columns:
-            if METRICS[code][3]:
+            if ALL_METRICS[code][3]:
                 values[code] = sums.get(code)
             elif code == "ctr" and sums.get("clicks") is not None and sums.get("impressions"):
                 values[code] = sums["clicks"] / sums["impressions"] * 100
@@ -343,6 +353,10 @@ def totals_by_currency(rows: list[dict], columns: list[str]) -> list[dict]:
                 values[code] = sums["spend"] / sums["conversion"]
             elif code == "conversion_rate" and sums.get("conversion") is not None and sums.get("clicks"):
                 values[code] = sums["conversion"] / sums["clicks"] * 100
+            elif code == "t_roi":
+                # Chỉ lấy chi tiêu của các dòng có lãi/lỗ, không tính chiến dịch chưa gắn tracking.
+                cost = sum(r["values"]["spend"] for r in items if r["values"].get("t_profit") is not None)
+                values[code] = sums["t_profit"] / cost * 100 if cost else None
             else:
                 values[code] = None  # reach/tần suất/ROAS không cộng được
         out.append({"currency": currency, "count": len(items), "values": values})
@@ -355,7 +369,7 @@ def table(rows: list[dict], columns: list[str], level: str) -> tuple[list[str], 
     head = ["Tài khoản QC", "ID tài khoản", "Tiền tệ", LEVELS[level]["label"], "ID"]
     if level in ("adgroup", "ad"):
         head.append("Chiến dịch")
-    head += [METRICS[code][0] for code in columns]
+    head += [ALL_METRICS[code][0] for code in columns]
     body = []
     for row in rows:
         line = [row["advertiser_name"], row["advertiser_id"], row["currency"], row["name"], row["object_id"]]
@@ -374,7 +388,8 @@ def to_csv(rows: list[dict], columns: list[str], level: str, cell) -> bytes:
     writer = csv.writer(buffer)
     writer.writerow([cell(item) for item in head])
     for line in body:
-        writer.writerow([cell("" if value is None else value) for value in line])
+        # Số giữ nguyên: cell() thêm dấu nháy vào số âm (lãi/lỗ) và Excel sẽ coi là chữ.
+        writer.writerow([value if isinstance(value, float) else cell("" if value is None else value) for value in line])
     return buffer.getvalue().encode("utf-8-sig")
 
 

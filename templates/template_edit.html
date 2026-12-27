@@ -801,7 +801,9 @@
       <section id="sec-destination" class="af-card af-section" data-hide-if="no_adgroup">
         <div class="af-card-title">Đích đến và theo dõi</div>
         <div class="grid gap-4">
-          <div><label class="af-label" for="f-landing" title="Gửi lên TikTok: landing_page_url">URL trang đích</label><input class="af-input" id="f-landing" name="landing_url" value="{{ t.landing_url }}" placeholder="https://shop.cua-ban.vn/bo-suu-tap" inputmode="url">
+          <div><label class="af-label" for="f-landing" title="Gửi lên TikTok: landing_page_url">URL trang đích</label><input class="af-input" id="f-landing" name="landing_url" value="{{ t.landing_url }}" placeholder="https://shop.cua-ban.vn/bo-suu-tap" inputmode="url"{% if tracking_links %} list="tracking-links"{% endif %}>
+            {% if tracking_links %}<datalist id="tracking-links">{% for link in tracking_links %}<option value="{{ link.url }}">{{ link.name }}</option>{% endfor %}</datalist>
+            <div class="af-hint">Bấm hai lần vào ô trống để chọn link tracking.</div>{% endif %}
             <div class="af-hint" id="landing-optional-hint" hidden>Không bắt buộc với mục tiêu này trên TikTok — nhưng AdFlow hiện vẫn kiểm tra URL hợp lệ khi lưu mẫu, nên hãy giữ một URL.</div></div>
           <div data-adv><label class="af-label" for="f-utm">Tham số URL (UTM, tự gắn vào URL) <span class="af-adv-tag">Nâng cao</span></label><input class="af-input" id="f-utm" name="utm" value="{{ t.utm }}">
             {{ token_bar('f-utm', True) }}</div>

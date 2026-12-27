@@ -78,7 +78,7 @@
 </form>
 
 <details class="af-card mb-3" id="rp-columns">
-  <summary class="text-sm font-medium cursor-pointer">Chọn cột ({{ columns|length }}/{{ all_columns|length }})</summary>
+  <summary class="text-sm font-medium cursor-pointer">Chọn cột ({{ columns|select('in', all_columns)|list|length }}/{{ all_columns|length }})</summary>
   <form method="post" action="{{ url_for('reports_columns') }}" class="mt-2">
     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="level" value="{{ level }}">
     {% for key, value in keep.items() %}{% if key != 'level' %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endif %}{% endfor %}
@@ -103,6 +103,7 @@
   <ul class="text-sm list-disc pl-5 mt-1">{% for e in report.errors[:15] %}<li>{{ e.name }} ({{ e.advertiser_id }}) — {{ e.error }}</li>{% endfor %}</ul>
 </div>
 {% endif %}
+{% if tracking_error %}<div class="af-callout af-callout-warn mb-3" role="alert" id="rp-tracking-error"><strong>Chưa có cột đơn và lãi lỗ.</strong> {{ tracking_error }}</div>{% endif %}
 {% if report and report.truncated %}<div class="af-callout af-callout-warn mb-3" role="note">Kết quả quá nhiều dòng, chỉ hiện 20.000 dòng đầu. Lọc theo TKQC để xem đủ.</div>{% endif %}
 {% if level == 'ad' %}<p class="af-hint mb-2">Quảng cáo Smart+ nâng cấp: bản API này trả số theo cấp creative, có thể khác cách gộp trên Ads Manager.</p>{% endif %}
 
@@ -147,6 +148,7 @@
     </table>
   </div>
   <p class="af-hint">Tổng tính riêng cho từng tiền tệ, không cộng chéo. «—» là TikTok không có số (N/A), không phải 0. Tiếp cận, Tần suất và ROAS không cộng dồn được nên dòng tổng để trống.</p>
+  {% if 't_clicks' in columns %}<p class="af-hint" id="rp-tracking-hint">Đơn và hoa hồng tính theo ngày bấm quảng cáo, giờ Việt Nam. Lãi/lỗ = hoa hồng đã duyệt trừ chi tiêu, nên cần bật cột Chi tiêu. «—» ở các cột này là chiến dịch chưa gắn link tracking, network không gửi tiền hoa hồng, hoặc chưa có tỷ giá trong Cài đặt.</p>{% endif %}
 {% endif %}
 {% endblock %}
 {% block scripts %}

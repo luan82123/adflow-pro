@@ -564,6 +564,14 @@ def account_url() -> str:
     return normalize_broker_url(raw, allow_loopback=broker_override_allowed()) or default_account_url()
 
 
+def track_url() -> str:
+    """Máy chủ tracking. Trống = tính năng ẩn hoàn toàn. App gửi giấy phép tới đây nên chỉ nhận https."""
+    raw = (env("ADFLOW_TRACK_URL", "") or "").strip().rstrip("/")
+    if re.fullmatch(r"https://[A-Za-z0-9.-]+", raw):
+        return raw
+    return raw if broker_override_allowed() and re.fullmatch(r"http://127\.0\.0\.1:\d+", raw) else ""
+
+
 def broker_url() -> str:
     """Release luôn trỏ workers.dev chính. Dev/test mới nhận ADFLOW_BROKER_URL."""
     raw = (env("ADFLOW_BROKER_URL", "") or "").strip().rstrip("/")

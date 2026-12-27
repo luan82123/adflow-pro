@@ -1,0 +1,21 @@
+# Worker tracking, tách khỏi máy chủ đăng nhập. Cách đưa lên: xem TRACKING.md.
+name = "adflow-track"
+main = "src/track.ts"
+compatibility_date = "2026-03-10"
+workers_dev = false
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[vars]
+TIKTOK_API_BASE = "https://business-api.tiktok.com/open_api/v1.3"
+LICENSE_PUBLIC_KEY = """-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAYyYFd8PkAvulHFbfi69mF5pCewVHdAKTRy2HrsUy/0E=
+-----END PUBLIC KEY-----"""
+# {"mã máy cài đặt": "tên workspace"}. Máy không có trong danh sách bị từ chối.
+TRACK_INSTALLATIONS = "{}"
+
+[[d1_databases]]
+binding = "TRACK_DB"
+database_name = "adflow-track"
+database_id = "00000000-0000-0000-0000-000000000000"
