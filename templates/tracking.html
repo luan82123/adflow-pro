@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{#- Tracking đơn affiliate. Context: data (tracking.overview) hoặc None, tracking_error -#}
+{% block title %}Tracking{% endblock %}
+{% macro copy(id, value, label) -%}
+<div class="flex gap-2">
+  <input id="{{ id }}" class="af-input bg-gray-50" value="{{ value }}" readonly aria-label="{{ label }}">
+  <button type="button" class="af-btn af-btn-secondary shrink-0" data-copy-from="{{ id }}" aria-label="Sao chép {{ label }}">Sao chép</button>
+</div>
+{%- endmacro %}
+{% macro post(action, cls='') -%}
+<form method="post" action="{{ url_for('tracking_action') }}" class="{{ cls }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="{{ action }}">{{ caller() }}</form>
+{%- endmacro %}
+{% block content %}
+<div class="mb-5">
+  <h1 class="text-xl font-semibold tracking-tight">Tracking</h1>
+  <p class="text-sm text-gray-500 mt-0.5">Ghi click từ quảng cáo, nhận đơn từ network và gửi đơn về TikTok. Lãi lỗ từng chiến dịch nằm ở trang <a class="underline" href="{{ url_for('reports_page') }}">Báo cáo</a>.</p>
+</div>
+{% if tracking_error %}
+<div class="af-callout af-callout-block mb-3" role="alert" id="tracking-error">{{ tracking_error }}</div>
+{% endif %}
+{% if data %}
+<section class="af-card mb-4" id="tracking-links">
+  <h2 class="af-card-title">Link tracking</h2>
+  {% call post('link', 'grid sm:grid-cols-3 gap-3 items-end') %}
+    <div><label class="af-label" for="tk-name">Tên link</label><input class="af-input" id="tk-name" name="name" maxlength="100" required></div>
+    <div class="sm:col-span-2"><label class="af-label" for="tk-target">Link offer của network</label><input class="af-input" id="tk-target" name="target_url" maxlength="2000" required inputmode="url" placeholder="https://network.com/offer?sub1={click_id}" aria-describedby="tk-target-hint"></div>
+    <p class="af-hint sm:col-span-2" id="tk-target-hint">Đặt {click_id} vào tham số mà network cho phép (thường là sub1, aff_sub, clickid). Network sẽ trả lại mã này khi có đơn.</p>
+    <button class="af-btn af-btn-primary w-fit">Tạo link</button>
+  {% endcall %}
+  {% for link in data.links %}
+  <div class="border-t border-gray-200 mt-4 pt-3{% if not link.active %} opacity-60{% endif %}" data-link="{{ link.slug }}">
+    <div class="flex flex-wrap items-center gap-3 mb-2">
+      <strong>{{ link.name }}</strong>
+      <span class="text-sm text-gray-500">30 ngày: {{ link.clicks }} click, {{ link.orders }} đơn{% if not link.active %} · đang tắt{% endif %}</span>
+      {% call post('toggle', 'ml-auto') %}<input type="hidden" name="slug" value="{{ link.slug }}"><input type="hidden" name="active" value="{{ 0 if link.active else 1 }}">
+        <button class="af-btn af-btn-ghost af-btn-sm"{% if link.active %} onclick="return confirm('Tắt link này? Quảng cáo đang dùng link sẽ dẫn tới trang lỗi.')"{% endif %}>{{ 'Tắt' if link.active else 'Bật lại' }}</button>{% endcall %}
+    </div>
+    {{ copy('link-' ~ link.slug, link.url, 'link ' ~ link.name) }}
+    <p class="af-hint break-all">Dẫn tới {{ link.target_url }}</p>
+  </div>
+  {% else %}
+  <p class="text-sm text-gray-500 mt-3">Chưa có link nào.</p>
+  {% endfor %}
+  {% if data.links %}<p class="af-hint">Dán link vào ô URL trang đích trong mẫu chiến dịch, giữ nguyên các đoạn __CAMPAIGN_ID__, __AID__, __CID__. TikTok tự thay khi có người bấm.</p>{% endif %}
+</section>
+
+<div class="grid lg:grid-cols-2 gap-4 mb-4 items-start">
+  <section class="af-card" id="tracking-postback">
+    <h2 class="af-card-title">URL postback cho network</h2>
+    {{ copy('postback', data.postback_url ~ '?click_id={click_id}&txid={txid}&status={status}&payout={payout}&currency={currency}', 'URL postback') }}
+    <p class="af-hint">Thay phần trong ngoặc nhọn bằng tên biến của network. click_id là mã AdFlow đã gửi đi (sub1), txid là mã đơn, payout là hoa hồng, currency là loại tiền như USD hoặc VND. Network chỉ trả một loại tiền thì ghi thẳng, ví dụ currency=USD.</p>
+    {% call post('rotate', 'mt-2') %}<button class="af-btn af-btn-ghost af-btn-sm" onclick="return confirm('Đổi URL postback? URL cũ ngừng nhận đơn ngay.')">Đổi URL khi bị lộ</button>{% endcall %}
+  </section>
+
+  <section class="af-card" id="tracking-pixel">
+    <h2 class="af-card-title">Gửi đơn về TikTok</h2>
+    {% call post('pixel', 'grid gap-3') %}
+      <div><label class="af-label" for="tk-pixel">Mã pixel</label><input class="af-input" id="tk-pixel" name="pixel_code" value="{{ data.workspace.pixel_code }}" required autocomplete="off"></div>
+      <div><label class="af-label" for="tk-token">Access Token của Events API</label><input class="af-input" id="tk-token" name="token" type="password" required autocomplete="new-password" placeholder="{{ 'Đã lưu, nhập để thay' if data.workspace.has_token else 'Dán token' }}"></div>
+      <p class="af-hint">Lấy ở TikTok Events Manager, chọn pixel, Cài đặt, Events API, Tạo Access Token. Token được mã hoá trên máy chủ và không hiện lại.</p>
+      <button class="af-btn af-btn-secondary w-fit">Lưu pixel</button>
+    {% endcall %}
+  </section>
+</div>
+
+<section id="tracking-orders">
+  <h2 class="af-card-title">50 đơn gần nhất</h2>
+  <div class="af-table-wrap">
+    <table class="af-table">
+      <thead><tr><th scope="col">Thời điểm</th><th scope="col">Mã đơn</th><th scope="col">Link</th><th scope="col">Trạng thái</th><th scope="col" class="af-num">Hoa hồng</th><th scope="col">Gửi TikTok</th></tr></thead>
+      <tbody>
+      {% for row in data.recent %}
+      <tr>
+        <td class="whitespace-nowrap">{{ row.time }}</td>
+        <td class="break-all">{{ row.txid }}</td>
+        <td>{{ row.link or '—' }}</td>
+        <td>{{ {'approved': 'Đã duyệt', 'pending': 'Chờ duyệt', 'rejected': 'Bị huỷ'}[row.status] }}</td>
+        <td class="af-num">{% if row.payout is none %}—{% else %}{{ row.payout|money(row.currency) if row.currency else row.payout }}{% endif %}</td>
+        <td>{% if row.send_state == 'sent' %}Đã gửi{% elif row.send_state == 'skipped' %}Không gửi<span class="af-sub">{{ row.skip_text }}</span>{% elif row.send_state == 'failed' %}Lỗi sau {{ row.attempts }} lần<span class="af-sub break-all">{{ row.last_error }}</span>{% else %}Đang chờ gửi<span class="af-sub break-all">{{ row.last_error }}</span>{% endif %}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="6">Chưa có đơn nào.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+{% endblock %}
+{% block scripts %}
+<script>
+document.querySelectorAll('[data-copy-from]').forEach(function (button) {
+  button.addEventListener('click', function () {
+    var input = document.getElementById(button.dataset.copyFrom);
+    input.select();
+    navigator.clipboard.writeText(input.value).then(function () { button.textContent = 'Đã chép'; });
+  });
+});
+</script>
+{% endblock %}

@@ -53,6 +53,7 @@ from appconfig import (
     broker_ready,
     account_url,
     broker_url,
+    track_url,
     effective_mode,
     effective_oauth_mode,
     env,
@@ -462,6 +463,7 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             "license": lic,
             "current_user": getattr(g, "user", None),
             "nav": _nav(lic),
+            "tracking_on": bool(track_url()),
             "connected": store.token_meta("sandbox" if config.mode == "sandbox" else "live").get("connected", False),
             "business_centers": store.list_bcs(),
             "B": _labels(),
@@ -1223,7 +1225,13 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
 
         fx_row = fx.load_rates(store)
         fx_ok, fx_note = fx.usable(fx_row)
+        tracking_links = []
+        if track_url():
+            import tracking
+
+            tracking_links = tracking.cached_links(store)
         return dict(
+            tracking_links=tracking_links,
             image_library=image_library,
             fx_rates_js={cur: str(fx_row["rates"][cur]) for cur in fx.TARGETS} if fx_row and fx_ok else {},
             fx_note=fx_note,
@@ -3537,6 +3545,47 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             return jsonify({"ok": False, "error": errors[0]}), 502
         return jsonify({"ok": True, "musics": musics})
 
+    # ---------------- Tracking đơn affiliate ----------------
+    def _tracking_base() -> str:
+        """Rỗng khi tính năng tắt hoặc người xem không phải admin."""
+        return track_url() if (getattr(g, "user", None) or {}).get("role") == "admin" else ""
+
+    @app.get("/tracking")
+    @admin_required
+    def tracking_page():
+        import tracking
+
+        base = track_url() or abort(404)
+        try:
+            data, error = tracking.overview(store, base), ""
+        except BrokerError as exc:
+            data, error = None, str(exc)
+        return render("tracking.html", data=data, tracking_error=error)
+
+    @app.post("/tracking")
+    @admin_required
+    def tracking_action():
+        import tracking
+
+        base = track_url() or abort(404)
+        form = request.form
+        action = form.get("action", "")
+        calls = {
+            "link": ("/v1/links/create", {"name": form.get("name", ""), "target_url": form.get("target_url", "")}, "Đã tạo link."),
+            "toggle": ("/v1/links/toggle", {"slug": form.get("slug", ""), "active": form.get("active") == "1"}, "Đã đổi trạng thái link."),
+            "pixel": ("/v1/pixel", {"pixel_code": form.get("pixel_code", ""), "token": form.get("token", "")}, "Đã lưu pixel. Đơn mới sẽ được gửi về TikTok."),
+            "rotate": ("/v1/postback/rotate", {}, "Đã đổi URL postback. Nhớ dán URL mới vào network."),
+        }
+        path, body, done = calls.get(action) or abort(404)
+        try:
+            tracking.call(store, base, path, **body)
+        except BrokerError as exc:
+            flash(str(exc), "error")
+        else:
+            store.audit(f"tracking_{action}", str(body.get("name") or body.get("slug") or body.get("pixel_code") or ""), _actor(), request.remote_addr or "")
+            flash(done, "success")
+        return redirect(url_for("tracking_page"))
+
     # ---------------- QL-29: Báo cáo ----------------
     def _report_scope(args) -> tuple[list[dict], dict, list[dict]]:
         import accstatus
@@ -3577,6 +3626,17 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
                 data["cached"] = True
                 data["fetched_at"] = hit["fetched_at"]
         rows = reports.filter_rows((data or {}).get("rows") or [], filters["q"])
+        g.tracking_error = ""
+        if rows and level != "ad" and _tracking_base():
+            import fx
+            import tracking
+
+            try:
+                tracking.attach(rows, tracking.report(store, _tracking_base(), level, start, end), fx.load_rates(store))
+                at = columns.index("spend") + 1 if "spend" in columns else 0
+                columns = columns[:at] + list(reports.TRACK_METRICS) + columns[at:]
+            except BrokerError as exc:
+                g.tracking_error = str(exc)
         return level, columns, start, end, preset, accounts, filters, skipped, data, rows
 
     @app.get("/reports")
@@ -3604,7 +3664,8 @@ def create_app(config=None, *, start_scheduler: bool = False) -> Flask:
             level=level,
             levels=reports.LEVELS,
             columns=columns,
-            metrics=reports.METRICS,
+            metrics=reports.ALL_METRICS,
+            tracking_error=g.get("tracking_error", ""),
             all_columns=list(reports.METRICS),
             presets=reports.PRESETS,
             preset=preset,
